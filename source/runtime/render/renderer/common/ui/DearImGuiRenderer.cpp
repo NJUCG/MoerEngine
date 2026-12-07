@@ -20,7 +20,7 @@
 
 #include "rhi/RHICommon.h"
 #include "rhi/RHIResource.h"
-#include "rhi/RHIResourceInitilizer.h"
+#include "rhi/RHIResourceInitializer.h"
 #include "shader/Shader.h"
 #include "shader/ShaderParameterMacros.h"
 #include "shader/ShaderPipeline.h"

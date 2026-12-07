@@ -25,14 +25,9 @@ class RenderDevice;
 
 struct RHIInitInfo {
     Moer::uint32 max_frame_in_flight = 3;
-    bool     ray_tracing         = false;
+    bool         ray_tracing         = false;
 };
 
-struct RHIInfo {
-    ERHIType rhi_type;
-    Moer::uint32 max_frame_in_flight;
-    bool     ray_tracing;
-};
 struct DeviceInitInfo {
     ERHIType         rhi_type;
     std::string_view name;
@@ -79,15 +74,6 @@ USER_TRIVIAL_TYPE(float4x4);
 template<typename T>
 static constexpr bool user_trivial_type_v = user_trivial_type<T>::value;
 
-struct DeviceConfig {
-    uint32 b_support_ray_tracing : 1;
-    uint32 b_support_mesh_shader : 1;
-    uint32 b_support_task_shader : 1;
-    uint32 b_support_bindless : 1;
-    uint32 b_support_direct_storage : 1;
-    uint32 b_support_virtual_texture : 1;
-};
-
 // RuntimePlugin用于承载运行时可选插件
 // 旧名字为DeviceExtension，重命名是为了避免和Vulkan API扩展概念混淆
 class RuntimePlugin {
@@ -123,8 +109,6 @@ public:
 
     /** Runtime-stride allocation used by resource pools and typed graph allocators. */
     RENDER_API BufferRef CreateBuffer(std::string_view _name, const BufferInfo& _info);
-
-    RENDER_API BufferRef CreateStagingBuffer(uint64 _byte_size);
 
     RENDER_API TextureRef CreateTexture(
         Extent2D           _size,
@@ -172,13 +156,6 @@ public:
 
     static constexpr uint32     k_default_bindless_array_size = 5000;
     RENDER_API BindlessArrayRef CreateBindlessArray(uint32 _max_size = k_default_bindless_array_size);
-
-    // BackBufferInfo GetNextBackBufferInfo(RHIViewport* _viewport);
-
-    // TextureView GetBackBuffer(RHIViewport* _viewport, uint32_t _index);
-
-    // void PresentViewport(RHIViewport* _viewport, RHIFence* _render_end_fence);
-    RENDER_API void FlushPendingDeletes();
 
     RENDER_API const EShaderPlatform GetShaderPlatform() const;
 
@@ -242,8 +219,6 @@ private:
     RenderDevice() = default;
     UniquePtr<Impl> impl;
     ERHIType        rhi_type;
-
-    DeviceConfig config;
 };
 
 class RENDER_API GPUCapturer {
@@ -255,11 +230,8 @@ public:
     virtual void End() = 0;
 };
 
-#ifdef PLATFORM_WINDOWS                                // && ENABLE_D3D12
+#ifdef PLATFORM_WINDOWS
 RENDER_API UniquePtr<GPUCapturer> CreatePIXCapturer(); // call this before create device
-//// not sure add this directly into RenderDevice
-//RENDER_API void BeginCapture(GPUCapturer* capturer, const std::filesystem::path& outputFilename) {capturer->Begin(outputFilename); }
-//RENDER_API void EndCapture(GPUCapturer* capturer) { capturer->End(); }
 #endif
 }; // namespace Moer::Render
 

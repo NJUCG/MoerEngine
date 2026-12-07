@@ -1,0 +1,206 @@
+#ifndef MOER_RHI_CMD_SUBMIT_H
+#define MOER_RHI_CMD_SUBMIT_H
+
+#include "RenderAPI.h"
+#include "misc/STL.h"
+#include "misc/Traits.h"
+#include "misc/Types.h"
+#include "rhi/RHICommandBase.h"
+#include "rhi/RHICompletion.h"
+#include "rhi/RHIQuery.h"
+#include "rhi/RHIResource.h"
+#include "rhi/RHISubmissionTopology.h"
+#include "shader/ShaderPipeline.h"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace Moer::Render {
+
+// A normal TickProfiling submit owns a complete profiler frame. Upper-level
+// submission runtimes may instead split that frame across several immutable
+// command sources while preserving one query-pool/reset/advance transaction.
+enum class ERHIProfilingPhase : uint8 {
+    Disabled,
+    Complete,
+    Begin,
+    Continue,
+    End,
+};
+
+// Resource dependency contract for one immutable submit. Vulkan requires
+// Compiled: command order, ranges and complete src/dst barriers come from the
+// caller (normally RDG). BackendTracked is retained for other RHI backends;
+// Vulkan rejects it before native recording.
+enum class ERHIResourceStateOwnership : uint8 {
+    BackendTracked,
+    Compiled,
+};
+
+// One recording generation owns its direct resources and any opaque owners
+// supplied by custom commands / bindless users. Sealed submissions share this
+// immutable payload when split; retirement owns it through all callback tiers.
+struct RHICommandLifetime {
+    UnorderedMap<RHIResource*, CountableRef<RHIResource>> resources;
+    Array<std::shared_ptr<const void>>                    owners;
+};
+
+struct CmdSubmit {
+    // Recorded commands, resource lifetime, cached arguments, and split segments.
+    std::shared_ptr<const RHICommandLifetime> lifetime;
+    Array<UniquePtr<Command>>                 cmds;
+    TCachedArgArray                           cached_args;
+    Array<RHISubmitSegment>                   segments;
+
+    // Completion callbacks, GPU completion tokens, and query tokens.
+    Array<std::function<void(void)>> callbacks;
+    Array<std::function<void(void)>> success_callbacks;
+    Array<GpuCompletionToken>        gpu_completion_tokens;
+    GpuCompletionPublishBatch        gpu_completion_publish_batch{};
+    Array<QueryToken>                query_tokens;
+    // Optional owner ticket when a whole backend batch publishes Query
+    // terminal states before per-submit Completion packets are enqueued.
+    QueryPublishBatch query_publish_batch{};
+
+    // Queue timeline synchronization and strong fence keepalives for rejection.
+    Array<WaitEvent>   wait_events;
+    Array<SignalEvent> signal_events;
+    // SignalEvent is backend-facing raw identity. CommandList::Signal(FenceRef)
+    // mirrors its strong owners here so rejection can detach the complete
+    // lifetime set before Fence::Reject executes re-entrant user code.
+    Array<FenceRef> signal_rejection_keepalives;
+
+    // Execution policy, profiling phase, and debug label metadata.
+    bool b_sync{false}; // force sync queue timeline
+    // Kept as a compatibility bit for code which treats profiling as a submit
+    // capability. profiling_phase is authoritative for split frames.
+    bool                       b_tick_profiling{false};
+    ERHIProfilingPhase         profiling_phase{ERHIProfilingPhase::Disabled};
+    bool                       b_delete_resources{false};
+    ERHIResourceStateOwnership resource_state_ownership{ERHIResourceStateOwnership::BackendTracked};
+    ERHITranslateExecutionClass translate_execution_class{ERHITranslateExecutionClass::Parallel};
+    // Non-zero only for a validated upper-level queue DAG. Backends may use
+    // this to relax conservative cross-queue total ordering while retaining
+    // native per-queue submission order.
+    uint64      async_queue_scope{0};
+    std::string debug_label;
+    float4      debug_label_color = GpuMarkerPalette::Frame();
+
+    // Lifecycle: move-only; replacement and destruction reject pending observers safely.
+    RENDER_API CmdSubmit(
+        Array<UniquePtr<Command>>&&               _cmds,
+        Array<std::function<void(void)>>&&        _callbacks,
+        Array<std::function<void(void)>>&&        _success_callbacks,
+        TCachedArgArray&&                         _cached_args,
+        std::shared_ptr<const RHICommandLifetime> _lifetime = {}
+    ) noexcept;
+    RENDER_API CmdSubmit(CmdSubmit&& _other) noexcept;
+    RENDER_API CmdSubmit& operator=(CmdSubmit&& _other) noexcept;
+    RENDER_API ~CmdSubmit();
+
+    // Fluent submission builders.
+    CmdSubmit&& Wait(Fence* _fence, uint64 _wait_value) {
+        wait_events.emplace_back(uint64(_fence), _wait_value);
+        return std::move(*this);
+    }
+
+    CmdSubmit&& Wait(WaitEvent _event) {
+        wait_events.emplace_back(_event);
+        return std::move(*this);
+    }
+
+    CmdSubmit&& Signal(Fence* _fence, uint64 _signal_value) {
+        signal_events.emplace_back(uint64(_fence), _signal_value);
+        return std::move(*this);
+    }
+
+    CmdSubmit&& SetTranslateExecutionClass(ERHITranslateExecutionClass _execution_class) {
+        translate_execution_class = _execution_class;
+        return std::move(*this);
+    }
+
+    CmdSubmit&& SetResourceStateOwnership(ERHIResourceStateOwnership _ownership) {
+        resource_state_ownership = _ownership;
+        return std::move(*this);
+    }
+
+    bool HasExplicitResourceStateOwnership() const noexcept {
+        return resource_state_ownership != ERHIResourceStateOwnership::BackendTracked;
+    }
+
+    CmdSubmit&& DeleteResources() {
+        b_delete_resources = true;
+        return std::move(*this);
+    }
+
+    CmdSubmit&& TickProfiling() {
+        b_tick_profiling = true;
+        profiling_phase  = ERHIProfilingPhase::Complete;
+        return std::move(*this);
+    }
+
+    CmdSubmit&& SetProfilingPhase(ERHIProfilingPhase _phase) {
+        profiling_phase  = _phase;
+        b_tick_profiling = _phase != ERHIProfilingPhase::Disabled;
+        return std::move(*this);
+    }
+
+    ERHIProfilingPhase ProfilingPhase() const noexcept {
+        // Preserve Complete semantics for any legacy producer which still
+        // writes the compatibility bit directly.
+        return profiling_phase != ERHIProfilingPhase::Disabled ?
+                   profiling_phase :
+               b_tick_profiling ? ERHIProfilingPhase::Complete :
+                                  ERHIProfilingPhase::Disabled;
+    }
+
+    bool EmitsProfilingQueries() const noexcept {
+        return ProfilingPhase() != ERHIProfilingPhase::Disabled;
+    }
+
+    bool BeginsProfilingFrame() const noexcept {
+        const ERHIProfilingPhase phase = ProfilingPhase();
+        return phase == ERHIProfilingPhase::Complete || phase == ERHIProfilingPhase::Begin;
+    }
+
+    bool EndsProfilingFrame() const noexcept {
+        const ERHIProfilingPhase phase = ProfilingPhase();
+        return phase == ERHIProfilingPhase::Complete || phase == ERHIProfilingPhase::End;
+    }
+
+    CmdSubmit&& DebugLabel(std::string_view _label, float4 _color = GpuMarkerPalette::Frame()) {
+        debug_label       = _label;
+        debug_label_color = _color;
+        return std::move(*this);
+    }
+
+    // Two-phase rejection and completion publication helpers.
+    RENDER_API void RejectPendingSignals() noexcept;
+    RENDER_API void PublishPendingGpuCompletionOutcome(
+        bool                      _gpu_success,
+        std::string_view          _failure_reason,
+        GpuCompletionPublishBatch _batch
+    ) noexcept;
+    RENDER_API void PublishPendingGpuCompletionErrors(
+        std::string_view          _reason,
+        GpuCompletionPublishBatch _batch
+    ) noexcept;
+    RENDER_API void NotifyPendingGpuCompletions(GpuCompletionPublishBatch _batch) noexcept;
+    RENDER_API void RejectPendingGpuCompletions(std::string_view _reason) noexcept;
+    RENDER_API void PublishPendingQueryErrors(std::string_view _reason, QueryPublishBatch _batch) noexcept;
+    RENDER_API void NotifyPendingQueries(QueryPublishBatch _batch) noexcept;
+    RENDER_API void RejectPendingQueries(std::string_view _reason) noexcept;
+
+    RENDER_API std::string ToString() const;
+
+private:
+    void MoveFrom(CmdSubmit&& _other, bool _clear_all_source) noexcept;
+    void RejectDetached(std::string_view _completion_reason, std::string_view _query_reason) noexcept;
+};
+
+} // namespace Moer::Render
+
+#endif // MOER_RHI_CMD_SUBMIT_H

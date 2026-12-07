@@ -2,17 +2,15 @@
 #define RHI_RESOURCE_H
 
 #include "PixelFormat.h"
-#include "RHICommon.h"
 #include "math/Base.h"
 #include "math/Matrix.h"
 #include "misc/CountableRef.h"
 #include "misc/Hash.h"
-#include "misc/Types.h"
-
 #include "misc/STL.h"
 #include "misc/Traits.h"
+#include "misc/Types.h"
 #include "rhi/RHICommon.h"
-#include "rhi/RHIResourceInitilizer.h"
+#include "rhi/RHIResourceInitializer.h"
 #include "rhi/RHIWindowSurface.h"
 
 #include <atomic>
@@ -28,112 +26,8 @@
 #include <utility>
 #include <variant>
 
-static constexpr std::string_view default_name = "NoName";
-template<typename TStructuredParam>
-concept concept_is_shader_struct = requires(TStructuredParam t) {
-    std::is_same<typename TStructuredParam::TypeInfo::TParamPtr, TStructuredParam>();
-    t.GetStructMetadata();
-};
-// #pragma region forward definitions
-// class RHICommandListBase;
-// class RHITexture;
-// class RHIAmplificationShader;
-// class RHIBlendState;
-// class RHIShaderBoundStateInput;
-// class RHIBuffer;
-// class RHIGfxPso;
-// class RHIComputePso;
-// class RHIComputeShader;
-// class RHIDepthStencilState;
-// class RHIGeometryShader;
-// class RHIFence;
-// class RHIGraphicsPipelineState;
-// class RHIMeshShader;
-// class RHIPipelineBinaryDataLibrary;
-// class RHIFragmentShader;
-// class RHIRasterizationState;
-// class RHIRTPso;
-// class RHIRayTracingAccelerationStructure;
-// class RHIRayTracingBLAS;
-// class RHIRayTracingTLAS;
-// class RHIRayTracingShader;
-// class RHIRayGenShader;
-// class RHIRayMissShader;
-// class RHIRayClosestHitShader;
-// class RHIRayCallableShader;
-// class RHIRayIntersectionShader;
-// class RHIRayAnyhitShader;
-// class RHIRenderQuery;
-// class RHIRenderQueryPool;
-// class RHIResource;
-// class RHISampler;
-// class RHIMultisampleState;
-// class RHIShader;
-// class RHIShaderLibrary;
-// class RHISRV;
-// class RHICBV;
-// class RHIView;
-// class RHIConstantBufferView;
-// class RHITexture;
-// class RHITextureReference;
-// class RHIShaderRootParameterLayout;
-// class RHIUAV;
-// class RHIVertexInputState;
-// class RHIVertexShader;
-// class RHIViewableResource;
-// class RHIViewport;
-
-// template<concept_is_shader_struct TStructuredType>
-// class RHIStructuredBuffer;
-
-// using RHIAmplificationShaderRef = CountableRef<RHIAmplificationShader>;
-// using RHIBlendStateRef          = CountableRef<RHIBlendState>;
-// using RHIShaderBoundStateRef    = CountableRef<RHIShaderBoundStateInput>;
-// using RHIBufferRef              = CountableRef<RHIBuffer>;
-
-// template<concept_is_shader_struct TStructuredType>
-// using RHIStructuredBufferRef          = CountableRef<RHIStructuredBuffer<TStructuredType>>;
-// using RHIComputePsoRef                = CountableRef<RHIComputePso>;
-// using RHIComputeShaderRef             = CountableRef<RHIComputeShader>;
-// using RHIDepthStencilStateRef         = CountableRef<RHIDepthStencilState>;
-// using RHIGeometryShaderRef            = CountableRef<RHIGeometryShader>;
-// using RHIFenceRef                     = CountableRef<RHIFence>;
-// using RHIGfxPsoRef                    = CountableRef<RHIGfxPso>;
-// using RHIMeshShaderRef                = CountableRef<RHIMeshShader>;
-// using RHIPipelineBinaryDataLibraryRef = CountableRef<RHIPipelineBinaryDataLibrary>;
-// using RHIFragmentShaderRef            = CountableRef<RHIFragmentShader>;
-// using RHIRasterizationStateRef        = CountableRef<RHIRasterizationState>;
-// using RHIRayTracingBLASRef            = CountableRef<RHIRayTracingBLAS>;
-// using RHIRayTracingTLASRef            = CountableRef<RHIRayTracingTLAS>;
-// using RHIRTPsoRef                     = CountableRef<RHIRTPso>;
-// using RHIRayTracingShaderRef          = CountableRef<RHIRayTracingShader>;
-// using RHIRayGenShaderRef              = CountableRef<RHIRayGenShader>;
-// using RHIRayMissShaderRef             = CountableRef<RHIRayMissShader>;
-// using RHIRayClosestHitShaderRef       = CountableRef<RHIRayClosestHitShader>;
-// using RHIRayIntersectionShaderRef     = CountableRef<RHIRayIntersectionShader>;
-// using RHIRayAnyhitShaderRef           = CountableRef<RHIRayAnyhitShader>;
-// using RHIRayCallableShaderRef         = CountableRef<RHIRayCallableShader>;
-// using RHIRenderQueryRef               = CountableRef<RHIRenderQuery>;
-// using RHIRenderQueryPoolRef           = CountableRef<RHIRenderQueryPool>;
-// using RHIResourceRef                  = CountableRef<RHIResource>;
-// using RHISamplerRef                   = CountableRef<RHISampler>;
-// using RHIMultisampleStateRef          = CountableRef<RHIMultisampleState>;
-// using RHIShaderRef                    = CountableRef<RHIShader>;
-// using RHIShaderLibraryRef             = CountableRef<RHIShaderLibrary>;
-// using RHISRVRef                       = CountableRef<RHISRV>;
-// using RHICBVRef                       = CountableRef<RHICBV>;
-// using RHIViewRef                      = CountableRef<RHIView>;
-// using RHITextureRef                   = CountableRef<RHITexture>;
-// using RHITextureReferenceRef          = CountableRef<RHITextureReference>;
-// using RHIShaderRootParameterLayoutRef = CountableRef<RHIShaderRootParameterLayout>;
-// using RHIUAVRef                       = CountableRef<RHIUAV>;
-// using RHIVertexInputStateRef          = CountableRef<RHIVertexInputState>;
-// using RHIVertexShaderRef              = CountableRef<RHIVertexShader>;
-// using RHIViewableResourceRef          = CountableRef<RHIViewableResource>;
-// using RHIViewportRef                  = CountableRef<RHIViewport>;
-// #pragma endregion
-
 namespace Moer::Render {
+inline constexpr std::string_view kDefaultResourceName = "NoName";
 class Texture;
 class Buffer;
 class Fence;
@@ -189,24 +83,23 @@ struct DepthBufferWithHandleAndName {
 }; // namespace Moer::Render
 
 class Shader;
-class RHITextureBarrierInfo;
 
 #pragma region utils definition
 
-struct VertexAttrb {
+struct VertexAttribute {
     EVertexFormat format;
 };
 
 struct VertexBinding {
     EVertexInputRate input_rate = EVertexInputRate::VIR_VERTEX;
 
-    Moer::Array<VertexAttrb> vertex_elements;
+    Moer::Array<VertexAttribute> vertex_elements;
 
     VertexBinding() = default;
 
-    template<class... _Valty>
-        requires(std::is_same_v<std::remove_cvref_t<_Valty>, VertexAttrb> && ...)
-    VertexBinding(_Valty&&... _Val) : vertex_elements({std::forward<_Valty>(_Val)...}) {}
+    template<typename... TAttributes>
+        requires(std::is_same_v<std::remove_cvref_t<TAttributes>, VertexAttribute> && ...)
+    VertexBinding(TAttributes&&... attributes) : vertex_elements({std::forward<TAttributes>(attributes)...}) {}
 };
 
 struct VertexElement {
@@ -285,12 +178,6 @@ public:
         return flags.IsValid(std::memory_order_relaxed);
     }
 
-    void Delete() {
-        if (flags.MarkToDelete(std::memory_order_acquire)) {
-            // delete this;
-        }
-    }
-
     ERHIResourceType GetResourceType() const {
         return type;
     }
@@ -323,41 +210,11 @@ private:
             return num_ref;
         }
 
-        bool MarkToDelete(std::memory_order memory_order) {
-            Moer::uint32 current_packed = packed.fetch_or(s_mark_for_delete_mask, memory_order);
-            assert((current_packed & s_is_deleting_mask) == 0 && "resource is deleting");
-            return (current_packed & s_mark_for_delete_mask) != 0;
-        }
-
-        bool UnMarkToDelete(std::memory_order memory_order) {
-            Moer::uint32 current_packed = packed.fetch_xor(s_mark_for_delete_mask, memory_order);
-            assert((current_packed & s_is_deleting_mask) == 0 && "resource is deleting");
-            bool current_mark_for_delete = (current_packed & s_mark_for_delete_mask) != 0;
-            assert(current_mark_for_delete && "resource is not marked for deleting");
-            return current_mark_for_delete;
-        }
-
-        bool IsDeleting() {
-            /* make sure packed data processing sequence handled correctly - acquire-rel */
-            Moer::uint32 current_packed = packed.load(std::memory_order_acquire);
-            assert((current_packed & s_mark_for_delete_mask) != 0 && "resource not marked for deleting");
-            assert((current_packed & s_is_deleting_mask) != 0 && "resource is currently deleting");
-            Moer::uint32 num_ref = current_packed & s_ref_count_mask;
-            if (num_ref == 0) {
-                return true;
-            }
-            UnMarkToDelete(std::memory_order_release);
-            return false;
-        }
-
         bool IsValid(std::memory_order memory_order) {
             Moer::uint32 current_packed = packed.load(memory_order);
             return (current_packed & s_mark_for_delete_mask) == 0 && (current_packed & s_ref_count_mask) > 0;
         }
 
-        bool IsMarkedForDeleting(std::memory_order memory_order) {
-            return (packed.load(memory_order) & s_mark_for_delete_mask) != 0;
-        }
         Moer::int32 GetRefCount(std::memory_order memory_order) {
             return packed.load(memory_order) & s_ref_count_mask;
         }
@@ -503,7 +360,7 @@ public:
         return info.format;
     }
     const std::string_view GetName() const {
-        return std::string_view(debug_name.has_value() ? debug_name.value().data() : default_name.data());
+        return debug_name.has_value() ? std::string_view(*debug_name) : kDefaultResourceName;
     }
 
     RENDER_API BufferView GetView(uint64 _byte_offset = 0, uint64 _byte_size = UINT64_MAX);
@@ -648,12 +505,6 @@ struct TextureInfo {
                array_size == _other.array_size && num_mips == _other.num_mips &&
                num_samples == _other.num_samples && clear_attachment == _other.clear_attachment;
     }
-
-    bool operator!=(const TextureInfo& _other) const {
-        return !(*this == _other);
-    }
-
-    TextureInfo& operator=(const TextureInfo& _other) = default;
 };
 
 class Texture : public RHIResource {
@@ -695,7 +546,7 @@ public:
     }
     virtual uint32         GetMipByteSize(uint32 _mip_idx) const = 0;
     const std::string_view GetName() const {
-        return std::string_view(debug_name.has_value() ? debug_name.value().data() : default_name.data());
+        return debug_name.has_value() ? std::string_view(*debug_name) : kDefaultResourceName;
     }
     RENDER_API TextureView  GetView(uint8 _mip_idx = 0u, uint8 _mip_num = 1u);
     RENDER_API TextureView  GetView(EPixelFormat _format, uint8 _mip_idx = 0u, uint8 _mip_num = 1u);
@@ -875,7 +726,7 @@ protected:
 
     // Bindless membership changes travel through the command stream. A backend
     // finalizes or discards each update when submission succeeds or is dropped.
-    virtual UniquePtr<class Command> CreateUpdateCommand() = 0;
+    virtual UniquePtr<struct Command> CreateUpdateCommand() = 0;
     virtual void DiscardUpdateCommand(const Array<UpdateCmd>&) {}
 };
 
@@ -1063,24 +914,6 @@ public:
     // resources which were never written.
     virtual void Reject(uint64 _value) noexcept = 0;
 };
-
-struct BackBufferInfo {
-    TextureRef texture;
-    FenceRef   fence;
-    bool       Valid() const {
-        return texture != nullptr;
-    }
-};
-
-class Viewport : public RHIResource {
-public:
-    Viewport() : RHIResource(RRT_VIEWPORT) {}
-    virtual ~Viewport() {}
-    virtual void* GetNativeWindow()                = 0;
-    virtual void  Present(FenceRef _present_fence) = 0;
-    virtual void  Resize(Extent2D)                 = 0;
-    // virtual BackBufferInfo GetBackBuffer()                  = 0;
-};
 } // namespace Moer::Render
 
 #pragma region graphic pipeline definitions
@@ -1099,12 +932,11 @@ struct RHIColorAttachmentInfo {
         ETextureUsageFlags _usage_flags = ETextureUsageFlags::COLOR_ATTACHMENT
     ) {
         RHIColorAttachmentInfo info;
-        info.blend_state_info = std::move(RHIBlendAttachmentInfo::Preset<blend_mode>());
-        info.clear_attachment = std::move(RHIClearAttachment::Preset<clear_mode>());
+        info.blend_state_info = RHIBlendAttachmentInfo::Preset<blend_mode>();
+        info.clear_attachment = RHIClearAttachment::Preset<clear_mode>();
         info.pixel_format     = _pixel_format;
-        info.usage_flags      = ETextureUsageFlags::COLOR_ATTACHMENT;
-
-        return std::move(info);
+        info.usage_flags      = _usage_flags;
+        return info;
     }
 
     RHIColorAttachmentInfo& SetBlendStateInfo(RHIBlendAttachmentInfo&& _blend_state_info) {
@@ -1145,9 +977,7 @@ public:
         return state != nullptr;
     }
 
-    bool operator==(const PipelineHandle& other) const {
-        return state.Get() == other.state.Get();
-    }
+    bool operator==(const PipelineHandle&) const = default;
 
 private:
     CountableRef<PipelineState> state;
@@ -1247,50 +1077,38 @@ struct PipelineShaderInfo {
 };
 
 struct GfxPsoCreateInfo {
-    using RHIColorAttachmentInfoList = Moer::StaticArray<RHIColorAttachmentInfo, MAX_PASS_ATTACHMENT_COUNT>;
-
     GfxPsoCreateInfo(
         RHIRasterizeInfo              _rasterizer_info,
         VertexStream                  _vertex_stream,
         Array<RHIColorAttachmentInfo> _color_attachments_info,
         RHIDepthStencilStateInfo      _depth_stencil_info,
         EPixelFormat                  _depth_stencil_format,
-        EPrimitiveTopology            _primitive_topology                 = EPrimitiveTopology::TRIANGLE_LIST,
-        RHIMultisampleStateInfo       _multisample_info                   = RHIMultisampleStateInfo::Preset(),
-        uint8                         _multi_view_count                   = 1,
-        bool                          _b_has_fragment_density_attachments = false,
-        EVariousShadingRate           _shading_rate                       = EVariousShadingRate::VSR_1_1x1
+        EPrimitiveTopology            _primitive_topology = EPrimitiveTopology::TRIANGLE_LIST,
+        RHIMultisampleStateInfo       _multisample_info   = RHIMultisampleStateInfo::Preset(),
+        uint8                         _multi_view_count   = 1
     ) :
         rasterizer_info(std::move(_rasterizer_info)),
         vertex_stream(std::move(_vertex_stream)),
         multisample_info(std::move(_multisample_info)),
         depth_stencil_info(std::move(_depth_stencil_info)),
         primitive_topology(_primitive_topology),
-        color_attachments_info(_color_attachments_info),
-        color_attachment_count(_color_attachments_info.size()),
         depth_stencil_format(_depth_stencil_format),
-        multi_view_count(_multi_view_count),
-        b_has_fragment_density_attachments(_b_has_fragment_density_attachments),
-        shading_rate(_shading_rate),
-        hash_key(0) {}
+        color_attachments_info(std::move(_color_attachments_info)),
+        color_attachment_count(static_cast<uint32>(color_attachments_info.size())),
+        multi_view_count(_multi_view_count) {}
 
     GfxPsoCreateInfo(
         RHIRasterizeInfo              _rasterizer_info,
         VertexStream                  _vertex_stream,
         Array<RHIColorAttachmentInfo> _color_attachments_info
     ) :
-        rasterizer_info(std::move(_rasterizer_info)),
-        vertex_stream(std::move(_vertex_stream)),
-        multisample_info(RHIMultisampleStateInfo::Preset()),
-        depth_stencil_info(RHIDepthStencilStateInfo::Preset()),
-        primitive_topology(EPrimitiveTopology::TRIANGLE_LIST),
-        color_attachments_info(_color_attachments_info),
-        color_attachment_count(_color_attachments_info.size()),
-        depth_stencil_format(PF_UNDEFINED),
-        multi_view_count(1),
-        b_has_fragment_density_attachments(false),
-        shading_rate(VSR_1_1x1),
-        hash_key(0) {}
+        GfxPsoCreateInfo(
+            std::move(_rasterizer_info),
+            std::move(_vertex_stream),
+            std::move(_color_attachments_info),
+            RHIDepthStencilStateInfo::Preset(),
+            PF_UNDEFINED
+        ) {}
 
     GfxPsoCreateInfo& SetPatchControlPoints(uint32 control_points) {
         patch_control_points = control_points;
@@ -1325,12 +1143,6 @@ struct GfxPsoCreateInfo {
     // Vulkan multiview view mask. This is intentionally independent from
     // multi_view_count, which controls the number of dynamic viewports/scissors.
     uint32 view_mask = 0;
-
-    //for VSR
-    bool                b_has_fragment_density_attachments;
-    EVariousShadingRate shading_rate;
-
-    uint64 hash_key;
 };
 }; // namespace Moer::Render
 
@@ -1347,7 +1159,7 @@ enum EAttachmentAction : Moer::uint8 {
     AC_NO_LOAD_STORE    = MAKE_COLOR_ACTION_MASK(NONE, STORE),
     AC_CLEAR_STORE      = MAKE_COLOR_ACTION_MASK(CLEAR, STORE),
     AC_CLEAR_RESOLVE    = MAKE_COLOR_ACTION_MASK(CLEAR, MULTISAMPLE_RESOLVE),
-    AC_LOAD_RESOLVE     = MAKE_COLOR_ACTION_MASK(CLEAR, MULTISAMPLE_RESOLVE),
+    AC_LOAD_RESOLVE     = MAKE_COLOR_ACTION_MASK(LOAD, MULTISAMPLE_RESOLVE),
 #undef MAKE_COLOR_ACTION_MASK
 
 #define MAKE_DEPTH_STENCIL_MASK(DEPTH, STENCIL)                                       \
