@@ -91,7 +91,7 @@ struct VulkanSubmissionCompletion {
         descriptor_lease(std::move(_descriptor_lease)),
         deferred_releases(std::move(_deferred_releases)) {}
 
-    void Complete(VulkanDevice& _device, VulkanTimeline& _timeline);
+    void Complete(VulkanDevice& device, VulkanTimeline& timeline);
 
     uint64                          timeline;
     uint64                          retirement_serial;
@@ -107,8 +107,8 @@ struct VulkanSubmissionCompletion {
     bool                            release_safe{false};
 
 private:
-    VkResult ResolveGpuCompletion(VulkanDevice& _device, VulkanTimeline& _timeline);
-    void     PublishResults(VulkanDevice& _device, VkResult _result);
+    VkResult ResolveGpuCompletion(VulkanDevice& device, VulkanTimeline& timeline);
+    void     PublishResults(VulkanDevice& device, VkResult result);
 };
 
 } // namespace Moer::Render

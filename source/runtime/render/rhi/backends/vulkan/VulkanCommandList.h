@@ -17,12 +17,12 @@ class VulkanDevice;
 class VulkanBuffer;
 class VulkanTexture;
 struct ArrayArguments;
-class VkNativeQueryPool;
+class VulkanNativeQueryPool;
 struct VulkanResourceBinding;
 
 class VulkanCommandPool {
 public:
-    VulkanCommandPool(VulkanDevice* _device, EQueueType _queue_type);
+    VulkanCommandPool(VulkanDevice* device, EQueueType queue_type);
     ~VulkanCommandPool();
     VulkanCommandPool(const VulkanCommandPool&)            = delete;
     VulkanCommandPool& operator=(const VulkanCommandPool&) = delete;
@@ -33,7 +33,7 @@ public:
         return command_pool;
     }
     VulkanDevice& GetDevice() const {
-        return *m_device;
+        return *device;
     }
     EQueueType GetQueueType() const {
         return queue_type;
@@ -41,7 +41,7 @@ public:
     std::string_view GetQueueName() const;
 
 private:
-    VulkanDevice* m_device;
+    VulkanDevice* device;
     EQueueType    queue_type;
     VkCommandPool command_pool{VK_NULL_HANDLE};
 };
@@ -50,7 +50,7 @@ private:
 // to the surrounding command context; recording here does not submit work.
 class VulkanCommandList {
 public:
-    explicit VulkanCommandList(VulkanCommandPool& _command_pool);
+    explicit VulkanCommandList(VulkanCommandPool& command_pool);
     ~VulkanCommandList();
     VulkanCommandList(const VulkanCommandList&)            = delete;
     VulkanCommandList& operator=(const VulkanCommandList&) = delete;
@@ -66,20 +66,20 @@ public:
     [[nodiscard]] VkResult End();
 
     // Rendering scope.
-    void BeginRendering(const VkRenderingInfo& _info);
+    void BeginRendering(const VkRenderingInfo& info);
     void EndRendering();
 
     // Pipeline and shader arguments.
-    void BindPipeline(const PipelineHandle& _pipeline_handle);
-    void BindShaderArguments(const PipelineHandle& _pipeline_handle, const ArrayArguments& _arguments);
-    void SetDescriptorRecordingPlan(std::shared_ptr<const VulkanDescriptorRecordingPlan> _plan) {
+    void BindPipeline(const PipelineHandle& pipeline_handle);
+    void BindShaderArguments(const PipelineHandle& pipeline_handle, const ArrayArguments& arguments);
+    void SetDescriptorRecordingPlan(std::shared_ptr<const VulkanDescriptorRecordingPlan> plan) {
         descriptor_cursor         = {};
-        descriptor_recording_plan = std::move(_plan);
+        descriptor_recording_plan = std::move(plan);
     }
-    void BeginDescriptorCommand(const Command* _command) {
+    void BeginDescriptorCommand(const Command* command) {
         descriptor_cursor = {};
         if (descriptor_recording_plan) {
-            const auto it = descriptor_recording_plan->commands.find(_command);
+            const auto it = descriptor_recording_plan->commands.find(command);
             if (it != descriptor_recording_plan->commands.end()) {
                 descriptor_cursor = VulkanDescriptorBufferAllocator::Cursor(it->second);
             }
@@ -88,124 +88,124 @@ public:
 
     // Vertex input and dynamic state.
     void SetVertexBuffers(
-        uint32                        _first_binding,
-        std::span<const VkBuffer>     _buffers,
-        std::span<const VkDeviceSize> _offsets
+        uint32                        first_binding,
+        std::span<const VkBuffer>     buffers,
+        std::span<const VkDeviceSize> offsets
     );
-    void SetIndexBuffer(VulkanBuffer* _buffer, uint64 _offset, VkIndexType _index_type);
-    void SetScissor(const VkRect2D& _scissor);
-    void SetViewport(const VkViewport& _viewport);
+    void SetIndexBuffer(VulkanBuffer* buffer, uint64 offset, VkIndexType index_type);
+    void SetScissor(const VkRect2D& scissor);
+    void SetViewport(const VkViewport& viewport);
 
     // Draw and mesh commands.
     void DrawInstanced(
-        uint32 _vertex_count,
-        uint32 _instance_count,
-        uint32 _first_vertex,
-        uint32 _first_instance
+        uint32 vertex_count,
+        uint32 instance_count,
+        uint32 first_vertex,
+        uint32 first_instance
     );
     void DrawIndexedInstanced(
-        uint32 _index_count,
-        uint32 _instance_count,
-        uint32 _first_index,
-        uint32 _vertex_offset,
-        uint32 _first_instance
+        uint32 index_count,
+        uint32 instance_count,
+        uint32 first_index,
+        uint32 vertex_offset,
+        uint32 first_instance
     );
-    void DrawIndirect(VulkanBuffer* _buffer, uint64 _offset, uint32 _draw_count, uint32 _stride);
+    void DrawIndirect(VulkanBuffer* buffer, uint64 offset, uint32 draw_count, uint32 stride);
     void DrawIndirectCount(
-        VulkanBuffer* _commands,
-        uint64        _commands_offset,
-        VulkanBuffer* _count_buffer,
-        uint64        _count_buffer_offset,
-        uint32        _max_draw_count,
-        uint32        _stride
+        VulkanBuffer* commands,
+        uint64        commands_offset,
+        VulkanBuffer* count_buffer,
+        uint64        count_buffer_offset,
+        uint32        max_draw_count,
+        uint32        stride
     );
-    void DrawIndexedIndirect(VulkanBuffer* _buffer, uint64 _offset, uint32 _draw_count, uint32 _stride);
+    void DrawIndexedIndirect(VulkanBuffer* buffer, uint64 offset, uint32 draw_count, uint32 stride);
     void DrawIndexedIndirectCount(
-        VulkanBuffer* _commands,
-        uint64        _commands_offset,
-        VulkanBuffer* _count_buffer,
-        uint64        _count_buffer_offset,
-        uint32        _max_draw_count,
-        uint32        _stride
+        VulkanBuffer* commands,
+        uint64        commands_offset,
+        VulkanBuffer* count_buffer,
+        uint64        count_buffer_offset,
+        uint32        max_draw_count,
+        uint32        stride
     );
-    void DispatchMesh(uint32 _group_count_x, uint32 _group_count_y, uint32 _group_count_z);
-    void DispatchMeshIndirect(VulkanBuffer* _buffer, uint64 _offset, uint32 _draw_count, uint32 _stride);
+    void DispatchMesh(uint32 group_count_x, uint32 group_count_y, uint32 group_count_z);
+    void DispatchMeshIndirect(VulkanBuffer* buffer, uint64 offset, uint32 draw_count, uint32 stride);
     void DispatchMeshIndirectCount(
-        VulkanBuffer* _commands,
-        uint64        _commands_offset,
-        VulkanBuffer* _count_buffer,
-        uint64        _count_buffer_offset,
-        uint32        _max_draw_count,
-        uint32        _stride
+        VulkanBuffer* commands,
+        uint64        commands_offset,
+        VulkanBuffer* count_buffer,
+        uint64        count_buffer_offset,
+        uint32        max_draw_count,
+        uint32        stride
     );
 
     // Compute commands.
-    void Dispatch(uint32 _group_count_x, uint32 _group_count_y, uint32 _group_count_z);
-    void DispatchIndirect(VulkanBuffer* _buffer, uint64 _offset);
+    void Dispatch(uint32 group_count_x, uint32 group_count_y, uint32 group_count_z);
+    void DispatchIndirect(VulkanBuffer* buffer, uint64 offset);
 
     // Transfer and clear commands.
     void CopyBuffer(
-        VulkanBuffer* _src,
-        VulkanBuffer* _dst,
-        uint64        _byte_size,
-        uint64        _src_offset,
-        uint64        _dst_offset
+        VulkanBuffer* src,
+        VulkanBuffer* dst,
+        uint64        byte_size,
+        uint64        src_offset,
+        uint64        dst_offset
     );
     // Tightly packed copies of one mip/layer in a supported single-aspect format.
     void CopyBufferToTexture(
-        VulkanBuffer*  _src,
-        VulkanTexture* _dst,
-        uint64         _src_offset,
-        uint3          _dst_offset,
-        uint3          _extent,
-        uint32         _mip_level,
-        uint32         _array_layer
+        VulkanBuffer*  src,
+        VulkanTexture* dst,
+        uint64         src_offset,
+        uint3          dst_offset,
+        uint3          extent,
+        uint32         mip_level,
+        uint32         array_layer
     );
     void CopyTextureToBuffer(
-        VulkanTexture* _src,
-        VulkanBuffer*  _dst,
-        uint3          _src_offset,
-        uint64         _dst_offset,
-        uint3          _extent,
-        uint32         _mip_level,
-        uint32         _array_layer
+        VulkanTexture* src,
+        VulkanBuffer*  dst,
+        uint3          src_offset,
+        uint64         dst_offset,
+        uint3          extent,
+        uint32         mip_level,
+        uint32         array_layer
     );
     void CopyTexture(
-        VulkanTexture* _src,
-        VulkanTexture* _dst,
-        uint3          _extent,
-        uint3          _src_offset,
-        uint3          _dst_offset,
-        uint32         _src_mip_level,
-        uint32         _dst_mip_level,
-        VkImageLayout  _src_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        VkImageLayout  _dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        uint32         _src_array_layer = 0,
-        uint32         _dst_array_layer = 0
+        VulkanTexture* src,
+        VulkanTexture* dst,
+        uint3          extent,
+        uint3          src_offset,
+        uint3          dst_offset,
+        uint32         src_mip_level,
+        uint32         dst_mip_level,
+        VkImageLayout  src_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VkImageLayout  dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        uint32         src_array_layer = 0,
+        uint32         dst_array_layer = 0
     );
-    void ClearBufferUInt(VulkanBuffer* _buffer, uint64 _offset, uint64 _byte_size, uint32 _data);
+    void ClearBufferUInt(VulkanBuffer* buffer, uint64 offset, uint64 byte_size, uint32 data);
     void ClearColorTexture(
-        VulkanTexture*                 _texture,
-        const VkClearColorValue&       _color,
-        const VkImageSubresourceRange& _range
+        VulkanTexture*                 texture,
+        const VkClearColorValue&       color,
+        const VkImageSubresourceRange& range
     );
 
     // Acceleration structures.
     void BuildAccelerationStructures(
-        const Array<VkAccelerationStructureBuildGeometryInfoKHR>& _build_infos,
-        const Array<VkAccelerationStructureBuildRangeInfoKHR*>&   _build_ranges
+        const Array<VkAccelerationStructureBuildGeometryInfoKHR>& build_infos,
+        const Array<VkAccelerationStructureBuildRangeInfoKHR*>&   build_ranges
     );
 
     // Queries.
-    void ResetQueryPool(VkNativeQueryPool& _query_pool, uint32 _first_query, uint32 _query_count);
-    void BeginQuery(VkNativeQueryPool& _query_pool, uint32 _query, VkQueryControlFlags _flags = 0);
-    void EndQuery(VkNativeQueryPool& _query_pool, uint32 _query);
-    void WriteTimestamp(VkNativeQueryPool& _query_pool, uint32 _query, VkPipelineStageFlagBits2 _stage);
+    void ResetQueryPool(VulkanNativeQueryPool& query_pool, uint32 first_query, uint32 query_count);
+    void BeginQuery(VulkanNativeQueryPool& query_pool, uint32 query, VkQueryControlFlags flags = 0);
+    void EndQuery(VulkanNativeQueryPool& query_pool, uint32 query);
+    void WriteTimestamp(VulkanNativeQueryPool& query_pool, uint32 query, VkPipelineStageFlagBits2 stage);
 
     // Debug labels.
-    void BeginLabel(std::string_view _label, float4 _color);
+    void BeginLabel(std::string_view label, float4 color);
     void EndLabel();
-    void InsertLabel(std::string_view _label, float4 _color);
+    void InsertLabel(std::string_view label, float4 color);
 
 private:
     VkCommandBuffer                                      command_buffer{VK_NULL_HANDLE};

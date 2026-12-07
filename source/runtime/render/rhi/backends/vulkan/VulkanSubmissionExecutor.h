@@ -30,12 +30,12 @@ struct VulkanSegmentMaterializationResult;
 class VulkanSubmissionExecutor final : public RHIBackendExecutor {
 public:
     // Executor lifetime and native queue ownership.
-    explicit VulkanSubmissionExecutor(uint32 _batch_window = 2);
+    explicit VulkanSubmissionExecutor(uint32 batch_window = 2);
     ~VulkanSubmissionExecutor() override;
 
     // Publish ordered work and request explicit host synchronization.
-    void Enqueue(RHISubmissionBatch&& _batch) override;
-    void Sync(ERHISyncDepth _depth = ERHISyncDepth::RHI) override;
+    void Enqueue(RHISubmissionBatch&& batch) override;
+    void Sync(ERHISyncDepth depth = ERHISyncDepth::RHI) override;
     void Flush() override;
 
     // Cancel dependency waits and stop the worker threads.
@@ -91,7 +91,7 @@ private:
     // Owns source records, early failure publication and bounded CPU dispatch.
     // GPU completion and resource retirement stay with each native queue.
     struct BatchExecution {
-        explicit BatchExecution(RHISubmissionBatch& _batch, bool _pipeline);
+        explicit BatchExecution(RHISubmissionBatch& batch, bool pipeline);
 
         // Track CPU Submission tasks; sealing prevents further additions.
         void AddWork() noexcept;
@@ -99,9 +99,9 @@ private:
         void Seal() noexcept;
 
         // Reject a source suffix and publish its terminal observations.
-        void                                                PublishSuffixRejection(size_t _first, int32 _result, bool _recoverable, std::string_view _reason) noexcept;
-        void                                                PublishFailure(size_t _reject_from, int32 _result, bool _recoverable) noexcept;
-        [[nodiscard]] std::optional<VulkanSubmissionResult> ReadFailure(size_t _source_index) const noexcept;
+        void                                                PublishSuffixRejection(size_t first, int32 result, bool recoverable, std::string_view reason) noexcept;
+        void                                                PublishFailure(size_t reject_from, int32 result, bool recoverable) noexcept;
+        [[nodiscard]] std::optional<VulkanSubmissionResult> ReadFailure(size_t source_index) const noexcept;
 
         // Batch identity and source records retained across thread handoff.
         uint64                  sequence{0};
@@ -122,14 +122,14 @@ private:
     // Worker loops and dispatch to the single Submission owner.
     void RunTranslateThread();
     void RunSubmissionThread();
-    bool EnqueueSubmissionWork(SubmissionWork&& _work);
+    bool EnqueueSubmissionWork(SubmissionWork&& work);
     void StopSubmissionThread();
 
     template<typename Function>
-    auto RunOnSubmissionThreadAndWait(Function&& _function) -> std::invoke_result_t<Function> {
+    auto RunOnSubmissionThreadAndWait(Function&& function) -> std::invoke_result_t<Function> {
         using Result = std::invoke_result_t<Function>;
 
-        std::packaged_task<Result()> typed_task(std::forward<Function>(_function));
+        std::packaged_task<Result()> typed_task(std::forward<Function>(function));
         std::future<Result>          result = typed_task.get_future();
         SubmissionWork               work([task = std::move(typed_task)]() mutable {
             task();
@@ -141,112 +141,112 @@ private:
     }
 
     // Batch admission and ordered source scheduling on Translate.
-    void ProcessBatch(RHISubmissionBatch& _batch, size_t& _first_unconsumed_source, std::shared_ptr<BatchExecution>& _execution_state);
+    void ProcessBatch(RHISubmissionBatch& batch, size_t& first_unconsumed_source, std::shared_ptr<BatchExecution>& execution_state);
     bool PrepareBatch(
-        RHISubmissionBatch&                                         _batch,
-        size_t&                                                     _first_unconsumed_source,
-        VulkanSubmissionDetail::VulkanSegmentMaterializationResult& _materialization
+        RHISubmissionBatch&                                         batch,
+        size_t&                                                     first_unconsumed_source,
+        VulkanSubmissionDetail::VulkanSegmentMaterializationResult& materialization
     );
-    bool CanPipelineBatch(const RHISubmissionBatch& _batch) const;
-    bool PrepareSource(RHISubmissionBatch& _batch, size_t _source_index, bool _pipeline);
+    bool CanPipelineBatch(const RHISubmissionBatch& batch) const;
+    bool PrepareSource(RHISubmissionBatch& batch, size_t source_index, bool pipeline);
     void RejectUnhandedSources(
-        RHISubmissionBatch& _batch,
+        RHISubmissionBatch& batch,
         const std::shared_ptr<BatchExecution>& execution,
         std::span<SubmissionSource> sources,
         VkResult result
     ) noexcept;
     bool ProcessParallelSources(
-        RHISubmissionBatch&                    _batch,
-        const std::shared_ptr<BatchExecution>& _execution,
-        size_t                                 _begin,
-        size_t                                 _end,
-        size_t&                                _first_unconsumed_source
+        RHISubmissionBatch&                    batch,
+        const std::shared_ptr<BatchExecution>& execution,
+        size_t                                 begin,
+        size_t                                 end,
+        size_t&                                first_unconsumed_source
     );
     bool ProcessSerialSource(
-        RHISubmissionBatch&                    _batch,
-        const std::shared_ptr<BatchExecution>& _execution,
-        size_t                                 _source_index,
-        size_t&                                _first_unconsumed_source
+        RHISubmissionBatch&                    batch,
+        const std::shared_ptr<BatchExecution>& execution,
+        size_t                                 source_index,
+        size_t&                                first_unconsumed_source
     );
 
     // Record RHI commands into owning Vulkan submission packets.
-    void RecordSource(uint64 _sequence, SubmissionSource& _source, CmdSubmit&& _submit) noexcept;
-    bool TranslateWave(RHISubmissionBatch& _batch, std::span<SubmissionSource*> _sources);
+    void RecordSource(uint64 sequence, SubmissionSource& source, CmdSubmit&& submit) noexcept;
+    bool TranslateWave(RHISubmissionBatch& batch, std::span<SubmissionSource*> sources);
     [[nodiscard]] std::optional<VulkanPendingSubmission> TranslateSourceForRuntime(
-        EQueueType  _queue,
-        CmdSubmit&& _submit
+        EQueueType  queue,
+        CmdSubmit&& submit
     ) noexcept;
 
     // Hand recorded packets to Submission and commit native submission decisions.
-    bool EnqueuePipelineSource(const std::shared_ptr<BatchExecution>& _execution, size_t _source_index);
-    void ExecutePipelineSource(const std::shared_ptr<BatchExecution>& _batch, size_t _source_index) noexcept;
+    bool EnqueuePipelineSource(const std::shared_ptr<BatchExecution>& execution, size_t source_index);
+    void ExecutePipelineSource(const std::shared_ptr<BatchExecution>& batch, size_t source_index) noexcept;
     VulkanSubmissionResult SubmitSourceAndWait(
-        const std::shared_ptr<BatchExecution>& _execution,
-        size_t                                 _source_index,
-        VulkanPendingSubmission&               _packet
+        const std::shared_ptr<BatchExecution>& execution,
+        size_t                                 source_index,
+        VulkanPendingSubmission&               packet
     );
     [[nodiscard]] VulkanSubmissionResult SubmitRecordedSourceForRuntime(
-        VulkanPendingSubmission _packet,
-        BatchExecution*         _execution   = nullptr,
-        size_t                  _reject_from = 0
+        VulkanPendingSubmission packet,
+        BatchExecution*         execution   = nullptr,
+        size_t                  reject_from = 0
     ) noexcept;
 
     // Bound outstanding CPU submission batches and drain their tasks.
     void WaitForPipelineCapacity();
     void DrainPipelineBatches();
-    void DrainBatchSubmissionTasks(const std::shared_ptr<BatchExecution>& _execution);
+    void DrainBatchSubmissionTasks(const std::shared_ptr<BatchExecution>& execution);
 
     // GPU dependency tails and entry dependencies for async queue scopes.
-    void PrepareStreamSubmit(CmdSubmit& _submit, EQueueType _queue);
-    void AdvanceSourceFrontier(const SubmissionSource& _source, WaitEvent _completion);
-    void UpdateStreamFrontier(EQueueType _queue, WaitEvent _completion, bool _collapse);
-    void AppendFrontierWaits(CmdSubmit& _submit, EQueueType _queue, const QueueFrontier& _frontier) const;
-    bool HasForeignAliasedFrontier(EQueueType _queue) const;
+    void PrepareStreamSubmit(CmdSubmit& submit, EQueueType queue);
+    void AdvanceSourceFrontier(const SubmissionSource& source, WaitEvent completion);
+    void UpdateStreamFrontier(EQueueType queue, WaitEvent completion, bool collapse);
+    void AppendFrontierWaits(CmdSubmit& submit, EQueueType queue, const QueueFrontier& frontier) const;
+    bool HasForeignAliasedFrontier(EQueueType queue) const;
     void ResetStreamScope() noexcept;
 
     // Present and explicit synchronization boundaries.
     void ProcessPresent(
-        RHISubmissionBatch&                    _batch,
-        const std::shared_ptr<BatchExecution>& _execution,
-        size_t&                                _first_unconsumed_source
+        RHISubmissionBatch&                    batch,
+        const std::shared_ptr<BatchExecution>& execution,
+        size_t&                                first_unconsumed_source
     );
-    void ProcessSync(ERHISyncDepth _depth);
+    void ProcessSync(ERHISyncDepth depth);
 
     // Reject unconsumed work and retain the earliest hard-failure boundary.
     void RejectRemainingSources(
-        RHISubmissionBatch&                    _batch,
-        const std::shared_ptr<BatchExecution>& _execution,
-        size_t                                 _begin,
-        VkResult                               _result,
-        std::string_view                       _reason,
-        bool                                   _recoverable,
-        size_t&                                _first_unconsumed_source
+        RHISubmissionBatch&                    batch,
+        const std::shared_ptr<BatchExecution>& execution,
+        size_t                                 begin,
+        VkResult                               result,
+        std::string_view                       reason,
+        bool                                   recoverable,
+        size_t&                                first_unconsumed_source
     );
     void RejectBatch(
-        RHISubmissionBatch&& _batch,
-        int32                _result,
-        std::string_view     _reason,
-        bool                 _recoverable,
-        size_t               _first_source           = 0,
-        size_t*              _next_unconsumed_source = nullptr
+        RHISubmissionBatch&& batch,
+        int32                result,
+        std::string_view     reason,
+        bool                 recoverable,
+        size_t               first_source           = 0,
+        size_t*              next_unconsumed_source = nullptr
     );
-    void RejectRecordedSourceForRuntime(VulkanPendingSubmission&& _packet, VkResult _result, bool _recoverable) noexcept;
+    void RejectRecordedSourceForRuntime(VulkanPendingSubmission&& packet, VkResult result, bool recoverable) noexcept;
     void RejectSourceForRuntime(
-        EQueueType  _queue,
-        CmdSubmit&& _submit,
-        VkResult    _result,
-        bool        _recoverable
+        EQueueType  queue,
+        CmdSubmit&& submit,
+        VkResult    result,
+        bool        recoverable
     ) noexcept;
-    [[nodiscard]] VkResult GetQueueFaultResult(EQueueType _queue) const noexcept;
-    void                   LatchHardFailure(SubmissionPosition _position, int32 _result) noexcept;
-    [[nodiscard]] bool     IsHardFailureAtOrBefore(SubmissionPosition _position, int32* _result = nullptr) const noexcept;
+    [[nodiscard]] VkResult GetQueueFaultResult(EQueueType queue) const noexcept;
+    void                   LatchHardFailure(SubmissionPosition position, int32 result) noexcept;
+    [[nodiscard]] bool     IsHardFailureAtOrBefore(SubmissionPosition position, int32* result = nullptr) const noexcept;
 
     // Reply to control requests and report worker exceptions.
-    void CompleteRequest(std::optional<std::promise<void>>& _completion, std::exception_ptr _failure = {});
+    void CompleteRequest(std::optional<std::promise<void>>& completion, std::exception_ptr failure = {});
     void ReportRequestFailure(
-        ERequestKind                                       _kind,
-        VulkanSubmissionDetail::EWorkerRequestFailurePhase _phase,
-        const std::exception_ptr&                          _exception
+        ERequestKind                                       kind,
+        VulkanSubmissionDetail::EWorkerRequestFailurePhase phase,
+        const std::exception_ptr&                          exception
     ) noexcept;
 
     // Input FIFO, Translate worker lifetime and native queue ownership.

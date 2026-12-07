@@ -13,10 +13,10 @@
 
 namespace Moer::Render {
 
-std::shared_ptr<RHIRecordingGate> RHIRecordingGate::Create(bool _initially_complete) {
+std::shared_ptr<RHIRecordingGate> RHIRecordingGate::Create(bool initially_complete) {
     // The constructor is deliberately private so a gate always has shared
     // ownership while it is registered with the Executor worker.
-    return std::shared_ptr<RHIRecordingGate>(new RHIRecordingGate(_initially_complete));
+    return std::shared_ptr<RHIRecordingGate>(new RHIRecordingGate(initially_complete));
 }
 
 bool RHIRecordingGate::Signal() noexcept {
@@ -91,9 +91,9 @@ void RHIExecutorWorkQueue::Start() {
 }
 
 void RHIExecutorWorkQueue::Enqueue(
-    RHIExecutorWork&& _work
+    RHIExecutorWork&& work
 ) {
-    if (std::any_of(_work.prerequisites.begin(), _work.prerequisites.end(), [](const RHIRecordingGateRef& gate) {
+    if (std::any_of(work.prerequisites.begin(), work.prerequisites.end(), [](const RHIRecordingGateRef& gate) {
             return !gate;
         })) {
         throw std::invalid_argument("executor work contains a missing prerequisite gate");
@@ -104,11 +104,11 @@ void RHIExecutorWorkQueue::Enqueue(
         if (!accepting) {
             cancel = true;
         } else {
-            pending.emplace_back(std::move(_work));
+            pending.emplace_back(std::move(work));
         }
     }
     if (cancel) {
-        InvokeCallbackNoThrow(_work, ERHIExecutorWorkAction::Cancel);
+        InvokeCallbackNoThrow(work, ERHIExecutorWorkAction::Cancel);
         return;
     }
     work_cv.notify_all();
@@ -167,7 +167,7 @@ void RHIExecutorWorkQueue::Run(std::stop_token _stop_token) noexcept {
 }
 
 bool RHIExecutorWorkQueue::WaitAndPopWork(
-    RHIExecutorWork& _work,
+    RHIExecutorWork& work,
     std::stop_token  _stop_token
 ) {
     std::unique_lock lock(mutex);
@@ -178,19 +178,19 @@ bool RHIExecutorWorkQueue::WaitAndPopWork(
         assert(_stop_token.stop_requested());
         return false;
     }
-    _work = std::move(pending.front());
+    work = std::move(pending.front());
     pending.pop_front();
     worker_busy = true;
     return true;
 }
 
 ERHIExecutorWorkAction RHIExecutorWorkQueue::WaitForPrerequisites(
-    std::span<const RHIRecordingGateRef> _prerequisites,
+    std::span<const RHIRecordingGateRef> prerequisites,
     std::stop_token                      _stop_token
 ) {
     MOER_PROFILE_SCOPE("RHI.Executor.WaitForPrerequisites");
     ERHIExecutorWorkAction action = ERHIExecutorWorkAction::Execute;
-    for (const RHIRecordingGateRef& prerequisite : _prerequisites) {
+    for (const RHIRecordingGateRef& prerequisite : prerequisites) {
         assert(prerequisite);
         ERHIRecordingStatus status = prerequisite->Status();
         if (status == ERHIRecordingStatus::Pending) {
@@ -225,15 +225,15 @@ void RHIExecutorWorkQueue::CancelPendingWork() {
 }
 
 void RHIExecutorWorkQueue::InvokeCallbackNoThrow(
-    RHIExecutorWork&       _work,
-    ERHIExecutorWorkAction _action
+    RHIExecutorWork&       work,
+    ERHIExecutorWorkAction action
 ) noexcept {
-    if (!_work.callback) {
+    if (!work.callback) {
         return;
     }
     MOER_PROFILE_SCOPE("RHI.Executor.WorkCallback");
     try {
-        _work.callback(_action);
+        work.callback(action);
     } catch (const std::exception& exception) {
         try {
             LOG_ERROR(

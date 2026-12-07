@@ -128,7 +128,7 @@ enum class MemoryAction : Moer::uint8 {
 };
 const char* GetActionStr(MemoryAction a);
 
-enum class EVkInternalBufferUsage {
+enum class EVulkanInternalBufferUsage {
     Upload = 0,
     Readback,
     Scratch,

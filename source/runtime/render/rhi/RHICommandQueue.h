@@ -18,14 +18,14 @@ public:
     CommandQueue()          = default;
     virtual ~CommandQueue() = default;
 
-    virtual void      Wait(WaitEvent _event)         = 0;
-    virtual WaitEvent Execute(CmdSubmit&& _submit)   = 0;
+    virtual void      Wait(WaitEvent event)         = 0;
+    virtual WaitEvent Execute(CmdSubmit&& submit)   = 0;
     // Present the contents of _target through the backend-owned swapchain.
     // The backend handles drawable acquisition, transfer, and native present.
     virtual void Present(
-        SwapchainRef      _swapchain,
-        TextureView       _target,
-        PresentReceiptRef _receipt = {}
+        SwapchainRef      swapchain,
+        TextureView       target,
+        PresentReceiptRef receipt = {}
     )                                                = 0;
     virtual void        Sync()                       = 0;
     virtual ProfileData GetProfilerEntry()           = 0;
@@ -41,17 +41,17 @@ public:
     CopyQueue()          = default;
     virtual ~CopyQueue() = default;
 
-    virtual WaitEvent Execute(CmdSubmit&& _submit) = 0;
+    virtual WaitEvent Execute(CmdSubmit&& submit) = 0;
 
-    virtual void CopyFrom(BufferView _src, BufferView _dst)        = 0;
-    virtual void CopyFrom(TextureView _src, TextureView _dst)      = 0;
-    virtual void CopyFrom(TextureView _src, BufferView _dst)       = 0;
-    virtual void CopyFrom(BufferView _src, TextureView _dst)       = 0;
-    virtual void CopyFrom(std::span<byte> _data, BufferView _dst)  = 0;
-    virtual void CopyFrom(std::span<byte> _data, TextureView _dst) = 0;
+    virtual void CopyFrom(BufferView src, BufferView dst)        = 0;
+    virtual void CopyFrom(TextureView src, TextureView dst)      = 0;
+    virtual void CopyFrom(TextureView src, BufferView dst)       = 0;
+    virtual void CopyFrom(BufferView src, TextureView dst)       = 0;
+    virtual void CopyFrom(std::span<byte> data, BufferView dst)  = 0;
+    virtual void CopyFrom(std::span<byte> data, TextureView dst) = 0;
 
     virtual FenceRef GetFenceHandle()       = 0;
-    virtual void     Sync(uint64 _timeline) = 0;
+    virtual void     Sync(uint64 timeline) = 0;
 
     CopyQueue& operator=(CopyQueue& other)  = delete;
     CopyQueue(const CopyQueue& other)       = delete;

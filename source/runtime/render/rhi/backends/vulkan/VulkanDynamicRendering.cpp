@@ -5,25 +5,25 @@
 
 namespace Moer::Render {
 
-VkRenderingAttachmentInfo FromColorAttachmentInfo(const ColorAttachment& _attachment) {
+VkRenderingAttachmentInfo FromColorAttachmentInfo(const ColorAttachment& attachment) {
     VkRenderingAttachmentInfo attachment_info{};
     attachment_info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     attachment_info.pNext = nullptr;
 
-    VulkanTexture* vk_texture = static_cast<VulkanTexture*>(_attachment.target);
+    VulkanTexture* vk_texture = static_cast<VulkanTexture*>(attachment.target);
     attachment_info.imageView = vk_texture->GetAttachmentView(
-        static_cast<uint8>(_attachment.mip_level),
+        static_cast<uint8>(attachment.mip_level),
         1,
-        static_cast<uint8>(_attachment.array_layer),
-        static_cast<uint8>(_attachment.array_count)
+        static_cast<uint8>(attachment.array_layer),
+        static_cast<uint8>(attachment.array_count)
     );
 
     attachment_info.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    attachment_info.loadOp      = VulkanEnumTranslator::METoVKAttachmentLoadOp(GetLoadOp(_attachment.action));
-    attachment_info.storeOp     = VulkanEnumTranslator::METoVKAttachmentStoreOp(GetStoreOp(_attachment.action));
+    attachment_info.loadOp      = VulkanEnumTranslator::METoVKAttachmentLoadOp(GetLoadOp(attachment.action));
+    attachment_info.storeOp     = VulkanEnumTranslator::METoVKAttachmentStoreOp(GetStoreOp(attachment.action));
 
     attachment_info.clearValue.color = {
-        _attachment.clear_color.x, _attachment.clear_color.y, _attachment.clear_color.z, _attachment.clear_color.w
+        attachment.clear_color.x, attachment.clear_color.y, attachment.clear_color.z, attachment.clear_color.w
     };
 
     return attachment_info;
@@ -125,38 +125,38 @@ bool DrawBatchUsesStencilAttachment(const DrawBatch& draw_batch) {
     return false;
 }
 
-VkRenderingAttachmentInfo FromDepthAttachmentInfo(const DepthAttachment& _attachment) {
+VkRenderingAttachmentInfo FromDepthAttachmentInfo(const DepthAttachment& attachment) {
     VkRenderingAttachmentInfo attachment_info{};
     attachment_info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     attachment_info.pNext = nullptr;
 
-    VulkanTexture* vk_texture = static_cast<VulkanTexture*>(_attachment.target);
+    VulkanTexture* vk_texture = static_cast<VulkanTexture*>(attachment.target);
     attachment_info.imageView = vk_texture->GetAttachmentView(
-        static_cast<uint8>(_attachment.mip_level),
+        static_cast<uint8>(attachment.mip_level),
         1,
-        static_cast<uint8>(_attachment.array_layer),
-        static_cast<uint8>(_attachment.array_count)
+        static_cast<uint8>(attachment.array_layer),
+        static_cast<uint8>(attachment.array_count)
     );
 
-    bool has_stencil = FormatHasStencil(_attachment.target->GetFormat());
+    bool has_stencil = FormatHasStencil(attachment.target->GetFormat());
     attachment_info.imageLayout =
         has_stencil ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     attachment_info.loadOp =
-        VulkanEnumTranslator::METoVKAttachmentLoadOp(GetLoadOp(GetDepthAction(_attachment.action)));
+        VulkanEnumTranslator::METoVKAttachmentLoadOp(GetLoadOp(GetDepthAction(attachment.action)));
     attachment_info.storeOp =
-        VulkanEnumTranslator::METoVKAttachmentStoreOp(GetStoreOp(GetDepthAction(_attachment.action)));
-    attachment_info.clearValue.depthStencil = {_attachment.clear_depth, _attachment.clear_stencil};
+        VulkanEnumTranslator::METoVKAttachmentStoreOp(GetStoreOp(GetDepthAction(attachment.action)));
+    attachment_info.clearValue.depthStencil = {attachment.clear_depth, attachment.clear_stencil};
 
     return attachment_info;
 }
 
-static std::optional<uint32> UniformRenderPassSampleCount(const RenderPassInfo& _pass_info) {
+static std::optional<uint32> UniformRenderPassSampleCount(const RenderPassInfo& pass_info) {
     std::optional<uint32>   sample_count;
-    auto                    merge_samples = [&](const Texture* _texture) {
-        if (_texture == nullptr) {
+    auto                    merge_samples = [&](const Texture* texture) {
+        if (texture == nullptr) {
             return false;
         }
-        const uint32 attachment_samples = _texture->GetNumSamples();
+        const uint32 attachment_samples = texture->GetNumSamples();
         if (sample_count.has_value() && sample_count.value() != attachment_samples) {
             return false;
         }
@@ -164,12 +164,12 @@ static std::optional<uint32> UniformRenderPassSampleCount(const RenderPassInfo& 
         return true;
     };
 
-    for (const ColorAttachment& attachment : _pass_info.color_attachments) {
+    for (const ColorAttachment& attachment : pass_info.color_attachments) {
         if (!merge_samples(attachment.target)) {
             return std::nullopt;
         }
     }
-    if (_pass_info.depth_attachment.Valid() && !merge_samples(_pass_info.depth_attachment.target)) {
+    if (pass_info.depth_attachment.Valid() && !merge_samples(pass_info.depth_attachment.target)) {
         return std::nullopt;
     }
     return sample_count.value_or(1u);
@@ -197,11 +197,11 @@ VulkanDynamicRenderingEnvelope::VulkanDynamicRenderingEnvelope(
     }
 }
 
-VkRenderingInfo VulkanDynamicRenderingEnvelope::RenderingInfo(VkRenderingFlags _flags) const {
+VkRenderingInfo VulkanDynamicRenderingEnvelope::RenderingInfo(VkRenderingFlags flags) const {
     return {
         .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
         .pNext = nullptr,
-        .flags = _flags,
+        .flags = flags,
         .renderArea =
             {.offset = {pass_info->render_area.offset.x, pass_info->render_area.offset.y},
              .extent = {pass_info->render_area.extent.width, pass_info->render_area.extent.height}},

@@ -34,8 +34,8 @@ struct RHIQueueTopology {
     RHIQueueBinding compute{EQueueType::Compute, 0, 0};
     RHIQueueBinding copy{EQueueType::Copy, 0, 0};
 
-    [[nodiscard]] constexpr RHIQueueBinding Resolve(EQueueType _queue) const {
-        switch (_queue) {
+    [[nodiscard]] constexpr RHIQueueBinding Resolve(EQueueType queue) const {
+        switch (queue) {
             case EQueueType::Graphics:
                 return graphics;
             case EQueueType::Compute:

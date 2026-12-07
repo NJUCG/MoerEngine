@@ -12,7 +12,7 @@ namespace Moer::Render {
 class VulkanDevice;
 class VulkanTexture;
 
-class VkSwapchain : public Swapchain {
+class VulkanSwapchain : public Swapchain {
 public:
     struct AcquireResult {
         VulkanOperationResult outcome{};
@@ -27,14 +27,14 @@ public:
         VulkanOperationResult outcome{};
         bool                  accepted{false};
     };
-    VkSwapchain(VulkanDevice& _device, const SwapchainCreateInfo& _info);
-    ~VkSwapchain() override;
-    [[nodiscard]] bool          Recreate(const SwapchainCreateInfo& _info) override;
-    [[nodiscard]] AcquireResult AcquireNextImage(VkSemaphore _ready_semaphore, uint64 _timeout = UINT64_MAX);
-    [[nodiscard]] TextureView   GetSwapchainImage(uint32 _index) const;
-    [[nodiscard]] VkSemaphore   GetRenderFinishedSemaphore(uint32 _image_index) const;
+    VulkanSwapchain(VulkanDevice& device, const SwapchainCreateInfo& info);
+    ~VulkanSwapchain() override;
+    [[nodiscard]] bool          Recreate(const SwapchainCreateInfo& info) override;
+    [[nodiscard]] AcquireResult AcquireNextImage(VkSemaphore ready_semaphore, uint64 timeout = UINT64_MAX);
+    [[nodiscard]] TextureView   GetSwapchainImage(uint32 index) const;
+    [[nodiscard]] VkSemaphore   GetRenderFinishedSemaphore(uint32 image_index) const;
     [[nodiscard]] PresentResult
-                       Present(VkQueue _queue, uint32 _image_index, uint64 _timeline, uint64 _work_serial);
+                       Present(VkQueue queue, uint32 image_index, uint64 timeline, uint64 work_serial);
     [[nodiscard]] bool IsPresentationReady() const noexcept override {
         return handle != VK_NULL_HANDLE && surface != VK_NULL_HANDLE && surface_info.IsValid() &&
                size.x != 0 && size.y != 0;
@@ -50,7 +50,7 @@ private:
         VkSemaphore    render_finished_semaphore{VK_NULL_HANDLE};
     };
 
-    [[nodiscard]] bool     CreateOrRecreate(const SwapchainCreateInfo& _info, bool _force_recreate = false);
+    [[nodiscard]] bool     CreateOrRecreate(const SwapchainCreateInfo& info, bool force_recreate = false);
     [[nodiscard]] VkResult EnumerateImages(VkSwapchainKHR swapchain, Array<VkImage>& images) const;
     [[nodiscard]] VkResult CreateImageResources(
         std::span<const VkImage> images,
@@ -58,7 +58,7 @@ private:
         VkExtent2D               extent,
         Array<SwapchainImage>&   resources
     );
-    void DestroyImages(Array<SwapchainImage>& _images);
+    void DestroyImages(Array<SwapchainImage>& images);
 
     Array<SwapchainImage> swapchain_images;
 
@@ -70,8 +70,8 @@ private:
 
     bool native_surface_recreate_pending_ = false;
 };
-inline VkSwapchain* ResourceCast(Swapchain* resource) {
-    return static_cast<VkSwapchain*>(resource);
+inline VulkanSwapchain* ResourceCast(Swapchain* resource) {
+    return static_cast<VulkanSwapchain*>(resource);
 }
 } // namespace Moer::Render
 

@@ -1,8 +1,8 @@
 #pragma once
 
 #include "D3D12Common.h"
-#include "rhi/RHIImpl.h"
-#include "rhi/RHIResourceInitializer.h"
+#include "rhi/RHIDeviceImpl.h"
+#include "rhi/RHIPipelineState.h"
 #include "rhi/RHIThreadOwnership.h"
 #include <D3D12MemAlloc.h>
 #include <condition_variable>

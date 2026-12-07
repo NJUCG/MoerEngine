@@ -22,29 +22,29 @@ enum class BindlessUpdateFinalizationAction : uint8 {
 // lifecycle unit so an old command can never act on only half of a reused
 // binding.
 constexpr BindlessUpdateSlotState ClassifyBindlessUpdateSlot(
-    uint64 _current_array_generation,
-    uint64 _current_typed_generation,
-    uint64 _array_claim_token,
-    uint64 _typed_claim_token,
-    uint64 _command_array_generation,
-    uint64 _command_typed_generation,
-    uint64 _command_token
+    uint64 current_array_generation,
+    uint64 current_typed_generation,
+    uint64 array_claim_token,
+    uint64 typed_claim_token,
+    uint64 command_array_generation,
+    uint64 command_typed_generation,
+    uint64 command_token
 ) {
-    if (_command_token == 0) {
+    if (command_token == 0) {
         return BindlessUpdateSlotState::Stale;
     }
 
-    if (_current_array_generation == _command_array_generation &&
-        _current_typed_generation == _command_typed_generation &&
-        _array_claim_token == 0 && _typed_claim_token == 0) {
+    if (current_array_generation == command_array_generation &&
+        current_typed_generation == command_typed_generation &&
+        array_claim_token == 0 && typed_claim_token == 0) {
         return BindlessUpdateSlotState::Original;
     }
 
-    if (_command_array_generation != std::numeric_limits<uint64>::max() &&
-        _command_typed_generation != std::numeric_limits<uint64>::max() &&
-        _current_array_generation == _command_array_generation + 1 &&
-        _current_typed_generation == _command_typed_generation + 1 &&
-        _array_claim_token == _command_token && _typed_claim_token == _command_token) {
+    if (command_array_generation != std::numeric_limits<uint64>::max() &&
+        command_typed_generation != std::numeric_limits<uint64>::max() &&
+        current_array_generation == command_array_generation + 1 &&
+        current_typed_generation == command_typed_generation + 1 &&
+        array_claim_token == command_token && typed_claim_token == command_token) {
         return BindlessUpdateSlotState::ClaimedByCommand;
     }
 
@@ -52,45 +52,45 @@ constexpr BindlessUpdateSlotState ClassifyBindlessUpdateSlot(
 }
 
 constexpr BindlessUpdateFinalizationAction GetBindlessUpdateFinalizationAction(
-    BindlessUpdateSlotState _state,
-    bool                    _is_free,
-    bool                    _gpu_update_succeeded
+    BindlessUpdateSlotState state,
+    bool                    is_free,
+    bool                    gpu_update_succeeded
 ) {
-    if (_state == BindlessUpdateSlotState::Stale) {
+    if (state == BindlessUpdateSlotState::Stale) {
         return BindlessUpdateFinalizationAction::Ignore;
     }
-    if (_gpu_update_succeeded) {
-        return _is_free ? BindlessUpdateFinalizationAction::Retire
+    if (gpu_update_succeeded) {
+        return is_free ? BindlessUpdateFinalizationAction::Retire
                         : BindlessUpdateFinalizationAction::Ignore;
     }
-    return _is_free ? BindlessUpdateFinalizationAction::Restore
+    return is_free ? BindlessUpdateFinalizationAction::Restore
                     : BindlessUpdateFinalizationAction::Retire;
 }
 
 constexpr bool RollbackBindlessUpdateSlotClaim(
-    uint64& _current_array_generation,
-    uint64& _current_typed_generation,
-    uint64& _array_claim_token,
-    uint64& _typed_claim_token,
-    uint64  _command_array_generation,
-    uint64  _command_typed_generation,
-    uint64  _command_token
+    uint64& current_array_generation,
+    uint64& current_typed_generation,
+    uint64& array_claim_token,
+    uint64& typed_claim_token,
+    uint64  command_array_generation,
+    uint64  command_typed_generation,
+    uint64  command_token
 ) {
     if (ClassifyBindlessUpdateSlot(
-            _current_array_generation,
-            _current_typed_generation,
-            _array_claim_token,
-            _typed_claim_token,
-            _command_array_generation,
-            _command_typed_generation,
-            _command_token
+            current_array_generation,
+            current_typed_generation,
+            array_claim_token,
+            typed_claim_token,
+            command_array_generation,
+            command_typed_generation,
+            command_token
         ) != BindlessUpdateSlotState::ClaimedByCommand) {
         return false;
     }
-    _current_array_generation = _command_array_generation;
-    _current_typed_generation = _command_typed_generation;
-    _array_claim_token         = 0;
-    _typed_claim_token         = 0;
+    current_array_generation = command_array_generation;
+    current_typed_generation = command_typed_generation;
+    array_claim_token         = 0;
+    typed_claim_token         = 0;
     return true;
 }
 

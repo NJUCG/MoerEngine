@@ -1,12 +1,12 @@
 #include "PixelFormat.h"
-#include "RHIImpl.h"
+#include "RHIDeviceImpl.h"
 #include "misc/STL.h"
 #include "misc/Types.h"
 #include "rhi/RHICommand.h"
 #include "rhi/RHICommandListInternal.h"
 #include "rhi/RHICommon.h"
 #include "rhi/RHIResource.h"
-#include "rhi/RHIResourceInitializer.h"
+#include "rhi/RHIPipelineState.h"
 #include "rhi/RHIThreadOwnership.h"
 #include "shader/ShaderPipeline.h"
 #include "shader/ShaderResourceManager.h"
@@ -26,18 +26,18 @@ namespace {
 std::atomic<uint64> g_query_token_id{1};
 } // namespace
 
-void CommandList::PushScope(std::string_view _name, float4 _color) {
+void CommandList::PushScope(std::string_view name, float4 color) {
     ValidateRHICommandAccess("CommandList::PushScope");
-    assert(!_name.empty() && "GPU marker scope name must not be empty");
-    const std::string scope_name = _name.empty() ? "Unnamed GPU Scope" : std::string(_name);
+    assert(!name.empty() && "GPU marker scope name must not be empty");
+    const std::string scope_name = name.empty() ? "Unnamed GPU Scope" : std::string(name);
     commands.push_back(
         MakeUnique<ScopeCmd>(
-            scope_name, true, false, _color, queue_type
+            scope_name, true, false, color, queue_type
         )
     );
     scope_stack.emplace(ScopeState{
         .name = scope_name,
-        .color = _color,
+        .color = color,
         .timed_scope = false,
         .legacy_timestamp = false,
         .previous_gpu_scope_id = active_gpu_scope_id,
@@ -45,10 +45,10 @@ void CommandList::PushScope(std::string_view _name, float4 _color) {
     });
 }
 
-void CommandList::PushScopeWithTimeScope(std::string_view _name, float4 _color) {
+void CommandList::PushScopeWithTimeScope(std::string_view name, float4 color) {
     ValidateRHICommandAccess("CommandList::PushScopeWithTimeScope");
-    assert(!_name.empty() && "GPU timestamp scope name must not be empty");
-    const std::string scope_name = _name.empty() ? "Unnamed GPU Timestamp Scope" : std::string(_name);
+    assert(!name.empty() && "GPU timestamp scope name must not be empty");
+    const std::string scope_name = name.empty() ? "Unnamed GPU Timestamp Scope" : std::string(name);
     // Once a recording generation is explicitly bound to the modern sink it
     // must never fall back to the legacy profiler. A stream may close while
     // producers are still recording; that becomes a bounded dropped subtree,
@@ -73,7 +73,7 @@ void CommandList::PushScopeWithTimeScope(std::string_view _name, float4 _color) 
         scope_name,
         true,
         legacy_timestamp,
-        _color,
+        color,
         queue_type
     );
     commands.reserve(commands.size() + (modern_scope ? 2 : 1));
@@ -95,7 +95,7 @@ void CommandList::PushScopeWithTimeScope(std::string_view _name, float4 _color) 
 
     ScopeState scope{
         .name = scope_name,
-        .color = _color,
+        .color = color,
         .timed_scope = true,
         .legacy_timestamp = legacy_timestamp,
         .gpu_scope_ticket = scope_ticket,
@@ -132,8 +132,8 @@ void CommandList::PushScopeWithTimeScope(std::string_view _name, float4 _color) 
     try {
         QueryToken query = BeginTimestampQueryWithCallback(
             scope_name,
-            [scope_ticket](const QueryResult& _result) noexcept {
-                scope_ticket.Resolve(_result);
+            [scope_ticket](const QueryResult& result) noexcept {
+                scope_ticket.Resolve(result);
             }
         );
         scope_stack.top().timestamp_query = std::move(query);
@@ -208,7 +208,7 @@ void CommandList::PopScopeWithTimeScope() {
 }
 
 CommandList& CommandList::SetGpuScopeRecorder(
-    GpuScopeRecorder _recorder
+    GpuScopeRecorder recorder
 ) {
     if (!scope_stack.empty() || HasOpenQueries()) {
         throw std::logic_error(
@@ -229,12 +229,12 @@ CommandList& CommandList::SetGpuScopeRecorder(
     // Callers that do not want modern profiling simply never call this API.
     // A once-bound recorder whose stream later closes remains accepted and
     // fail-closed through IsBound(), preventing silent legacy fallback.
-    if (!_recorder.IsBound()) {
+    if (!recorder.IsBound()) {
         throw std::invalid_argument(
             "GPU scope recorder must own an admitted recording source"
         );
     }
-    if (_recorder.BoundQueueBinding().queue != queue_type) {
+    if (recorder.BoundQueueBinding().queue != queue_type) {
         throw std::invalid_argument(
             "GPU scope recorder queue must match its CommandList"
         );
@@ -244,7 +244,7 @@ CommandList& CommandList::SetGpuScopeRecorder(
             "GPU scope recorder must be bound before any legacy timed scope in a CommandList recording generation"
         );
     }
-    gpu_scope_recorder = std::move(_recorder);
+    gpu_scope_recorder = std::move(recorder);
     active_gpu_scope_id = 0;
     active_gpu_scope_depth = 0;
     gpu_scope_suppression_depth = 0;
@@ -279,22 +279,22 @@ CommandList::SuppressLegacyGpuProfilingForGeneration() {
 }
 
 
-void CommandList::AddCallback(std::function<void()>&& _callback) {
+void CommandList::AddCallback(std::function<void()>&& callback) {
     ValidateRHICommandAccess("CommandList::AddCallback");
-    callbacks.emplace_back(std::move(_callback));
+    callbacks.emplace_back(std::move(callback));
 }
 
-void CommandList::AddSuccessCallback(std::function<void()>&& _callback) {
+void CommandList::AddSuccessCallback(std::function<void()>&& callback) {
     ValidateRHICommandAccess("CommandList::AddSuccessCallback");
-    success_callbacks.emplace_back(std::move(_callback));
+    success_callbacks.emplace_back(std::move(callback));
 }
 
 GpuCompletionFuture CommandList::TrackGpuCompletion(
-    std::string_view _name
+    std::string_view name
 ) {
     ValidateRHICommandAccess("CommandList::TrackGpuCompletion");
     GpuCompletionToken token(
-        CommandListDetail::NextGpuCompletionTokenId(), _name
+        CommandListDetail::NextGpuCompletionTokenId(), name
     );
     GpuCompletionFuture future = token.GetFuture();
     gpu_completion_tokens.emplace_back(std::move(token));
@@ -304,20 +304,20 @@ GpuCompletionFuture CommandList::TrackGpuCompletion(
     return future;
 }
 
-QueryToken CommandList::BeginTimestampQuery(std::string_view _name) {
-    return BeginTimestampQueryWithCallback(_name, {});
+QueryToken CommandList::BeginTimestampQuery(std::string_view name) {
+    return BeginTimestampQueryWithCallback(name, {});
 }
 
 QueryToken CommandList::BeginTimestampQueryWithCallback(
-    std::string_view      _name,
-    QueryFuture::Callback _callback
+    std::string_view      name,
+    QueryFuture::Callback callback
 ) {
     ValidateRHICommandAccess("CommandList::BeginTimestampQuery");
     QueryToken token(
         NextNonZeroId(g_query_token_id),
         QueryKind::Timestamp,
         query_owner_id,
-        _name
+        name
     );
 
     const size_t command_count  = commands.size();
@@ -328,7 +328,7 @@ QueryToken CommandList::BeginTimestampQueryWithCallback(
         // Register observer storage before mutating the CommandList. If the
         // callback array allocation fails, no open native query has been
         // recorded and the caller can release its bounded admission directly.
-        token.Then(std::move(_callback));
+        token.Then(std::move(callback));
         query_cancellation_domain.Register(token);
 
         auto command = MakeUnique<QueryCmd>(
@@ -366,18 +366,18 @@ QueryToken CommandList::BeginTimestampQueryWithCallback(
     return token;
 }
 
-void CommandList::EndTimestampQuery(const QueryToken& _token) {
-    if (!_token.Valid()) {
+void CommandList::EndTimestampQuery(const QueryToken& token) {
+    if (!token.Valid()) {
         throw std::invalid_argument(
             "EndTimestampQuery requires a valid QueryToken"
         );
     }
-    if (_token.OwnerId() != query_owner_id) {
+    if (token.OwnerId() != query_owner_id) {
         throw std::invalid_argument(
             "EndTimestampQuery token belongs to another CommandList"
         );
     }
-    if (_token.Kind() != QueryKind::Timestamp) {
+    if (token.Kind() != QueryKind::Timestamp) {
         throw std::invalid_argument(
             "EndTimestampQuery token has the wrong query kind"
         );
@@ -387,23 +387,23 @@ void CommandList::EndTimestampQuery(const QueryToken& _token) {
             "EndTimestampQuery has no matching open query"
         );
     }
-    if (active_query_stack.back().Id() != _token.Id()) {
+    if (active_query_stack.back().Id() != token.Id()) {
         throw std::logic_error(
             "EndTimestampQuery violates strict LIFO query pairing"
         );
     }
 
     auto command = MakeUnique<QueryCmd>(
-        _token,
+        token,
         QueryCmd::EOp::EndTimestamp,
         queue_type,
-        _token.Name()
+        token.Name()
     );
     commands.emplace_back(std::move(command));
     active_query_stack.pop_back();
 }
 
-QueryToken CommandList::BeginOcclusionQuery(std::string_view _name) {
+QueryToken CommandList::BeginOcclusionQuery(std::string_view name) {
     ValidateRHICommandAccess("CommandList::BeginOcclusionQuery");
     if (HasOpenOcclusionQueries()) {
         throw std::logic_error(
@@ -415,7 +415,7 @@ QueryToken CommandList::BeginOcclusionQuery(std::string_view _name) {
         NextNonZeroId(g_query_token_id),
         QueryKind::Occlusion,
         query_owner_id,
-        _name
+        name
     );
     query_cancellation_domain.Register(token);
 
@@ -471,18 +471,18 @@ QueryToken CommandList::BeginOcclusionQuery(std::string_view _name) {
     return token;
 }
 
-void CommandList::EndOcclusionQuery(const QueryToken& _token) {
-    if (!_token.Valid()) {
+void CommandList::EndOcclusionQuery(const QueryToken& token) {
+    if (!token.Valid()) {
         throw std::invalid_argument(
             "EndOcclusionQuery requires a valid QueryToken"
         );
     }
-    if (_token.OwnerId() != query_owner_id) {
+    if (token.OwnerId() != query_owner_id) {
         throw std::invalid_argument(
             "EndOcclusionQuery token belongs to another CommandList"
         );
     }
-    if (_token.Kind() != QueryKind::Occlusion) {
+    if (token.Kind() != QueryKind::Occlusion) {
         throw std::invalid_argument(
             "EndOcclusionQuery token has the wrong query kind"
         );
@@ -490,7 +490,7 @@ void CommandList::EndOcclusionQuery(const QueryToken& _token) {
     if (queue_type != EQueueType::Graphics) {
         // BeginOcclusionQuery on Compute/Copy intentionally records no Begin
         // command and resolves the returned token as a capability Error.
-        if (_token.GetFuture().Status() == QueryStatus::Error) {
+        if (token.GetFuture().Status() == QueryStatus::Error) {
             return;
         }
         throw std::logic_error(
@@ -502,31 +502,31 @@ void CommandList::EndOcclusionQuery(const QueryToken& _token) {
             "EndOcclusionQuery has no matching open query"
         );
     }
-    if (active_query_stack.back().Id() != _token.Id()) {
+    if (active_query_stack.back().Id() != token.Id()) {
         throw std::logic_error(
             "EndOcclusionQuery violates strict LIFO query pairing"
         );
     }
 
     auto command = MakeUnique<QueryCmd>(
-        _token,
+        token,
         QueryCmd::EOp::EndOcclusion,
         queue_type,
-        _token.Name()
+        token.Name()
     );
     commands.emplace_back(std::move(command));
     active_query_stack.pop_back();
 }
 
-void CommandList::RejectPendingQueries(std::string_view _reason) noexcept {
+void CommandList::RejectPendingQueries(std::string_view reason) noexcept {
     const QueryPublishBatch batch = QueryBackendAccess::BeginPublishBatch();
     QueryCancellationView cancellation =
         query_cancellation_domain.GetView();
     Array<QueryToken> tokens = std::move(query_tokens);
     const bool cancellation_published =
-        cancellation.PublishCancellation(_reason, batch);
+        cancellation.PublishCancellation(reason, batch);
     QueryBackendAccess::PublishErrorsIfPending(
-        tokens, _reason, batch
+        tokens, reason, batch
     );
     if (cancellation_published) {
         cancellation.NotifyCancellation(batch);
@@ -537,7 +537,7 @@ void CommandList::RejectPendingQueries(std::string_view _reason) noexcept {
 }
 
 void CommandList::RejectPendingGpuCompletions(
-    std::string_view _reason
+    std::string_view reason
 ) noexcept {
     GpuCompletionCancellationView cancellation =
         gpu_completion_cancellation_domain.GetView();
@@ -546,9 +546,9 @@ void CommandList::RejectPendingGpuCompletions(
     const GpuCompletionPublishBatch batch =
         GpuCompletionBackendAccess::BeginPublishBatch();
     const bool cancellation_published =
-        cancellation.PublishCancellation(_reason, batch);
+        cancellation.PublishCancellation(reason, batch);
     GpuCompletionBackendAccess::PublishErrorsIfPending(
-        tokens, _reason, batch
+        tokens, reason, batch
     );
     if (cancellation_published) {
         cancellation.NotifyCancellation(batch);
@@ -568,19 +568,19 @@ void CommandList::RejectPendingSignals() noexcept {
     (void)rejected_signal_keepalives;
 }
 
-void CommandList::Signal(Fence* _fence, uint64 _signal_value) {
+void CommandList::Signal(Fence* fence, uint64 signal_value) {
     ValidateRHICommandAccess("CommandList::Signal");
-    if (_fence == nullptr || _signal_value == 0) {
+    if (fence == nullptr || signal_value == 0) {
         throw std::invalid_argument(
             "CommandList::Signal requires a valid fence and non-zero value"
         );
     }
-    signal_events.emplace_back(uint64(_fence), _signal_value);
+    signal_events.emplace_back(uint64(fence), signal_value);
 }
 
-void CommandList::Signal(const FenceRef& _fence, uint64 _signal_value) {
+void CommandList::Signal(const FenceRef& _fence, uint64 signal_value) {
     ValidateRHICommandAccess("CommandList::Signal");
-    if (!_fence.IsValid() || _signal_value == 0) {
+    if (!_fence.IsValid() || signal_value == 0) {
         throw std::invalid_argument(
             "CommandList::Signal requires a valid fence and non-zero value"
         );
@@ -597,7 +597,7 @@ void CommandList::Signal(const FenceRef& _fence, uint64 _signal_value) {
     );
     callbacks.emplace_back(std::move(keepalive));
     signal_rejection_keepalives.emplace_back(_fence);
-    signal_events.emplace_back(uint64(_fence.Get()), _signal_value);
+    signal_events.emplace_back(uint64(_fence.Get()), signal_value);
 }
 
 } // namespace Moer::Render

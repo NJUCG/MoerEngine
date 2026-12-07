@@ -35,33 +35,33 @@ public:
     };
 
     // Array lifetime and frontend slot allocation.
-    VulkanBindlessArray(VulkanDevice* _device, uint32 _max_size);
+    VulkanBindlessArray(VulkanDevice* device, uint32 max_size);
     ~VulkanBindlessArray() override;
 
-    uint32 AllocateTexture(const TextureView& _texture, Sampler _sampler) override;
-    uint32 AllocateBuffer(BufferView _buffer) override;
-    void   UnbindTexture(uint32 _slot) override;
-    void   UnbindBuffer(uint32 _slot) override;
+    uint32 AllocateTexture(const TextureView& texture, Sampler sampler) override;
+    uint32 AllocateBuffer(BufferView buffer) override;
+    void   UnbindTexture(uint32 slot) override;
+    void   UnbindBuffer(uint32 slot) override;
 
     // Ordered update admission and completion.
-    void FinalizeUpdateCommand(const Array<BindlessArray::UpdateCmd>& _updates, bool _gpu_update_succeeded);
-    bool BeginUpdateCommand(const Array<BindlessArray::UpdateCmd>& _updates);
+    void FinalizeUpdateCommand(const Array<BindlessArray::UpdateCmd>& updates, bool gpu_update_succeeded);
+    bool BeginUpdateCommand(const Array<BindlessArray::UpdateCmd>& updates);
 
 
     // GPU index table and descriptor storage borrowed by command recording.
     uint64 ArrayHandle() const override {
-        return reinterpret_cast<uint64>(m_index_buffer.Get());
+        return reinterpret_cast<uint64>(index_buffer.Get());
     }
 
     // Borrowed storage; the array owns it through completion of its updates.
     VulkanBuffer* GetIndexBuffer() const {
-        return m_index_buffer.Get();
+        return index_buffer.Get();
     }
     VulkanBuffer* GetBufferDescriptorBuffer() const {
-        return heap_buffer ? heap_buffer : m_buffer_descriptors.Get();
+        return heap_buffer ? heap_buffer : buffer_descriptors.Get();
     }
     VulkanBuffer* GetTextureSamplerDescriptorBuffer() const {
-        return heap_buffer ? heap_buffer : m_texture_sampler_descriptors.Get();
+        return heap_buffer ? heap_buffer : texture_sampler_descriptors.Get();
     }
 
     VkDescriptorSet GetLegacySet(VkDescriptorType type) const;
@@ -74,7 +74,7 @@ public:
     Array<BindingRecord> bindings;
 
 private:
-    VulkanDevice* m_device;
+    VulkanDevice* device;
 
     // Owned descriptor sets and persistent GPU storage.
     struct LegacyDescriptorSets;
@@ -86,19 +86,19 @@ private:
     // Initialization uploads cross the frontend CommandList boundary, so the
     // table and its submissions must share ownership of this storage.
     // Plain uint index table, read by device address from push constants.
-    VulkanBufferRef m_index_buffer;
+    VulkanBufferRef index_buffer;
     // Descriptor storage bound through vkCmdBindDescriptorBuffersEXT.
-    VulkanBufferRef m_buffer_descriptors;
-    VulkanBufferRef m_texture_sampler_descriptors;
+    VulkanBufferRef buffer_descriptors;
+    VulkanBufferRef texture_sampler_descriptors;
 
     // Completion validates a plan before applying slot/reference retirement.
-    // Caller holds mtx while snapshotting membership and encoding descriptors.
+    // Caller holds slot_mutex while snapshotting membership and encoding descriptors.
     std::array<uint32, 3> SnapshotPendingUpdates();
     uint32 WriteDescriptorUpdate(const TextureUpdateInfo& update, std::span<byte> descriptor_data);
     uint32 WriteDescriptorUpdate(const BufferUpdateInfo& update, std::span<byte> descriptor_data);
 
     struct UpdateCompletionPlan;
-    // Caller holds mtx. Plans borrow command data and never outlive that call.
+    // Caller holds slot_mutex. Plans borrow command data and never outlive that call.
     UpdateCompletionPlan
                          BuildFinalizationPlan(const Array<UpdateCmd>& updates, bool gpu_update_succeeded) const;
     UpdateCompletionPlan BuildDiscardPlan(const Array<UpdateCmd>& updates) const;
@@ -111,22 +111,22 @@ private:
         uint64                      command_token
     );
 
-    void UnbindSlot(uint32 _array_idx);
+    void UnbindSlot(uint32 array_idx);
 
     // Serializes slot mutation, pending updates and resource reference accounting.
-    std::mutex mtx;
-    void       TrackResource(RHIResource* _resource);
-    void       UntrackResource(uint64 _handle);
-    void       TrackTextureView(uint32 _array_idx, const TextureView& _view);
-    void       UntrackTextureView(uint32 _array_idx);
+    std::mutex slot_mutex;
+    void       TrackResource(RHIResource* resource);
+    void       UntrackResource(uint64 handle);
+    void       TrackTextureView(uint32 array_idx, const TextureView& view);
+    void       UntrackTextureView(uint32 array_idx);
 
 private:
     // Frontend update-command publication and cancellation hooks.
     UniquePtr<Command>          CreateUpdateCommand() override;
-    void                        DiscardUpdateCommand(const Array<BindlessArray::UpdateCmd>& _updates) override;
-    class VulkanDescriptorHeap& g_heap;
+    void                        DiscardUpdateCommand(const Array<BindlessArray::UpdateCmd>& updates) override;
+    class VulkanDescriptorHeap& descriptor_heap;
 
-    // All slot allocation and retirement is serialized by mtx; retain FIFO reuse.
+    // All slot allocation and retirement is serialized by slot_mutex; retain FIFO reuse.
     std::deque<uint32> free_texture_slots;
     std::deque<uint32> free_buffer_slots;
     std::deque<uint32> free_slots;
@@ -147,7 +147,7 @@ private:
     // Pending frontend mutations, coalesced by array slot.
     uint64                          next_update_command_token{0};
     Array<UpdateCmd>                update_cmds;
-    UnorderedMap<uint32, uint32>    temp_slot_to_cmd;
+    UnorderedMap<uint32, uint32>    pending_slot_to_update_index;
 
     // Keep resources and distinct texture views alive through update retirement.
     struct ResourceAllocationRecord {

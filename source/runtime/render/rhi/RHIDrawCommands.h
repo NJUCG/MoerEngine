@@ -222,47 +222,47 @@ private:
 struct BufferRange {
     uint64 min;
     uint64 max;
-    BufferRange(uint64 _offset, uint64 _size) : min(_offset), max(_offset + _size) {}
+    BufferRange(uint64 offset, uint64 size) : min(offset), max(offset + size) {}
     BufferRange() : min(0), max(0) {}
-    void Merge(const BufferRange& _other) {
-        min = std::min(min, _other.min);
-        max = std::max(max, _other.max);
+    void Merge(const BufferRange& other) {
+        min = std::min(min, other.min);
+        max = std::max(max, other.max);
     }
 };
 inline void MergeBufferRange(
-    UnorderedMap<Buffer*, BufferRange>& _ranges,
-    Buffer*                             _buffer,
-    uint64                              _offset,
-    uint64                              _size
+    UnorderedMap<Buffer*, BufferRange>& ranges,
+    Buffer*                             buffer,
+    uint64                              offset,
+    uint64                              size
 ) {
-    BufferRange range(_offset, _size);
-    if (auto it = _ranges.find(_buffer); it == _ranges.end()) {
-        _ranges.emplace(_buffer, range);
+    BufferRange range(offset, size);
+    if (auto it = ranges.find(buffer); it == ranges.end()) {
+        ranges.emplace(buffer, range);
     } else {
         it->second.Merge(range);
     }
 }
 
-inline void MergeBufferViewRange(UnorderedMap<Buffer*, BufferRange>& _ranges, const BufferView& _view) {
-    MergeBufferRange(_ranges, _view.GetBuffer(), _view.GetByteOffset(), _view.GetByteSize());
+inline void MergeBufferViewRange(UnorderedMap<Buffer*, BufferRange>& ranges, const BufferView& view) {
+    MergeBufferRange(ranges, view.GetBuffer(), view.GetByteOffset(), view.GetByteSize());
 }
 
 inline void IterateArgs(
-    const ArrayArguments&                         _args,
-    std::function<void(const TArg&, uint32 _idx)> _func,
-    std::function<void(const TArg&, uint32 _idx)> _bdls_post_func
+    const ArrayArguments&                         args,
+    std::function<void(const TArg&, uint32 _idx)> func,
+    std::function<void(const TArg&, uint32 _idx)> bdls_post_func
 ) {
     int bdls_idx = -1;
-    for (int i = 0; i < _args.args.size(); i++) {
-        if (std::holds_alternative<BindlessArrayRef>(_args.args[i])) {
+    for (int i = 0; i < args.args.size(); i++) {
+        if (std::holds_alternative<BindlessArrayRef>(args.args[i])) {
             bdls_idx = i;
             continue;
         }
-        _func(_args.args[i], i);
+        func(args.args[i], i);
     }
 
     if (bdls_idx != -1) {
-        _bdls_post_func(_args.args[bdls_idx], bdls_idx);
+        bdls_post_func(args.args[bdls_idx], bdls_idx);
     }
 }
 
@@ -329,10 +329,10 @@ public:
     }
 
     void IterateArgs(
-        std::function<void(const TArg&, uint32 _idx)> _func,
-        std::function<void(const TArg&, uint32 _idx)> _bdls_post_func
+        std::function<void(const TArg&, uint32 _idx)> func,
+        std::function<void(const TArg&, uint32 _idx)> bdls_post_func
     ) const {
-        Moer::Render::IterateArgs(args, std::move(_func), std::move(_bdls_post_func));
+        Moer::Render::IterateArgs(args, std::move(func), std::move(bdls_post_func));
     }
     const auto& VertexBuffers() const {
         return vertex_buffers;
@@ -394,24 +394,24 @@ public:
     }
 
     [[nodiscard]] bool CachedArgumentReferencesAreValid(
-        size_t _cache_size
+        size_t cache_size
     ) const noexcept override {
         for (const DrawBatchElement& draw : draw_batch.draw_cmds) {
             if (std::holds_alternative<ArrayArgReference>(draw.args) &&
-                std::get<ArrayArgReference>(draw.args).handle >= _cache_size) {
+                std::get<ArrayArgReference>(draw.args).handle >= cache_size) {
                 return false;
             }
         }
         return true;
     }
 
-    void RebaseCachedArgumentReferences(uint32 _offset) noexcept override {
-        if (_offset == 0) {
+    void RebaseCachedArgumentReferences(uint32 offset) noexcept override {
+        if (offset == 0) {
             return;
         }
         for (DrawBatchElement& draw : draw_batch.draw_cmds) {
             if (std::holds_alternative<ArrayArgReference>(draw.args)) {
-                std::get<ArrayArgReference>(draw.args).handle += _offset;
+                std::get<ArrayArgReference>(draw.args).handle += offset;
             }
         }
     }
@@ -489,24 +489,24 @@ public:
     }
 
     [[nodiscard]] bool CachedArgumentReferencesAreValid(
-        size_t _cache_size
+        size_t cache_size
     ) const noexcept override {
         return !std::holds_alternative<ArrayArgReference>(args) ||
-               std::get<ArrayArgReference>(args).handle < _cache_size;
+               std::get<ArrayArgReference>(args).handle < cache_size;
     }
 
-    void RebaseCachedArgumentReferences(uint32 _offset) noexcept override {
-        if (_offset != 0 &&
+    void RebaseCachedArgumentReferences(uint32 offset) noexcept override {
+        if (offset != 0 &&
             std::holds_alternative<ArrayArgReference>(args)) {
-            std::get<ArrayArgReference>(args).handle += _offset;
+            std::get<ArrayArgReference>(args).handle += offset;
         }
     }
 
-    const auto& Args(const TCachedArgArray& _args_cache) const {
+    const auto& Args(const TCachedArgArray& args_cache) const {
         if (std::holds_alternative<ArrayArguments>(args)) {
             return std::get<ArrayArguments>(args);
         }
-        return _args_cache[std::get<ArrayArgReference>(args).handle];
+        return args_cache[std::get<ArrayArgReference>(args).handle];
     }
     auto& Pipeline() const {
         return pipeline;
@@ -707,8 +707,8 @@ public:
         return instance_cnt;
     }
 
-    bool HasGeometry(uint64 _handle) const {
-        return related_geometries.find(_handle) != related_geometries.end();
+    bool HasGeometry(uint64 handle) const {
+        return related_geometries.find(handle) != related_geometries.end();
     }
 
     const auto& RelatedGeometries() const {

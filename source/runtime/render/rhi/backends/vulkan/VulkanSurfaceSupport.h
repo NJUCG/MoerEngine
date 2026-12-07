@@ -39,7 +39,7 @@ struct SwapChainSupportQueryResult {
 // Vulkan backend-internal query contract. This is intentionally not exported
 // from moer_render; external RHI consumers use SwapchainCreateInfo instead.
 SwapChainSupportQueryResult
-QuerySwapChainSupport(VkPhysicalDevice _gpu, VkSurfaceKHR _surface, uint32 _present_queue_family);
+QuerySwapChainSupport(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32 present_queue_family);
 
 } // namespace Moer::Render
 

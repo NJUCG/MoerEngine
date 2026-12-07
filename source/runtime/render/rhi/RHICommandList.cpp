@@ -1,12 +1,12 @@
 #include "PixelFormat.h"
-#include "RHIImpl.h"
+#include "RHIDeviceImpl.h"
 #include "misc/STL.h"
 #include "misc/Types.h"
 #include "rhi/RHICommand.h"
 #include "rhi/RHICommandListInternal.h"
 #include "rhi/RHICommon.h"
 #include "rhi/RHIResource.h"
-#include "rhi/RHIResourceInitializer.h"
+#include "rhi/RHIPipelineState.h"
 #include "rhi/RHIThreadOwnership.h"
 #include "shader/ShaderPipeline.h"
 #include "shader/ShaderResourceManager.h"
@@ -114,17 +114,17 @@ CommandList::~CommandList() {
     (void)rejected_active_queries;
 }
 
-CommandList::CommandList(CommandList&& _other) :
-    CommandList(_other.queue_type) {
-    *this = std::move(_other);
+CommandList::CommandList(CommandList&& other) :
+    CommandList(other.queue_type) {
+    *this = std::move(other);
 }
 
-CommandList& CommandList::operator=(CommandList&& _other) {
-    if (this == &_other) {
+CommandList& CommandList::operator=(CommandList&& other) {
+    if (this == &other) {
         return *this;
     }
     if (managed_recording_lease_count != 0 ||
-        _other.managed_recording_lease_count != 0) {
+        other.managed_recording_lease_count != 0) {
         throw std::logic_error(
             "CommandList move is forbidden while graph-managed recording is active"
         );
@@ -173,73 +173,73 @@ CommandList& CommandList::operator=(CommandList&& _other) {
     gpu_scope_recorder_bound_this_generation = false;
     suppress_legacy_gpu_profiling_this_generation = false;
 
-    lifetime                    = std::move(_other.lifetime);
-    commands                    = std::move(_other.commands);
-    current_barriers            = _other.current_barriers;
-    callbacks                   = std::move(_other.callbacks);
-    success_callbacks           = std::move(_other.success_callbacks);
+    lifetime                    = std::move(other.lifetime);
+    commands                    = std::move(other.commands);
+    current_barriers            = other.current_barriers;
+    callbacks                   = std::move(other.callbacks);
+    success_callbacks           = std::move(other.success_callbacks);
     gpu_completion_tokens       =
-        std::move(_other.gpu_completion_tokens);
+        std::move(other.gpu_completion_tokens);
     gpu_completion_cancellation_domain =
-        std::move(_other.gpu_completion_cancellation_domain);
-    query_tokens                = std::move(_other.query_tokens);
-    active_query_stack          = std::move(_other.active_query_stack);
-    query_cancellation_domain   = std::move(_other.query_cancellation_domain);
-    signal_events               = std::move(_other.signal_events);
+        std::move(other.gpu_completion_cancellation_domain);
+    query_tokens                = std::move(other.query_tokens);
+    active_query_stack          = std::move(other.active_query_stack);
+    query_cancellation_domain   = std::move(other.query_cancellation_domain);
+    signal_events               = std::move(other.signal_events);
     signal_rejection_keepalives =
-        std::move(_other.signal_rejection_keepalives);
-    cached_args                 = std::move(_other.cached_args);
-    queue_type                  = _other.queue_type;
-    translate_execution_class   = _other.translate_execution_class;
-    resource_state_ownership    = _other.resource_state_ownership;
-    seal_generation             = _other.seal_generation;
-    static_assert(noexcept(scope_stack.swap(_other.scope_stack)));
+        std::move(other.signal_rejection_keepalives);
+    cached_args                 = std::move(other.cached_args);
+    queue_type                  = other.queue_type;
+    translate_execution_class   = other.translate_execution_class;
+    resource_state_ownership    = other.resource_state_ownership;
+    seal_generation             = other.seal_generation;
+    static_assert(noexcept(scope_stack.swap(other.scope_stack)));
     static_assert(
-        noexcept(timestamp_scope_names.swap(_other.timestamp_scope_names))
+        noexcept(timestamp_scope_names.swap(other.timestamp_scope_names))
     );
-    scope_stack.swap(_other.scope_stack);
-    timestamp_scope_names.swap(_other.timestamp_scope_names);
+    scope_stack.swap(other.scope_stack);
+    timestamp_scope_names.swap(other.timestamp_scope_names);
     gpu_scope_recorder          =
-        std::move(_other.gpu_scope_recorder);
-    active_gpu_scope_id         = _other.active_gpu_scope_id;
-    active_gpu_scope_depth      = _other.active_gpu_scope_depth;
+        std::move(other.gpu_scope_recorder);
+    active_gpu_scope_id         = other.active_gpu_scope_id;
+    active_gpu_scope_depth      = other.active_gpu_scope_depth;
     gpu_scope_suppression_depth =
-        _other.gpu_scope_suppression_depth;
+        other.gpu_scope_suppression_depth;
     gpu_scope_recorder_bound_this_generation =
-        _other.gpu_scope_recorder_bound_this_generation;
+        other.gpu_scope_recorder_bound_this_generation;
     suppress_legacy_gpu_profiling_this_generation =
-        _other.suppress_legacy_gpu_profiling_this_generation;
-    query_owner_id              = _other.query_owner_id;
+        other.suppress_legacy_gpu_profiling_this_generation;
+    query_owner_id              = other.query_owner_id;
 
-    _other.current_barriers          = nullptr;
-    _other.translate_execution_class =
+    other.current_barriers          = nullptr;
+    other.translate_execution_class =
         ERHITranslateExecutionClass::Parallel;
-    _other.resource_state_ownership =
+    other.resource_state_ownership =
         ERHIResourceStateOwnership::BackendTracked;
-    _other.seal_generation   = 0;
-    _other.query_owner_id    = NextNonZeroId(g_query_owner_id);
-    _other.query_cancellation_domain = std::move(moved_from_query_domain);
-    _other.gpu_completion_cancellation_domain =
+    other.seal_generation   = 0;
+    other.query_owner_id    = NextNonZeroId(g_query_owner_id);
+    other.query_cancellation_domain = std::move(moved_from_query_domain);
+    other.gpu_completion_cancellation_domain =
         std::move(moved_from_completion_domain);
-    _other.gpu_completion_tokens.clear();
-    _other.query_tokens.clear();
-    _other.active_query_stack.clear();
-    _other.signal_events.clear();
-    _other.signal_rejection_keepalives.clear();
-    _other.commands.clear();
-    _other.callbacks.clear();
-    _other.success_callbacks.clear();
-    _other.cached_args.clear();
-    while (!_other.scope_stack.empty()) {
-        _other.scope_stack.pop();
+    other.gpu_completion_tokens.clear();
+    other.query_tokens.clear();
+    other.active_query_stack.clear();
+    other.signal_events.clear();
+    other.signal_rejection_keepalives.clear();
+    other.commands.clear();
+    other.callbacks.clear();
+    other.success_callbacks.clear();
+    other.cached_args.clear();
+    while (!other.scope_stack.empty()) {
+        other.scope_stack.pop();
     }
-    _other.timestamp_scope_names.clear();
-    _other.gpu_scope_recorder = {};
-    _other.active_gpu_scope_id = 0;
-    _other.active_gpu_scope_depth = 0;
-    _other.gpu_scope_suppression_depth = 0;
-    _other.gpu_scope_recorder_bound_this_generation = false;
-    _other.suppress_legacy_gpu_profiling_this_generation = false;
+    other.timestamp_scope_names.clear();
+    other.gpu_scope_recorder = {};
+    other.active_gpu_scope_id = 0;
+    other.active_gpu_scope_depth = 0;
+    other.gpu_scope_suppression_depth = 0;
+    other.gpu_scope_recorder_bound_this_generation = false;
+    other.suppress_legacy_gpu_profiling_this_generation = false;
 
     // Install the complete incoming generation before rejecting a Fence,
     // publishing a terminal Future (which wakes Wait/Get), or releasing a
@@ -291,15 +291,15 @@ CommandList::ManagedRecordingLease::~ManagedRecordingLease() {
 }
 
 CommandList::ManagedRecordingLease::ManagedRecordingLease(
-    ManagedRecordingLease&& _other
+    ManagedRecordingLease&& other
 ) noexcept :
-    command_list(std::exchange(_other.command_list, nullptr)) {}
+    command_list(std::exchange(other.command_list, nullptr)) {}
 
 CommandList::ManagedRecordingLease&
-CommandList::ManagedRecordingLease::operator=(ManagedRecordingLease&& _other) noexcept {
-    if (this != &_other) {
+CommandList::ManagedRecordingLease::operator=(ManagedRecordingLease&& other) noexcept {
+    if (this != &other) {
         Release();
-        command_list = std::exchange(_other.command_list, nullptr);
+        command_list = std::exchange(other.command_list, nullptr);
     }
     return *this;
 }
@@ -712,7 +712,7 @@ CmdSubmit CommandList::PrepareRecordingRejectionDrain() {
 }
 
 CmdSubmit CommandList::PrepareRecordingRejectionDrain(
-    RecordingRejectionPreparation&& _preparation
+    RecordingRejectionPreparation&& preparation
 ) noexcept {
     // Batch owners verify this for every sibling before entering the
     // allocation-free commit phase.
@@ -753,9 +753,9 @@ CmdSubmit CommandList::PrepareRecordingRejectionDrain(
     query_tokens.clear();
     active_query_stack.clear();
     gpu_completion_cancellation_domain =
-        std::move(_preparation.completion_domain);
+        std::move(preparation.completion_domain);
     query_cancellation_domain =
-        std::move(_preparation.query_domain);
+        std::move(preparation.query_domain);
     signal_events.clear();
     signal_rejection_keepalives.clear();
     cached_args.clear();
@@ -787,30 +787,30 @@ bool CommandList::IsEmpty() const {
 }
 
 
-void CommandList::RetainResource(RHIResource* _resource) {
+void CommandList::RetainResource(RHIResource* resource) {
     ValidateRHICommandAccess("CommandList::RetainResource");
-    if (!_resource) {
+    if (!resource) {
         return;
     }
     if (!lifetime) {
         lifetime = std::make_shared<RHICommandLifetime>();
     }
-    lifetime->resources.try_emplace(_resource, _resource);
+    lifetime->resources.try_emplace(resource, resource);
 }
 
-void CommandList::KeepAlive(std::shared_ptr<const void> _owner) {
+void CommandList::KeepAlive(std::shared_ptr<const void> owner) {
     ValidateRHICommandAccess("CommandList::KeepAlive");
-    if (!_owner) {
+    if (!owner) {
         return;
     }
     if (!lifetime) {
         lifetime = std::make_shared<RHICommandLifetime>();
     }
-    lifetime->owners.emplace_back(std::move(_owner));
+    lifetime->owners.emplace_back(std::move(owner));
 }
 
-void CommandList::Retain(const ArrayArguments& _args) {
-    for (const auto& arg : _args.args) {
+void CommandList::Retain(const ArrayArguments& args) {
+    for (const auto& arg : args.args) {
         std::visit([this](const auto& value) {
             using T = std::decay_t<decltype(value)>;
             if constexpr (std::is_same_v<T, BufferView> || std::is_same_v<T, TextureView>) {
@@ -834,42 +834,42 @@ void CommandList::Retain(const TShaderArgArray& _args) {
     // ArrayArgReference resources were retained by RegisterArgs().
 }
 
-void CommandList::Retain(const RenderPassInfo& _pass) {
-    for (const auto& attachment : _pass.color_attachments) {
+void CommandList::Retain(const RenderPassInfo& pass) {
+    for (const auto& attachment : pass.color_attachments) {
         RetainResource(attachment.target);
     }
-    RetainResource(_pass.depth_attachment.target);
+    RetainResource(pass.depth_attachment.target);
 }
 
-void CommandList::Retain(const IndirectDrawParam& _draw) {
-    Retain(_draw.buffer);
-    if (_draw.count_buffer) {
-        Retain(*_draw.count_buffer);
+void CommandList::Retain(const IndirectDrawParam& draw) {
+    Retain(draw.buffer);
+    if (draw.count_buffer) {
+        Retain(*draw.count_buffer);
     }
 }
 
-void CommandList::Retain(const MeshDrawData& _draw) {
-    for (const auto& vertex : _draw.vtx_views) {
+void CommandList::Retain(const MeshDrawData& draw) {
+    for (const auto& vertex : draw.vtx_views) {
         RetainResource(vertex.buffer);
     }
-    if (const auto* index = std::get_if<IndexBuffer>(&_draw.idx_view)) {
+    if (const auto* index = std::get_if<IndexBuffer>(&draw.idx_view)) {
         Retain(index->buffer);
     }
-    if (_draw.indirect_draw_param) {
-        Retain(*_draw.indirect_draw_param);
+    if (draw.indirect_draw_param) {
+        Retain(*draw.indirect_draw_param);
     }
 }
 
-void CommandList::Retain(const DispatchMeshData& _draw) {
-    if (const auto* indirect = std::get_if<IndirectDrawParam>(&_draw.draw_param)) {
+void CommandList::Retain(const DispatchMeshData& draw) {
+    if (const auto* indirect = std::get_if<IndirectDrawParam>(&draw.draw_param)) {
         Retain(*indirect);
     }
 }
 
-ArrayArgReference CommandList::RegisterArgs(ArrayArguments&& _args) {
+ArrayArgReference CommandList::RegisterArgs(ArrayArguments&& args) {
     ValidateRHICommandAccess("CommandList::RegisterArgs");
-    Retain(_args);
-    cached_args.push_back(std::move(_args));
+    Retain(args);
+    cached_args.push_back(std::move(args));
     return ArrayArgReference(cached_args.size() - 1);
 }
 

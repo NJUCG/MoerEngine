@@ -62,23 +62,23 @@ class RENDER_API RHIExecutor {
 public:
     static RHIExecutor& Get();
     static void         StartUp();
-    static void         StartUp(uint32 _submission_batch_window);
+    static void         StartUp(uint32 submission_batch_window);
 
     void Submit(
-        EQueueType          _queue,
-        CmdSubmit&&         _submit,
-        ERHIExecSubmitFlags _flags   = ERHIExecSubmitFlags::FlushGPU,
-        RHIPresentRequest*  _present = nullptr
+        EQueueType          queue,
+        CmdSubmit&&         submit,
+        ERHIExecSubmitFlags flags   = ERHIExecSubmitFlags::FlushGPU,
+        RHIPresentRequest*  present = nullptr
     );
     void Submit(
-        Array<RHISubmissionRequest>&& _submits,
-        ERHIExecSubmitFlags           _flags   = ERHIExecSubmitFlags::FlushGPU,
-        RHIPresentRequest*            _present = nullptr
+        Array<RHISubmissionRequest>&& submits,
+        ERHIExecSubmitFlags           flags   = ERHIExecSubmitFlags::FlushGPU,
+        RHIPresentRequest*            present = nullptr
     );
     void Submit(
-        Array<CommandList>&& _command_lists,
-        ERHIExecSubmitFlags  _flags   = ERHIExecSubmitFlags::FlushGPU,
-        RHIPresentRequest*   _present = nullptr
+        Array<CommandList>&& command_lists,
+        ERHIExecSubmitFlags  flags   = ERHIExecSubmitFlags::FlushGPU,
+        RHIPresentRequest*   present = nullptr
     );
 
     // Submit asynchronously recorded sources. They remain shared and mutable
@@ -91,20 +91,20 @@ public:
     // queue. Shutdown cancellation remains non-blocking and does not inspect
     // CommandLists whose producers may still be active.
     void SubmitRecording(
-        SharedPtr<CommandList> _command_list,
-        RHIRecordingGateRef    _completion,
-        ERHIExecSubmitFlags    _flags = ERHIExecSubmitFlags::FlushGPU
+        SharedPtr<CommandList> command_list,
+        RHIRecordingGateRef    completion,
+        ERHIExecSubmitFlags    flags = ERHIExecSubmitFlags::FlushGPU
     );
     void SubmitRecording(
-        Array<SharedPtr<CommandList>>&& _command_lists,
-        RHIRecordingGateRef             _batch_completion,
-        ERHIExecSubmitFlags             _flags = ERHIExecSubmitFlags::FlushGPU
+        Array<SharedPtr<CommandList>>&& command_lists,
+        RHIRecordingGateRef             batch_completion,
+        ERHIExecSubmitFlags             flags = ERHIExecSubmitFlags::FlushGPU
     );
     void SubmitRecording(
-        Array<RHIRecordingSource>&& _sources,
-        ERHIExecSubmitFlags         _flags = ERHIExecSubmitFlags::FlushGPU
+        Array<RHIRecordingSource>&& sources,
+        ERHIExecSubmitFlags         flags = ERHIExecSubmitFlags::FlushGPU
     );
-    void Present(RHIPresentRequest&& _present, bool _flush = true);
+    void Present(RHIPresentRequest&& present, bool flush = true);
 
     // Request publication of preceding pending submissions in Executor FIFO
     // order. Return does not guarantee backend publication, native GPU
@@ -116,7 +116,7 @@ public:
     // completion boundary; individual submissions may have been rejected.
     // Throws if this Sync is cancelled, rejected or fails to reach that boundary.
     // Failure does not make in-flight resources safe to release.
-    void        Sync(ERHISyncDepth _depth = ERHISyncDepth::RHI);
+    void        Sync(ERHISyncDepth depth = ERHISyncDepth::RHI);
     static void ShutDown();
 
 private:
@@ -132,26 +132,26 @@ private:
     std::shared_ptr<RHIBackendExecutor> GetOrCreateBackendExecutorLocked();
     RHISubmissionBatch                  TakePendingSubmissionBatchLocked();
 
-    void AppendPendingRequestsLocked(Array<RHISubmissionRequest>& _submits, RHIPresentRequest* _present);
+    void AppendPendingRequestsLocked(Array<RHISubmissionRequest>& submits, RHIPresentRequest* present);
 
     // A value makes this caller responsible for finishing that shutdown
     // generation. No value means shutdown is already complete or this call
     // waited for another caller to complete it; no further work is needed.
     // _backend_to_cancel is valid only when a generation is returned.
-    std::optional<uint64>                  BeginShutdown(std::shared_ptr<RHIBackendExecutor>& _backend_to_cancel);
-    void                                  FinishShutdown(uint64 _generation);
+    std::optional<uint64>                  BeginShutdown(std::shared_ptr<RHIBackendExecutor>& backend_to_cancel);
+    void                                  FinishShutdown(uint64 generation);
     static std::vector<RHIRecordingGateRef> CollectRecordingPrerequisites(
-        const Array<RHIRecordingSource>& _sources
+        const Array<RHIRecordingSource>& sources
     );
 
     // Run on the Executor worker after preceding work has been processed.
     void ProcessSubmissionRequests(
-        Array<RHISubmissionRequest>&& _submits,
-        ERHIExecSubmitFlags           _flags,
-        RHIPresentRequest*            _present
+        Array<RHISubmissionRequest>&& submits,
+        ERHIExecSubmitFlags           flags,
+        RHIPresentRequest*            present
     );
     void ProcessFlushRequest();
-    void ProcessSyncRequest(ERHISyncDepth _depth);
+    void ProcessSyncRequest(ERHISyncDepth depth);
 
     std::mutex                          submit_mutex;
     std::condition_variable             lifecycle_cv;

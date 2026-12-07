@@ -1,12 +1,12 @@
 #include "PixelFormat.h"
-#include "RHIImpl.h"
+#include "RHIDeviceImpl.h"
 #include "misc/STL.h"
 #include "misc/Types.h"
 #include "rhi/RHICommand.h"
 #include "rhi/RHICommandListInternal.h"
 #include "rhi/RHICommon.h"
 #include "rhi/RHIResource.h"
-#include "rhi/RHIResourceInitializer.h"
+#include "rhi/RHIPipelineState.h"
 #include "rhi/RHIThreadOwnership.h"
 #include "shader/ShaderPipeline.h"
 #include "shader/ShaderResourceManager.h"
@@ -26,15 +26,15 @@ namespace {
 std::atomic<uint64> g_readback_token_id{1};
 
 uint3 FullTextureMipExtent(
-    const Texture& _texture,
-    uint32         _mip_level
+    const Texture& texture,
+    uint32         mip_level
 ) noexcept {
-    const uint3 base_extent = _texture.GetExtent();
-    const auto  mip_dimension = [_mip_level](uint32 _dimension) noexcept {
-        if (_mip_level >= std::numeric_limits<uint32>::digits) {
+    const uint3 base_extent = texture.GetExtent();
+    const auto  mip_dimension = [mip_level](uint32 dimension) noexcept {
+        if (mip_level >= std::numeric_limits<uint32>::digits) {
             return 1u;
         }
-        return std::max(_dimension >> _mip_level, 1u);
+        return std::max(dimension >> mip_level, 1u);
     };
     return uint3(
         mip_dimension(uint32(base_extent.x)),
@@ -43,26 +43,26 @@ uint3 FullTextureMipExtent(
     );
 }
 
-uint3 TextureCopyExtent(const TextureView& _view) noexcept {
-    const Texture* texture = _view.GetTexture();
+uint3 TextureCopyExtent(const TextureView& view) noexcept {
+    const Texture* texture = view.GetTexture();
     if (texture == nullptr) {
-        return _view.extent;
+        return view.extent;
     }
     const uint3 base_extent = texture->GetExtent();
-    if (_view.extent.x != base_extent.x ||
-        _view.extent.y != base_extent.y ||
-        _view.extent.z != base_extent.z) {
+    if (view.extent.x != base_extent.x ||
+        view.extent.y != base_extent.y ||
+        view.extent.z != base_extent.z) {
         // IO and explicit region callers already describe the selected mip
         // or partial region. Do not apply the mip shift a second time.
-        return _view.extent;
+        return view.extent;
     }
-    return FullTextureMipExtent(*texture, _view.mip_level);
+    return FullTextureMipExtent(*texture, view.mip_level);
 }
 
 bool IsOwningTextureReadbackSupported(
-    const TextureView& _view
+    const TextureView& view
 ) noexcept {
-    const Texture* texture = _view.GetTexture();
+    const Texture* texture = view.GetTexture();
     if (texture == nullptr) {
         return false;
     }
@@ -79,21 +79,21 @@ bool IsOwningTextureReadbackSupported(
         ETextureUsageFlags::TRANSFER_SRC;
     const uint3 base_extent = texture->GetExtent();
     const uint3 mip_extent =
-        FullTextureMipExtent(*texture, _view.mip_level);
+        FullTextureMipExtent(*texture, view.mip_level);
     const bool full_subresource_extent =
-        (_view.extent.x == base_extent.x &&
-         _view.extent.y == base_extent.y &&
-         _view.extent.z == base_extent.z) ||
-        (_view.extent.x == mip_extent.x &&
-         _view.extent.y == mip_extent.y &&
-         _view.extent.z == mip_extent.z);
+        (view.extent.x == base_extent.x &&
+         view.extent.y == base_extent.y &&
+         view.extent.z == base_extent.z) ||
+        (view.extent.x == mip_extent.x &&
+         view.extent.y == mip_extent.y &&
+         view.extent.z == mip_extent.z);
     return contiguous_single_plane_color &&
-           _view.format == texture->GetFormat() &&
+           view.format == texture->GetFormat() &&
            texture->GetAspectFlags() == ETextureAspectFlags::COLOR &&
            texture->GetNumSamples() == 1 &&
            (texture->GetUsage() & required_usage) == required_usage &&
-           _view.offset.x == 0 && _view.offset.y == 0 &&
-           _view.offset.z == 0 && full_subresource_extent;
+           view.offset.x == 0 && view.offset.y == 0 &&
+           view.offset.z == 0 && full_subresource_extent;
 }
 
 } // namespace
@@ -135,244 +135,244 @@ CommandList::DrawDispatcher::DrawDispatcher(RasterPipeline& _pso, CommandList& _
     args({}) {}
 
 void CommandList::ComputeDispatcher::Dispatch(
-    uint3            _group_count,
-    std::string_view _name,
-    ProfileSection   _section
+    uint3            group_count,
+    std::string_view name,
+    ProfileSection   section
 ) {
     ValidateRHICommandAccess("CommandList::Dispatch");
     if (pso.handle.IsValid() == false) {
         LOG_ERROR(
             "Attempt to dispatch a compute with invalid PSO. Please check if the PSO is created "
             "successfully. PSO name: \"{}\"",
-            _name
+            name
         );
     }
     cmd_list.RetainResource(pso.handle.GetState());
     cmd_list.Retain(args);
-    cmd_list.commands.push_back(MakeUnique<DispatchCmd>(std::move(args), pso.handle, _group_count, _section));
-    cmd_list.commands.back()->name = _name;
+    cmd_list.commands.push_back(MakeUnique<DispatchCmd>(std::move(args), pso.handle, group_count, section));
+    cmd_list.commands.back()->name = name;
 }
 
 void CommandList::ComputeDispatcher::DispatchIndirect(
-    BufferView       _indirect,
-    std::string_view _name,
-    ProfileSection   _section
+    BufferView       indirect,
+    std::string_view name,
+    ProfileSection   section
 ) {
     ValidateRHICommandAccess("CommandList::DispatchIndirect");
-    cmd_list.Retain(_indirect);
+    cmd_list.Retain(indirect);
     cmd_list.RetainResource(pso.handle.GetState());
     cmd_list.Retain(args);
-    cmd_list.commands.push_back(MakeUnique<DispatchCmd>(std::move(args), pso.handle, _indirect, _section));
-    cmd_list.commands.back()->name = _name;
+    cmd_list.commands.push_back(MakeUnique<DispatchCmd>(std::move(args), pso.handle, indirect, section));
+    cmd_list.commands.back()->name = name;
 }
 
 
-void CommandList::CopyFrom(BufferView _src, BufferView _dst, std::string_view _name) {
+void CommandList::CopyFrom(BufferView src, BufferView dst, std::string_view name) {
     ValidateRHICommandAccess("CommandList::CopyFrom");
-    Retain(_src);
-    Retain(_dst);
+    Retain(src);
+    Retain(dst);
     commands.push_back(
         MakeUnique<CopyBufferCmd>(
-            reinterpret_cast<uint64>(_src.GetBuffer()),
-            reinterpret_cast<uint64>(_dst.GetBuffer()),
-            _src.byte_offset,
-            _dst.byte_offset,
-            _src.GetByteSize(),
-            _name
+            reinterpret_cast<uint64>(src.GetBuffer()),
+            reinterpret_cast<uint64>(dst.GetBuffer()),
+            src.byte_offset,
+            dst.byte_offset,
+            src.GetByteSize(),
+            name
         )
     );
 }
-void CommandList::CopyFrom(TextureView _src, TextureView _dst, std::string_view _name) {
+void CommandList::CopyFrom(TextureView src, TextureView dst, std::string_view name) {
     ValidateRHICommandAccess("CommandList::CopyFrom");
     const auto valid_range = [](TextureView view) {
         return view.texture && view.num_array && view.array_layer <= view.texture->GetNumArray() &&
                view.num_array <= view.texture->GetNumArray() - view.array_layer;
     };
-    if (!valid_range(_src) || !valid_range(_dst) || _src.num_array != _dst.num_array) {
+    if (!valid_range(src) || !valid_range(dst) || src.num_array != dst.num_array) {
         throw std::invalid_argument("Texture copy requires matching, valid array ranges");
     }
-    Retain(_src);
-    Retain(_dst);
-    for (uint32 layer = 0; layer < _src.num_array; ++layer) {
+    Retain(src);
+    Retain(dst);
+    for (uint32 layer = 0; layer < src.num_array; ++layer) {
         commands.push_back(
             MakeUnique<CopyTextureCmd>(
-                _src.texture->GetFormat(),
-                reinterpret_cast<uint64>(_src.texture),
-                reinterpret_cast<uint64>(_dst.texture),
-                _src.mip_level,
-                _dst.mip_level,
-                _src.offset,
-                _dst.offset,
-                TextureCopyExtent(_src),
-                _name,
-                _src.array_layer + layer,
-                _dst.array_layer + layer
+                src.texture->GetFormat(),
+                reinterpret_cast<uint64>(src.texture),
+                reinterpret_cast<uint64>(dst.texture),
+                src.mip_level,
+                dst.mip_level,
+                src.offset,
+                dst.offset,
+                TextureCopyExtent(src),
+                name,
+                src.array_layer + layer,
+                dst.array_layer + layer
             )
         );
     }
 }
-void CommandList::CopyFrom(TextureView _src, BufferView _dst, std::string_view _name) {
+void CommandList::CopyFrom(TextureView src, BufferView dst, std::string_view name) {
     ValidateRHICommandAccess("CommandList::CopyFrom");
-    Retain(_src);
-    Retain(_dst);
+    Retain(src);
+    Retain(dst);
     commands.push_back(
         MakeUnique<CopyTextureToBufferCmd>(
-            _src.texture->GetFormat(),
-            reinterpret_cast<uint64>(_src.texture),
-            reinterpret_cast<uint64>(_dst.GetBuffer()),
-            _src.offset,
-            _dst.byte_offset,
-            TextureCopyExtent(_src),
-            _src.mip_level,
-            _src.array_layer,
-            _name
+            src.texture->GetFormat(),
+            reinterpret_cast<uint64>(src.texture),
+            reinterpret_cast<uint64>(dst.GetBuffer()),
+            src.offset,
+            dst.byte_offset,
+            TextureCopyExtent(src),
+            src.mip_level,
+            src.array_layer,
+            name
         )
     );
 }
-void CommandList::CopyFrom(BufferView _src, TextureView _dst, std::string_view _name) {
+void CommandList::CopyFrom(BufferView src, TextureView dst, std::string_view name) {
     ValidateRHICommandAccess("CommandList::CopyFrom");
-    Retain(_src);
-    Retain(_dst);
+    Retain(src);
+    Retain(dst);
     commands.push_back(
         MakeUnique<CopyBufferToTextureCmd>(
-            _dst.texture->GetFormat(),
-            reinterpret_cast<uint64>(_src.GetBuffer()),
-            reinterpret_cast<uint64>(_dst.texture),
-            _src.byte_offset,
-            _dst.offset,
-            TextureCopyExtent(_dst),
-            _dst.mip_level,
-            _dst.array_layer,
-            _name
+            dst.texture->GetFormat(),
+            reinterpret_cast<uint64>(src.GetBuffer()),
+            reinterpret_cast<uint64>(dst.texture),
+            src.byte_offset,
+            dst.offset,
+            TextureCopyExtent(dst),
+            dst.mip_level,
+            dst.array_layer,
+            name
         )
     );
 }
 
-void CommandList::CopyFrom(std::span<byte> _data, TextureView _texture, std::string_view _name) {
-    Retain(_texture);
-    CopyFrom(std::span<const byte>(_data.data(), _data.size()), _texture, _name);
+void CommandList::CopyFrom(std::span<byte> data, TextureView texture, std::string_view name) {
+    Retain(texture);
+    CopyFrom(std::span<const byte>(data.data(), data.size()), texture, name);
 }
 
 void CommandList::CopyFrom(
-    std::span<const byte> _data,
-    TextureView           _texture,
-    std::string_view      _name
+    std::span<const byte> data,
+    TextureView           texture,
+    std::string_view      name
 ) {
-    Retain(_texture);
+    Retain(texture);
     ValidateRHICommandAccess("CommandList::CopyFrom");
     uint3 extent = uint3(
-        std::max(uint32(_texture.extent.x) >> _texture.mip_level, 1u),
-        std::max(uint32(_texture.extent.y) >> _texture.mip_level, 1u),
-        std::max(uint32(_texture.extent.z) >> _texture.mip_level, 1u)
+        std::max(uint32(texture.extent.x) >> texture.mip_level, 1u),
+        std::max(uint32(texture.extent.y) >> texture.mip_level, 1u),
+        std::max(uint32(texture.extent.z) >> texture.mip_level, 1u)
     );
-    Array<byte> owned_data(_data.begin(), _data.end());
+    Array<byte> owned_data(data.begin(), data.end());
     commands.push_back(
         MakeUnique<UploadTextureCmd>(
-            _texture.texture->GetFormat(),
-            reinterpret_cast<uint64>(_texture.texture),
-            _texture.mip_level,
-            _texture.array_layer,
-            _texture.offset,
+            texture.texture->GetFormat(),
+            reinterpret_cast<uint64>(texture.texture),
+            texture.mip_level,
+            texture.array_layer,
+            texture.offset,
             extent,
             std::move(owned_data),
-            _name
+            name
         )
     );
 }
 
-void CommandList::CopyFrom(std::span<byte> _data, BufferView _buffer, std::string_view _name) {
-    Retain(_buffer);
-    CopyFrom(std::span<const byte>(_data.data(), _data.size()), _buffer, _name);
+void CommandList::CopyFrom(std::span<byte> data, BufferView buffer, std::string_view name) {
+    Retain(buffer);
+    CopyFrom(std::span<const byte>(data.data(), data.size()), buffer, name);
 }
 
 void CommandList::CopyFrom(
-    std::span<const byte> _data,
-    BufferView            _buffer,
-    std::string_view      _name
+    std::span<const byte> data,
+    BufferView            buffer,
+    std::string_view      name
 ) {
-    Retain(_buffer);
+    Retain(buffer);
     ValidateRHICommandAccess("CommandList::CopyFrom");
-    if (_data.size() == 0) {
+    if (data.size() == 0) {
         return;
     }
-    Array<byte> owned_data(_data.begin(), _data.end());
+    Array<byte> owned_data(data.begin(), data.end());
     commands.push_back(
         MakeUnique<UploadBufferCmd>(
-            reinterpret_cast<uint64>(_buffer.GetBuffer()),
-            _buffer.GetByteOffset(),
-            _data.size_bytes(),
+            reinterpret_cast<uint64>(buffer.GetBuffer()),
+            buffer.GetByteOffset(),
+            data.size_bytes(),
             std::move(owned_data),
-            _name
+            name
         )
     );
 }
 
-void CommandList::CopyFrom(BufferView _src, std::span<byte> _data, std::string_view _name) {
-    Retain(_src);
+void CommandList::CopyFrom(BufferView src, std::span<byte> data, std::string_view name) {
+    Retain(src);
     ValidateRHICommandAccess("CommandList::CopyFrom");
     commands.push_back(
         MakeUnique<CopyBackBufferCmd>(
-            reinterpret_cast<uint64>(_src.GetBuffer()),
-            _src.GetByteOffset(),
-            _src.GetByteSize(),
-            _data.data(),
-            _name
+            reinterpret_cast<uint64>(src.GetBuffer()),
+            src.GetByteOffset(),
+            src.GetByteSize(),
+            data.data(),
+            name
         )
     );
 }
 
-void CommandList::CopyFrom(TextureView _src, std::span<byte> _data, std::string_view _name) {
-    Retain(_src);
+void CommandList::CopyFrom(TextureView src, std::span<byte> data, std::string_view name) {
+    Retain(src);
     ValidateRHICommandAccess("CommandList::CopyFrom");
-    bool b_valid_size = _data.size() > 0 && _src.GetTexture();
+    bool b_valid_size = data.size() > 0 && src.GetTexture();
     if (!b_valid_size) {
         return;
     }
-    uint32 mip_size = _src.GetTexture()->GetMipByteSize(_src.mip_level);
-    b_valid_size &= mip_size <= _data.size();
+    uint32 mip_size = src.GetTexture()->GetMipByteSize(src.mip_level);
+    b_valid_size &= mip_size <= data.size();
 
     assert(b_valid_size && "Fatal: Copy back data size is less than texture mip size");
     commands.push_back(
         MakeUnique<CopyBackTextureCmd>(
-            reinterpret_cast<uint64>(_src.texture),
-            _src.mip_level,
-            _src.array_layer,
-            _src.offset,
-            TextureCopyExtent(_src),
-            std::span<byte>(_data.data(), mip_size),
-            _name
+            reinterpret_cast<uint64>(src.texture),
+            src.mip_level,
+            src.array_layer,
+            src.offset,
+            TextureCopyExtent(src),
+            std::span<byte>(data.data(), mip_size),
+            name
         )
     );
 }
 
 ReadbackFuture CommandList::Readback(
-    BufferView       _src,
-    std::string_view _name
+    BufferView       src,
+    std::string_view name
 ) {
     ValidateRHICommandAccess("CommandList::Readback");
-    if (_src.GetBuffer() == nullptr || _src.GetByteSize() == 0 ||
-        !_src.GetBuffer()->SupportsOwningReadback()) {
+    if (src.GetBuffer() == nullptr || src.GetByteSize() == 0 ||
+        !src.GetBuffer()->SupportsOwningReadback()) {
         return {};
     }
 
-    Retain(_src);
+    Retain(src);
     GpuCompletionToken completion_token(
-        CommandListDetail::NextGpuCompletionTokenId(), _name
+        CommandListDetail::NextGpuCompletionTokenId(), name
     );
     GpuCompletionFuture completion = completion_token.GetFuture();
     ReadbackToken token = ReadbackBackendAccess::Create(
         NextNonZeroId(g_readback_token_id),
-        static_cast<std::size_t>(_src.GetByteSize()),
-        _name,
+        static_cast<std::size_t>(src.GetByteSize()),
+        name,
         std::move(completion)
     );
     ReadbackFuture future = token.GetFuture();
     UniquePtr<Command> command = MakeUnique<CopyBackBufferCmd>(
-        reinterpret_cast<uint64>(_src.GetBuffer()),
-        _src.GetByteOffset(),
-        _src.GetByteSize(),
+        reinterpret_cast<uint64>(src.GetBuffer()),
+        src.GetByteOffset(),
+        src.GetByteSize(),
         std::move(token),
-        _name
+        name
     );
     commands.reserve(commands.size() + 1);
     gpu_completion_tokens.reserve(gpu_completion_tokens.size() + 1);
@@ -383,46 +383,46 @@ ReadbackFuture CommandList::Readback(
 }
 
 ReadbackFuture CommandList::Readback(
-    TextureView      _src,
-    std::string_view _name
+    TextureView      src,
+    std::string_view name
 ) {
     ValidateRHICommandAccess("CommandList::Readback");
-    const Texture* texture = _src.GetTexture();
+    const Texture* texture = src.GetTexture();
     if (texture == nullptr ||
-        _src.num_mips != 1 || _src.num_array != 1 ||
-        _src.mip_level >= texture->GetNumMips() ||
-        _src.array_layer >= texture->GetNumArray() ||
+        src.num_mips != 1 || src.num_array != 1 ||
+        src.mip_level >= texture->GetNumMips() ||
+        src.array_layer >= texture->GetNumArray() ||
         !texture->SupportsOwningReadback() ||
-        !IsOwningTextureReadbackSupported(_src)) {
+        !IsOwningTextureReadbackSupported(src)) {
         return {};
     }
 
     const uint64 byte_size =
-        texture->GetMipByteSize(_src.mip_level);
+        texture->GetMipByteSize(src.mip_level);
     if (byte_size == 0) {
         return {};
     }
 
-    Retain(_src);
+    Retain(src);
     GpuCompletionToken completion_token(
-        CommandListDetail::NextGpuCompletionTokenId(), _name
+        CommandListDetail::NextGpuCompletionTokenId(), name
     );
     GpuCompletionFuture completion = completion_token.GetFuture();
     ReadbackToken token = ReadbackBackendAccess::Create(
         NextNonZeroId(g_readback_token_id),
         static_cast<std::size_t>(byte_size),
-        _name,
+        name,
         std::move(completion)
     );
     ReadbackFuture future = token.GetFuture();
     UniquePtr<Command> command = MakeUnique<CopyBackTextureCmd>(
-        reinterpret_cast<uint64>(_src.texture),
-        _src.mip_level,
-        _src.array_layer,
-        _src.offset,
-        TextureCopyExtent(_src),
+        reinterpret_cast<uint64>(src.texture),
+        src.mip_level,
+        src.array_layer,
+        src.offset,
+        TextureCopyExtent(src),
         std::move(token),
-        _name
+        name
     );
     commands.reserve(commands.size() + 1);
     gpu_completion_tokens.reserve(gpu_completion_tokens.size() + 1);
@@ -432,81 +432,81 @@ ReadbackFuture CommandList::Readback(
     return future;
 }
 
-void CommandList::CopyFrom(Array<byte>&& _data, BufferView _dst, std::string_view _name) {
-    Retain(_dst);
+void CommandList::CopyFrom(Array<byte>&& data, BufferView dst, std::string_view name) {
+    Retain(dst);
     ValidateRHICommandAccess("CommandList::CopyFrom");
-    if (_data.size() == 0) {
+    if (data.size() == 0) {
         return;
     }
     commands.push_back(
         MakeUnique<UploadBufferCmd>(
-            reinterpret_cast<uint64>(_dst.GetBuffer()),
-            _dst.GetByteOffset(),
-            _data.size(),
-            std::move(_data),
-            _name
+            reinterpret_cast<uint64>(dst.GetBuffer()),
+            dst.GetByteOffset(),
+            data.size(),
+            std::move(data),
+            name
         )
     );
 }
 
-void CommandList::CopyFrom(Array<byte>&& _data, TextureView _dst, std::string_view _name) {
-    Retain(_dst);
+void CommandList::CopyFrom(Array<byte>&& data, TextureView dst, std::string_view name) {
+    Retain(dst);
     ValidateRHICommandAccess("CommandList::CopyFrom");
-    if (_data.size() == 0) {
+    if (data.size() == 0) {
         return;
     }
     commands.push_back(
         MakeUnique<UploadTextureCmd>(
-            _dst.texture->GetFormat(),
-            reinterpret_cast<uint64>(_dst.texture),
-            _dst.mip_level,
-            _dst.array_layer,
-            _dst.offset,
-            TextureCopyExtent(_dst),
-            std::move(_data),
-            _name
+            dst.texture->GetFormat(),
+            reinterpret_cast<uint64>(dst.texture),
+            dst.mip_level,
+            dst.array_layer,
+            dst.offset,
+            TextureCopyExtent(dst),
+            std::move(data),
+            name
         )
     );
 }
 
 void CommandList::SetRenderCmds(
-    PipelineHandle&                 _handle,
-    ArrayArguments&&                _args,
-    RenderPassInfo&&                _info,
-    Array<MeshDrawData>&&           _mesh_data,
-    std::optional<std::string_view> _name
+    PipelineHandle&                 handle,
+    ArrayArguments&&                args,
+    RenderPassInfo&&                info,
+    Array<MeshDrawData>&&           mesh_data,
+    std::optional<std::string_view> name
 ) {
     ValidateRHICommandAccess("CommandList::SetRenderCmds");
-    if (!_handle.IsValid()) {
+    if (!handle.IsValid()) {
         LOG_ERROR(
             "Attempt to record a draw command with an invalid PSO. Please check if the PSO is created "
             "successfully. PSO name: \"{}\"",
-            _name.value_or("Unnamed PSO")
+            name.value_or("Unnamed PSO")
         );
     }
 
-    RetainResource(_handle.GetState());
-    Retain(_args);
-    Retain(_info);
-    for (const auto& draw : _mesh_data) {
+    RetainResource(handle.GetState());
+    Retain(args);
+    Retain(info);
+    for (const auto& draw : mesh_data) {
         Retain(draw);
     }
     commands.push_back(
-        MakeUnique<SetDrawStateCmd>(_handle, std::move(_args), std::move(_info), std::move(_mesh_data))
+        MakeUnique<SetDrawStateCmd>(handle, std::move(args), std::move(info), std::move(mesh_data))
     );
-    if (_name.has_value()) {
-        commands.back()->name = *_name;
+    if (name.has_value()) {
+        commands.back()->name = *name;
     }
 }
 
 void CommandList::SetMultiRenderCmds(
-    RenderPassInfo&& _pass_info,
-    DrawBatch&&      _batch,
-    std::string_view _name
+    RenderPassInfo&& pass_info,
+    DrawBatch&&      batch,
+    std::string_view name
 ) {
     ValidateRHICommandAccess("CommandList::SetMultiRenderCmds");
-    Retain(_pass_info);
-    for (const auto& draw : _batch.draw_cmds) {
+    Retain(pass_info);
+    for (const auto& draw : batch.draw_cmds) {
         RetainResource(draw.handle.GetState());
         Retain(draw.args);
         std::visit([this](const auto& draws) {
@@ -516,67 +516,67 @@ void CommandList::SetMultiRenderCmds(
         },
                    draw.mesh_dispatch_data);
     }
-    commands.push_back(MakeUnique<MultiDrawCmd>(std::move(_batch), std::move(_pass_info), _name));
+    commands.push_back(MakeUnique<MultiDrawCmd>(std::move(batch), std::move(pass_info), name));
 }
 
-void CommandList::UpdateBindlessArray(BindlessArrayRef _array) {
+void CommandList::UpdateBindlessArray(BindlessArrayRef array) {
     ValidateRHICommandAccess("CommandList::UpdateBindlessArray");
-    assert(_array && "Bindless array is null");
-    RetainResource(_array.Get());
+    assert(array && "Bindless array is null");
+    RetainResource(array.Get());
 
-    if (auto update = _array->CreateUpdateCommand()) {
+    if (auto update = array->CreateUpdateCommand()) {
         commands.push_back(std::move(update));
     }
 }
 
-void CommandList::ClearResource(BufferView _buffer, uint32 _value) {
+void CommandList::ClearResource(BufferView buffer, uint32 value) {
     ValidateRHICommandAccess("CommandList::ClearResource");
-    Retain(_buffer);
-    commands.emplace_back(MakeUnique<ClearResourceCmd>(_buffer, _value));
+    Retain(buffer);
+    commands.emplace_back(MakeUnique<ClearResourceCmd>(buffer, value));
 }
 
-void CommandList::ClearResource(TextureView _texture, float4 _color) {
+void CommandList::ClearResource(TextureView texture, float4 color) {
     ValidateRHICommandAccess("CommandList::ClearResource");
-    Retain(_texture);
-    commands.emplace_back(MakeUnique<ClearResourceCmd>(_texture, _color));
+    Retain(texture);
+    commands.emplace_back(MakeUnique<ClearResourceCmd>(texture, color));
 }
 
-void CommandList::ClearResource(TextureView _texture, uint32 _value) {
+void CommandList::ClearResource(TextureView texture, uint32 value) {
     ValidateRHICommandAccess("CommandList::ClearResource");
-    Retain(_texture);
-    commands.emplace_back(MakeUnique<ClearResourceCmd>(_texture, _value));
+    Retain(texture);
+    commands.emplace_back(MakeUnique<ClearResourceCmd>(texture, value));
 }
 
 
 #pragma region[ raytracing ]
 
-void CommandList::BuildAccelerationStructures(Array<AccelerationStructureBuildParam>&& _geometries) {
+void CommandList::BuildAccelerationStructures(Array<AccelerationStructureBuildParam>&& geometries) {
     ValidateRHICommandAccess("CommandList::BuildAccelerationStructures");
-    for (const auto& param : _geometries) {
+    for (const auto& param : geometries) {
         RetainResource(param.geometry.Get());
     }
-    commands.emplace_back(MakeUnique<BuildAccelerationStructuresCmd>(std::move(_geometries)));
+    commands.emplace_back(MakeUnique<BuildAccelerationStructuresCmd>(std::move(geometries)));
 }
 
-void CommandList::UpdateRaytracingScene(RaytracingSceneRef _scene) {
+void CommandList::UpdateRaytracingScene(RaytracingSceneRef scene) {
     ValidateRHICommandAccess("CommandList::UpdateRaytracingScene");
-    if (!_scene) {
+    if (!scene) {
         return;
     }
-    UniquePtr<Command> command = _scene->UpdateScene();
+    UniquePtr<Command> command = scene->UpdateScene();
     if (command) {
         UpdateRaytracingScene(std::move(command));
     }
 }
 
-void CommandList::UpdateRaytracingScene(UniquePtr<Command>&& _prepared_update) {
+void CommandList::UpdateRaytracingScene(UniquePtr<Command>&& prepared_update) {
     ValidateRHICommandAccess("CommandList::UpdateRaytracingScene");
     assert(
-        _prepared_update && _prepared_update->Type() == Command::EType::BuildTLAS &&
+        prepared_update && prepared_update->Type() == Command::EType::BuildTLAS &&
         "Prepared ray tracing scene update must be a BuildTLAS command"
     );
-    if (_prepared_update && _prepared_update->Type() == Command::EType::BuildTLAS) {
-        const auto& update = static_cast<const UpdateRaytracingSceneCmd&>(*_prepared_update);
+    if (prepared_update && prepared_update->Type() == Command::EType::BuildTLAS) {
+        const auto& update = static_cast<const UpdateRaytracingSceneCmd&>(*prepared_update);
         RetainResource(update.Scene().Get());
         RetainResource(update.InstanceBuffer().Get());
         RetainResource(update.ScratchBuffer().Get());
@@ -584,7 +584,7 @@ void CommandList::UpdateRaytracingScene(UniquePtr<Command>&& _prepared_update) {
         for (const auto& geometry : update.GeometryRefs()) {
             RetainResource(geometry.Get());
         }
-        commands.emplace_back(std::move(_prepared_update));
+        commands.emplace_back(std::move(prepared_update));
     }
 }
 
@@ -592,25 +592,25 @@ void CommandList::UpdateRaytracingScene(UniquePtr<Command>&& _prepared_update) {
 
 #pragma region[ custom commands ]
 
-void CommandList::AddCustomCommand(UniquePtr<Command>&& _cmd, std::string_view _name) {
+void CommandList::AddCustomCommand(UniquePtr<Command>&& cmd, std::string_view name) {
     ValidateRHICommandAccess("CommandList::AddCustomCommand");
-    commands.push_back(std::move(_cmd));
-    commands.back()->name = _name;
+    commands.push_back(std::move(cmd));
+    commands.back()->name = name;
 }
 
 #pragma endregion
 
 void CommandList::Barriers(
-    std::span<const BarrierCreateInfo> _barriers,
-    EQueueType                         _src_queue,
-    EQueueType                         _dst_queue
+    std::span<const BarrierCreateInfo> barriers,
+    EQueueType                         src_queue,
+    EQueueType                         dst_queue
 ) {
     ValidateRHICommandAccess("CommandList::Barriers");
-    if (_barriers.empty()) {
+    if (barriers.empty()) {
         throw std::invalid_argument("explicit barrier batch cannot be empty");
     }
-    if (_src_queue == EQueueType::Ignore || _src_queue == EQueueType::Num ||
-        _src_queue != _dst_queue || _src_queue != queue_type) {
+    if (src_queue == EQueueType::Ignore || src_queue == EQueueType::Num ||
+        src_queue != dst_queue || src_queue != queue_type) {
         throw std::invalid_argument(
             "explicit barrier command affinity must match its CommandList queue"
         );
@@ -620,7 +620,7 @@ void CommandList::Barriers(
         return queue == EQueueType::Graphics || queue == EQueueType::Compute ||
                queue == EQueueType::Copy;
     };
-    for (const BarrierCreateInfo& barrier : _barriers) {
+    for (const BarrierCreateInfo& barrier : barriers) {
         const auto& transfer = barrier.queue_transfer;
         switch (transfer.phase) {
             case EBarrierQueueTransferPhase::None:
@@ -720,9 +720,9 @@ void CommandList::Barriers(
     }
 
     auto barrier_cmd = MakeUnique<BarrierCmd>(
-        static_cast<uint32>(_barriers.size()), _src_queue, _dst_queue
+        static_cast<uint32>(barriers.size()), src_queue, dst_queue
     );
-    for (const BarrierCreateInfo& barrier : _barriers) {
+    for (const BarrierCreateInfo& barrier : barriers) {
         std::visit([this](const auto& resource) {
             Retain(resource);
         },
@@ -738,53 +738,53 @@ void CommandList::Barriers(
 
 
 void CommandList::BeginBarriers(
-    uint32     _read_tex_cnt,
-    uint32     _write_tex_cnt,
-    uint32     _read_buf_cnt,
-    uint32     _write_buf_cnt,
-    EQueueType _src_queue,
-    EQueueType _dst_queue
+    uint32     read_tex_cnt,
+    uint32     write_tex_cnt,
+    uint32     read_buf_cnt,
+    uint32     write_buf_cnt,
+    EQueueType src_queue,
+    EQueueType dst_queue
 ) {
     ValidateRHICommandAccess("CommandList::Barriers");
     commands.push_back(
         MakeUnique<BarrierCmd>(
-            _read_tex_cnt, _write_tex_cnt, _read_buf_cnt, _write_buf_cnt, _src_queue, _dst_queue
+            read_tex_cnt, write_tex_cnt, read_buf_cnt, write_buf_cnt, src_queue, dst_queue
         )
     );
     current_barriers = commands.back().get();
 }
 
-void CommandList::InnerReadBuffer(BufferView _buffer, EBufferState _state, EPassType _pass) {
-    Retain(_buffer);
+void CommandList::InnerReadBuffer(BufferView buffer, EBufferState state, EPassType pass) {
+    Retain(buffer);
     BarrierCmd* barrier = static_cast<BarrierCmd*>(current_barriers);
-    barrier->ReadBuffer(_buffer, _state, _pass);
+    barrier->ReadBuffer(buffer, state, pass);
 }
-void CommandList::InnerWriteBuffer(BufferView _buffer, EBufferState _state, EPassType _pass) {
-    Retain(_buffer);
+void CommandList::InnerWriteBuffer(BufferView buffer, EBufferState state, EPassType pass) {
+    Retain(buffer);
     BarrierCmd* barrier = static_cast<BarrierCmd*>(current_barriers);
-    barrier->WriteBuffer(_buffer, _state, _pass);
+    barrier->WriteBuffer(buffer, state, pass);
 }
 
 void CommandList::InnerReadTexture(
-    TextureView   _texture,
-    ETextureState _state,
-    EPassType     _pass,
-    bool          _publish_external_state
+    TextureView   texture,
+    ETextureState state,
+    EPassType     pass,
+    bool          publish_external_state
 ) {
-    Retain(_texture);
+    Retain(texture);
     BarrierCmd* barrier = static_cast<BarrierCmd*>(current_barriers);
     barrier->ReadTexture(
-        _texture,
-        _state,
-        _pass,
-        _publish_external_state
+        texture,
+        state,
+        pass,
+        publish_external_state
     );
 }
 
-void CommandList::InnerWriteTexture(TextureView _texture, ETextureState _state, EPassType _pass) {
-    Retain(_texture);
+void CommandList::InnerWriteTexture(TextureView texture, ETextureState state, EPassType pass) {
+    Retain(texture);
     BarrierCmd* barrier = static_cast<BarrierCmd*>(current_barriers);
-    barrier->WriteTexture(_texture, _state, _pass);
+    barrier->WriteTexture(texture, state, pass);
 }
 
 void CommandList::EndBarriers() {
@@ -795,31 +795,31 @@ namespace {
 
 template<typename TTextureItem, typename TBufferItem>
 void ValidateQueueTransferResources(
-    std::string_view          _operation,
-    std::string_view          _queue_field,
-    EQueueType                _queue,
-    const Array<TTextureItem>& _textures,
-    const Array<TBufferItem>&  _buffers
+    std::string_view          operation,
+    std::string_view          queue_field,
+    EQueueType                queue,
+    const Array<TTextureItem>& textures,
+    const Array<TBufferItem>&  buffers
 ) {
-    for (uint32 i = 0; i < _textures.size(); ++i) {
-        if (_textures[i].texture.GetTexture() == nullptr) {
+    for (uint32 i = 0; i < textures.size(); ++i) {
+        if (textures[i].texture.GetTexture() == nullptr) {
             LOG_WARNING(
                 "{} got empty texture at index {}. {}={}",
-                _operation,
+                operation,
                 i,
-                _queue_field,
-                static_cast<uint32>(_queue)
+                queue_field,
+                static_cast<uint32>(queue)
             );
         }
     }
-    for (uint32 i = 0; i < _buffers.size(); ++i) {
-        if (_buffers[i].buffer.GetBuffer() == nullptr || _buffers[i].buffer.GetByteSize() == 0) {
+    for (uint32 i = 0; i < buffers.size(); ++i) {
+        if (buffers[i].buffer.GetBuffer() == nullptr || buffers[i].buffer.GetByteSize() == 0) {
             LOG_WARNING(
                 "{} got empty buffer at index {}. {}={}",
-                _operation,
+                operation,
                 i,
-                _queue_field,
-                static_cast<uint32>(_queue)
+                queue_field,
+                static_cast<uint32>(queue)
             );
         }
     }
@@ -828,45 +828,45 @@ void ValidateQueueTransferResources(
 } // namespace
 
 void CommandList::ImportResourcesFromQueue(
-    EQueueType             _src_queue,
-    Array<ImportTexture>&& _textures_to_import,
-    Array<ImportBuffer>&&  _buffers_to_import
+    EQueueType             src_queue,
+    Array<ImportTexture>&& textures_to_import,
+    Array<ImportBuffer>&&  buffers_to_import
 ) {
     ValidateRHICommandAccess("CommandList::ImportResourcesFromQueue");
-    for (const auto& resource : _textures_to_import) {
+    for (const auto& resource : textures_to_import) {
         Retain(resource.texture);
     }
-    for (const auto& resource : _buffers_to_import) {
+    for (const auto& resource : buffers_to_import) {
         Retain(resource.buffer);
     }
     ValidateQueueTransferResources(
-        "ImportResourcesFromQueue", "src_queue", _src_queue, _textures_to_import, _buffers_to_import
+        "ImportResourcesFromQueue", "src_queue", src_queue, textures_to_import, buffers_to_import
     );
     commands.emplace_back(
         MakeUnique<QueueTransferCmd>(
-            _src_queue, std::move(_textures_to_import), std::move(_buffers_to_import)
+            src_queue, std::move(textures_to_import), std::move(buffers_to_import)
         )
     );
 }
 
 void CommandList::ExportResourcesToQueue(
-    EQueueType             _dst_queue,
-    Array<ExportTexture>&& _textures_to_export,
-    Array<ExportBuffer>&&  _buffers_to_export
+    EQueueType             dst_queue,
+    Array<ExportTexture>&& textures_to_export,
+    Array<ExportBuffer>&&  buffers_to_export
 ) {
     ValidateRHICommandAccess("CommandList::ExportResourcesToQueue");
-    for (const auto& resource : _textures_to_export) {
+    for (const auto& resource : textures_to_export) {
         Retain(resource.texture);
     }
-    for (const auto& resource : _buffers_to_export) {
+    for (const auto& resource : buffers_to_export) {
         Retain(resource.buffer);
     }
     ValidateQueueTransferResources(
-        "ExportResourcesToQueue", "dst_queue", _dst_queue, _textures_to_export, _buffers_to_export
+        "ExportResourcesToQueue", "dst_queue", dst_queue, textures_to_export, buffers_to_export
     );
     commands.emplace_back(
         MakeUnique<QueueTransferCmd>(
-            _dst_queue, std::move(_textures_to_export), std::move(_buffers_to_export)
+            dst_queue, std::move(textures_to_export), std::move(buffers_to_export)
         )
     );
 }

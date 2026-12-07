@@ -35,42 +35,42 @@ using namespace VulkanSubmissionDetail;
 using namespace VulkanSubmissionInternal;
 
 void VulkanSubmissionExecutor::ExecutePipelineSource(
-    const std::shared_ptr<BatchExecution>& _batch,
-    size_t                                 _source_index
+    const std::shared_ptr<BatchExecution>& batch,
+    size_t                                 source_index
 ) noexcept {
     auto finish_work = OnScopeExit([&]() noexcept {
-        _batch->FinishWork();
+        batch->FinishWork();
     });
 
-    if (_source_index >= _batch->sources.size()) {
+    if (source_index >= batch->sources.size()) {
         LatchHardFailure(
-            SubmissionPosition{_batch->sequence, _source_index},
+            SubmissionPosition{batch->sequence, source_index},
             static_cast<int32>(VK_ERROR_UNKNOWN)
         );
         return;
     }
 
-    SubmissionSource& slot = _batch->sources[_source_index];
+    SubmissionSource& slot = batch->sources[source_index];
     auto              reject_packet =
-        [&](VkResult         _result,
-            bool             _recoverable,
-            std::string_view _reason) noexcept {
-            if (_result == VK_SUCCESS) {
-                _result = VK_ERROR_UNKNOWN;
+        [&](VkResult         result,
+            bool             recoverable,
+            std::string_view reason) noexcept {
+            if (result == VK_SUCCESS) {
+                result = VK_ERROR_UNKNOWN;
             }
             {
-                _batch->PublishSuffixRejection(
-                    _source_index,
-                    static_cast<int32>(_result),
-                    _recoverable,
-                    _reason
+                batch->PublishSuffixRejection(
+                    source_index,
+                    static_cast<int32>(result),
+                    recoverable,
+                    reason
                 );
             }
             if (slot.recorded.has_value()) {
                 RejectRecordedSourceForRuntime(
                     std::move(*slot.recorded),
-                    _result,
-                    _recoverable
+                    result,
+                    recoverable
                 );
                 slot.recorded.reset();
             }
@@ -78,7 +78,7 @@ void VulkanSubmissionExecutor::ExecutePipelineSource(
 
     int32 hard_result = static_cast<int32>(VK_ERROR_UNKNOWN);
     if (IsHardFailureAtOrBefore(
-            SubmissionPosition{_batch->sequence, _source_index},
+            SubmissionPosition{batch->sequence, source_index},
             &hard_result
         )) {
         reject_packet(
@@ -88,7 +88,7 @@ void VulkanSubmissionExecutor::ExecutePipelineSource(
         );
         return;
     }
-    if (auto failure = _batch->ReadFailure(_source_index)) {
+    if (auto failure = batch->ReadFailure(source_index)) {
         reject_packet(
             failure->outcome.result,
             failure->IsRecoverableRejection(),
@@ -101,19 +101,19 @@ void VulkanSubmissionExecutor::ExecutePipelineSource(
 
     if (!slot.recorded.has_value()) {
         {
-            _batch->PublishSuffixRejection(
-                _source_index,
+            batch->PublishSuffixRejection(
+                source_index,
                 static_cast<int32>(VK_ERROR_UNKNOWN),
                 false,
                 "Vulkan pipeline source lost its recorded packet"
             );
         }
         LatchHardFailure(
-            SubmissionPosition{_batch->sequence, _source_index + 1},
+            SubmissionPosition{batch->sequence, source_index + 1},
             static_cast<int32>(VK_ERROR_UNKNOWN)
         );
-        _batch->PublishFailure(
-            _source_index + 1,
+        batch->PublishFailure(
+            source_index + 1,
             static_cast<int32>(VK_ERROR_UNKNOWN),
             false
         );
@@ -133,13 +133,13 @@ void VulkanSubmissionExecutor::ExecutePipelineSource(
             false,
             "Vulkan pipeline source preparation failed"
         );
-        _batch->PublishFailure(
-            _source_index + 1,
+        batch->PublishFailure(
+            source_index + 1,
             static_cast<int32>(VK_ERROR_UNKNOWN),
             false
         );
         LatchHardFailure(
-            SubmissionPosition{_batch->sequence, _source_index + 1},
+            SubmissionPosition{batch->sequence, source_index + 1},
             static_cast<int32>(VK_ERROR_UNKNOWN)
         );
         ResetStreamScope();
@@ -148,7 +148,7 @@ void VulkanSubmissionExecutor::ExecutePipelineSource(
 
     VulkanSubmissionResult submit_result =
         SubmitRecordedSourceForRuntime(
-            std::move(*slot.recorded), _batch.get(), _source_index
+            std::move(*slot.recorded), batch.get(), source_index
         );
     slot.recorded.reset();
 
@@ -156,8 +156,8 @@ void VulkanSubmissionExecutor::ExecutePipelineSource(
         assert(submit_result.completion.has_value());
 #if MOER_VULKAN_TEST_SUPPORT
         NotifyVulkanSourceSubmitted(
-            _batch->sequence,
-            static_cast<uint32>(_source_index),
+            batch->sequence,
+            static_cast<uint32>(source_index),
             slot.original_source_index,
             slot.source_segment_index,
             slot.source_segment_count,
@@ -175,13 +175,13 @@ void VulkanSubmissionExecutor::ExecutePipelineSource(
             static_cast<int32>(VK_ERROR_UNKNOWN) :
             static_cast<int32>(submit_result.outcome.result);
     const bool recoverable = submit_result.IsRecoverableRejection();
-    _batch->PublishFailure(
-        _source_index + 1, failure_result, recoverable
+    batch->PublishFailure(
+        source_index + 1, failure_result, recoverable
     );
     ResetStreamScope();
     if (!recoverable) {
         LatchHardFailure(
-            SubmissionPosition{_batch->sequence, _source_index + 1},
+            SubmissionPosition{batch->sequence, source_index + 1},
             failure_result
         );
     }
@@ -189,40 +189,40 @@ void VulkanSubmissionExecutor::ExecutePipelineSource(
 
 
 bool VulkanSubmissionExecutor::PrepareBatch(
-    RHISubmissionBatch&                 _batch,
-    size_t&                             _first_unconsumed_source,
+    RHISubmissionBatch&                 batch,
+    size_t&                             first_unconsumed_source,
     VulkanSegmentMaterializationResult& materialization
 ) {
     int32 latched_failure_result = static_cast<int32>(VK_ERROR_UNKNOWN);
     if (IsHardFailureAtOrBefore(
-            SubmissionPosition{_batch.sequence, 0},
+            SubmissionPosition{batch.sequence, 0},
             &latched_failure_result
         )) {
         DrainPipelineBatches();
         RejectBatch(
-            std::move(_batch),
+            std::move(batch),
             latched_failure_result,
             "submission runtime is latched after a hard failure",
             false,
             0,
-            &_first_unconsumed_source
+            &first_unconsumed_source
         );
         return false;
     }
 
-    const BatchPreflightResult preflight = ValidateBatch(_batch);
+    const BatchPreflightResult preflight = ValidateBatch(batch);
     if (!preflight.valid) {
         LOG_ERROR(
             "[RHIExecutor][Topology] batch={} preflight rejected reason={} "
             "topology_error={} source={} command={}",
-            _batch.sequence,
+            batch.sequence,
             preflight.reason,
-            TopologyErrorName(_batch.topology.error),
+            TopologyErrorName(batch.topology.error),
             preflight.source_index,
             preflight.command_index
         );
 #if MOER_VULKAN_TEST_SUPPORT
-        NotifyVulkanBatchPreflightRejected(_batch.sequence, false);
+        NotifyVulkanBatchPreflightRejected(batch.sequence, false);
 #endif
         // Validation runs before the ordinary admission decision so a later
         // malformed batch can be discovered while an earlier pipeline batch
@@ -230,49 +230,49 @@ bool VulkanSubmissionExecutor::PrepareBatch(
         // its queue receives this batch's rejection markers.
         DrainPipelineBatches();
         LatchHardFailure(
-            SubmissionPosition{_batch.sequence, 0},
+            SubmissionPosition{batch.sequence, 0},
             static_cast<int32>(VK_ERROR_UNKNOWN)
         );
         RejectBatch(
-            std::move(_batch),
+            std::move(batch),
             static_cast<int32>(VK_ERROR_UNKNOWN),
             preflight.reason,
             true,
             0,
-            &_first_unconsumed_source
+            &first_unconsumed_source
         );
         return false;
     }
 
-    materialization = MaterializeMultiSegmentBatch(_batch, RenderDevice::Get().GetQueueTopology());
+    materialization = MaterializeMultiSegmentBatch(batch, RenderDevice::Get().GetQueueTopology());
     if (materialization.changed) {
-        const BatchPreflightResult executable_preflight = ValidateBatch(_batch);
+        const BatchPreflightResult executable_preflight = ValidateBatch(batch);
         if (!executable_preflight.valid) {
             LOG_ERROR(
                 "[RHIExecutor][Vulkan][MultiSegment] batch={} "
                 "executable preflight rejected reason={} topology_error={} "
                 "source={} command={}",
-                _batch.sequence,
+                batch.sequence,
                 executable_preflight.reason,
-                TopologyErrorName(_batch.topology.error),
+                TopologyErrorName(batch.topology.error),
                 executable_preflight.source_index,
                 executable_preflight.command_index
             );
 #if MOER_VULKAN_TEST_SUPPORT
-            NotifyVulkanBatchPreflightRejected(_batch.sequence, true);
+            NotifyVulkanBatchPreflightRejected(batch.sequence, true);
 #endif
             DrainPipelineBatches();
             LatchHardFailure(
-                SubmissionPosition{_batch.sequence, 0},
+                SubmissionPosition{batch.sequence, 0},
                 static_cast<int32>(VK_ERROR_UNKNOWN)
             );
             RejectBatch(
-                std::move(_batch),
+                std::move(batch),
                 static_cast<int32>(VK_ERROR_UNKNOWN),
                 executable_preflight.reason,
                 true,
                 0,
-                &_first_unconsumed_source
+                &first_unconsumed_source
             );
             return false;
         }
@@ -283,43 +283,43 @@ bool VulkanSubmissionExecutor::PrepareBatch(
                 "original_sources={} executable_segments={} "
                 "cross_native_waits={} completion_aggregate=true",
                 materialization.original_source_count,
-                _batch.submits.size(),
+                batch.submits.size(),
                 materialization.cross_native_wait_count
             );
         }
     }
 
-    if (!logged_multi_source_topology && _batch.submits.size() > 1) {
+    if (!logged_multi_source_topology && batch.submits.size() > 1) {
         logged_multi_source_topology = true;
         LOG_INFO(
             "[RHIExecutor][Vulkan] upper submission topology active: batch={} "
             "sources={} segments={} present={}",
-            _batch.sequence,
-            _batch.submits.size(),
-            _batch.topology.segments.size(),
-            _batch.present.has_value()
+            batch.sequence,
+            batch.submits.size(),
+            batch.topology.segments.size(),
+            batch.present.has_value()
         );
     }
 
     return true;
 }
 
-bool VulkanSubmissionExecutor::CanPipelineBatch(const RHISubmissionBatch& _batch) const {
+bool VulkanSubmissionExecutor::CanPipelineBatch(const RHISubmissionBatch& batch) const {
     const auto queue_topology                    = RenderDevice::Get().GetQueueTopology();
     bool       batch_crosses_aliased_native_lane = false;
     if (runtime_queues_share_native_lane) {
         for (size_t lhs = 0;
-             lhs < _batch.submits.size() &&
+             lhs < batch.submits.size() &&
              !batch_crosses_aliased_native_lane;
              ++lhs) {
-            const EQueueType      lhs_queue = _batch.submits[lhs].queue;
+            const EQueueType      lhs_queue = batch.submits[lhs].queue;
             const RHIQueueBinding lhs_binding =
                 queue_topology.Resolve(lhs_queue);
             for (size_t rhs = lhs + 1;
-                 rhs < _batch.submits.size();
+                 rhs < batch.submits.size();
                  ++rhs) {
                 const EQueueType rhs_queue =
-                    _batch.submits[rhs].queue;
+                    batch.submits[rhs].queue;
                 if (lhs_queue == rhs_queue) {
                     continue;
                 }
@@ -335,92 +335,92 @@ bool VulkanSubmissionExecutor::CanPipelineBatch(const RHISubmissionBatch& _batch
             }
         }
     }
-    return !_batch.present.has_value() && !_batch.submits.empty() && !batch_crosses_aliased_native_lane &&
-           std::all_of(_batch.submits.begin(), _batch.submits.end(), [](const RHISubmissionRequest& entry) {
+    return !batch.present.has_value() && !batch.submits.empty() && !batch_crosses_aliased_native_lane &&
+           std::all_of(batch.submits.begin(), batch.submits.end(), [](const RHISubmissionRequest& entry) {
                return IsParallelTranslateCandidate(entry) && !entry.submit.b_sync && !entry.submit.b_tick_profiling &&
                       !entry.submit.b_delete_resources && !entry.submit.EmitsProfilingQueries();
            });
 }
 
-bool VulkanSubmissionExecutor::PrepareSource(RHISubmissionBatch& _batch, size_t _source_index, bool _pipeline) {
-    auto&       entry = _batch.submits[_source_index];
-    const auto& plan  = _batch.topology.source_plans[_source_index];
+bool VulkanSubmissionExecutor::PrepareSource(RHISubmissionBatch& batch, size_t source_index, bool pipeline) {
+    auto&       entry = batch.submits[source_index];
+    const auto& plan  = batch.topology.source_plans[source_index];
     if (plan.segment_plan_count == 0) {
         return false;
     }
     assert(plan.segment_plan_count == 1);
-    const auto& segment   = _batch.topology.segments[plan.segment_plan_begin];
+    const auto& segment   = batch.topology.segments[plan.segment_plan_begin];
     entry.submit.segments = {RHISubmitSegment{
         .queue = segment.segment.queue,
         .begin = 0,
         .end   = entry.submit.cmds.size(),
     }};
-    if (!_pipeline) {
+    if (!pipeline) {
         PrepareStreamSubmit(entry.submit, entry.queue);
     }
     return true;
 }
 
 
-bool VulkanSubmissionExecutor::EnqueuePipelineSource(const std::shared_ptr<BatchExecution>& _execution, size_t _source_index) {
-    _execution->AddWork();
+bool VulkanSubmissionExecutor::EnqueuePipelineSource(const std::shared_ptr<BatchExecution>& execution, size_t source_index) {
+    execution->AddWork();
     try {
-        if (EnqueueSubmissionWork(SubmissionWork([this, state = _execution, _source_index] {
-                ExecutePipelineSource(state, _source_index);
+        if (EnqueueSubmissionWork(SubmissionWork([this, state = execution, source_index] {
+                ExecutePipelineSource(state, source_index);
             }))) {
             return true;
         }
     } catch (...) {
         ReportRequestFailure(ERequestKind::Submit, VulkanSubmissionDetail::EWorkerRequestFailurePhase::Process, std::current_exception());
     }
-    _execution->FinishWork();
+    execution->FinishWork();
     return false;
 }
 
-void VulkanSubmissionExecutor::RecordSource(uint64 _sequence, SubmissionSource& _source, CmdSubmit&& _submit) noexcept {
-    _source.attempted = true;
+void VulkanSubmissionExecutor::RecordSource(uint64 sequence, SubmissionSource& source, CmdSubmit&& submit) noexcept {
+    source.attempted = true;
 #if MOER_VULKAN_TEST_SUPPORT
-    const uint32 native_queue_id = RenderDevice::Get().GetQueueTopology().Resolve(_source.queue_type).native_queue_id;
+    const uint32 native_queue_id = RenderDevice::Get().GetQueueTopology().Resolve(source.queue_type).native_queue_id;
     auto         notify          = [&](EVulkanSourceTranslationPhase phase) noexcept {
         NotifyVulkanSourceTranslation(
-            _sequence,
-            static_cast<uint32>(_source.source_index),
-            _source.original_source_index,
-            _source.source_segment_index,
-            _source.source_segment_count,
-            _source.queue_type,
+            sequence,
+            static_cast<uint32>(source.source_index),
+            source.original_source_index,
+            source.source_segment_index,
+            source.source_segment_count,
+            source.queue_type,
             native_queue_id,
-            _source.async_queue_scope,
+            source.async_queue_scope,
             phase
         );
     };
     notify(EVulkanSourceTranslationPhase::Begin);
 #else
-    (void)_sequence;
+    (void)sequence;
 #endif
-    _source.recorded = TranslateSourceForRuntime(_source.queue_type, std::move(_submit));
+    source.recorded = TranslateSourceForRuntime(source.queue_type, std::move(submit));
 #if MOER_VULKAN_TEST_SUPPORT
-    notify(_source.recorded ? EVulkanSourceTranslationPhase::Recorded : EVulkanSourceTranslationPhase::Failed);
+    notify(source.recorded ? EVulkanSourceTranslationPhase::Recorded : EVulkanSourceTranslationPhase::Failed);
 #endif
 }
 
-bool VulkanSubmissionExecutor::TranslateWave(RHISubmissionBatch& _batch, std::span<SubmissionSource*> _sources) {
-    if (_sources.size() <= 1 || !TaskGraph::IsInitialized()) {
-        for (auto* source : _sources) {
-            RecordSource(_batch.sequence, *source, std::move(_batch.submits[source->source_index].submit));
+bool VulkanSubmissionExecutor::TranslateWave(RHISubmissionBatch& batch, std::span<SubmissionSource*> sources) {
+    if (sources.size() <= 1 || !TaskGraph::IsInitialized()) {
+        for (auto* source : sources) {
+            RecordSource(batch.sequence, *source, std::move(batch.submits[source->source_index].submit));
         }
         return true;
     }
     // Join even after dispatch allocation fails: queued workers retain references
     // to this latch and to the batch until they have all finished recording.
-    std::latch completed(static_cast<std::ptrdiff_t>(_sources.size()));
+    std::latch completed(static_cast<std::ptrdiff_t>(sources.size()));
     size_t     dispatched = 0;
     bool       succeeded  = true;
-    for (; dispatched < _sources.size(); ++dispatched) {
-        auto* source = _sources[dispatched];
+    for (; dispatched < sources.size(); ++dispatched) {
+        auto* source = sources[dispatched];
         try {
-            auto* entry = &_batch.submits[source->source_index];
-            (void)LambdaTask::Dispatch([this, source, entry, &completed, sequence = _batch.sequence] {
+            auto* entry = &batch.submits[source->source_index];
+            (void)LambdaTask::Dispatch([this, source, entry, &completed, sequence = batch.sequence] {
                 RHIThreadRoleScope translate_worker(ERHIThreadRole::Translate);
                 MOER_PROFILE_SCOPE("Vulkan.TranslateSubmission");
                 RecordSource(sequence, *source, std::move(entry->submit));
@@ -429,7 +429,7 @@ bool VulkanSubmissionExecutor::TranslateWave(RHISubmissionBatch& _batch, std::sp
                                        EThread::AnyThread_NormalPri);
         } catch (...) {
             succeeded = false;
-            completed.count_down(static_cast<std::ptrdiff_t>(_sources.size() - dispatched));
+            completed.count_down(static_cast<std::ptrdiff_t>(sources.size() - dispatched));
             break;
         }
     }
@@ -439,20 +439,20 @@ bool VulkanSubmissionExecutor::TranslateWave(RHISubmissionBatch& _batch, std::sp
 
 VulkanSubmissionResult VulkanSubmissionExecutor::SubmitSourceAndWait(
     const std::shared_ptr<BatchExecution>& _execution,
-    size_t                                 _source_index,
-    VulkanPendingSubmission&               _packet
+    size_t                                 source_index,
+    VulkanPendingSubmission&               packet
 ) {
     try {
-        return RunOnSubmissionThreadAndWait([this, execution = _execution, _source_index, &_packet] {
+        return RunOnSubmissionThreadAndWait([this, execution = _execution, source_index, &packet] {
             auto submit = [&] {
-                return SubmitRecordedSourceForRuntime(std::move(_packet), execution.get(), _source_index);
+                return SubmitRecordedSourceForRuntime(std::move(packet), execution.get(), source_index);
             };
 #if MOER_VULKAN_TEST_SUPPORT
-            const bool                             serial_control = _packet.submit.translate_execution_class == ERHITranslateExecutionClass::SerialControl;
-            const auto&                            source         = execution->sources[_source_index];
+            const bool                             serial_control = packet.submit.translate_execution_class == ERHITranslateExecutionClass::SerialControl;
+            const auto&                            source         = execution->sources[source_index];
             const VulkanSubmissionBoundaryIdentity boundary{
                 .batch_sequence  = execution->sequence,
-                .operation_index = static_cast<uint32>(_source_index),
+                .operation_index = static_cast<uint32>(source_index),
                 .queue           = source.queue_type,
                 .kind            = EVulkanSubmissionBoundaryKind::SerialControl,
             };
@@ -460,7 +460,7 @@ VulkanSubmissionResult VulkanSubmissionExecutor::SubmitSourceAndWait(
             if (result.WasSubmitted()) {
                 NotifyVulkanSourceSubmitted(
                     execution->sequence,
-                    static_cast<uint32>(_source_index),
+                    static_cast<uint32>(source_index),
                     source.original_source_index,
                     source.source_segment_index,
                     source.source_segment_count,
@@ -476,50 +476,50 @@ VulkanSubmissionResult VulkanSubmissionExecutor::SubmitSourceAndWait(
         });
     } catch (...) {
         ReportRequestFailure(ERequestKind::Submit, VulkanSubmissionDetail::EWorkerRequestFailurePhase::Process, std::current_exception());
-        _execution->PublishSuffixRejection(_source_index, static_cast<int32>(VK_ERROR_UNKNOWN), false, "Submission handoff failed before Completion notification");
-        RejectRecordedSourceForRuntime(std::move(_packet), VK_ERROR_UNKNOWN, false);
+        _execution->PublishSuffixRejection(source_index, static_cast<int32>(VK_ERROR_UNKNOWN), false, "Submission handoff failed before Completion notification");
+        RejectRecordedSourceForRuntime(std::move(packet), VK_ERROR_UNKNOWN, false);
         return {.outcome = {EVulkanOperationStatus::Rejected, VK_ERROR_UNKNOWN}};
     }
 }
 
-void VulkanSubmissionExecutor::AdvanceSourceFrontier(const SubmissionSource& _source, WaitEvent _completion) {
-    if (_source.queue_type == EQueueType::Copy) {
-        last_copy_timeline = std::max(last_copy_timeline, _completion.value);
+void VulkanSubmissionExecutor::AdvanceSourceFrontier(const SubmissionSource& source, WaitEvent completion) {
+    if (source.queue_type == EQueueType::Copy) {
+        last_copy_timeline = std::max(last_copy_timeline, completion.value);
     }
-    UpdateStreamFrontier(_source.queue_type, _completion, _source.async_queue_scope == 0);
+    UpdateStreamFrontier(source.queue_type, completion, source.async_queue_scope == 0);
 }
 
 bool VulkanSubmissionExecutor::ProcessSerialSource(
-    RHISubmissionBatch&                    _batch,
-    const std::shared_ptr<BatchExecution>& _execution,
-    size_t                                 _source_index,
-    size_t&                                _first_unconsumed_source
+    RHISubmissionBatch&                    batch,
+    const std::shared_ptr<BatchExecution>& execution,
+    size_t                                 source_index,
+    size_t&                                first_unconsumed_source
 ) {
-    if (!PrepareSource(_batch, _source_index, false)) {
-        _first_unconsumed_source = _source_index + 1;
+    if (!PrepareSource(batch, source_index, false)) {
+        first_unconsumed_source = source_index + 1;
         return true;
     }
-    auto& entry    = _batch.submits[_source_index];
+    auto& entry    = batch.submits[source_index];
     auto  recorded = TranslateSourceForRuntime(entry.queue, std::move(entry.submit));
     if (!recorded) {
-        RejectRemainingSources(_batch, _execution, _source_index, GetQueueFaultResult(entry.queue), "serial command translation failure", false, _first_unconsumed_source);
+        RejectRemainingSources(batch, execution, source_index, GetQueueFaultResult(entry.queue), "serial command translation failure", false, first_unconsumed_source);
         return false;
     }
-    const auto result = SubmitSourceAndWait(_execution, _source_index, *recorded);
+    const auto result = SubmitSourceAndWait(execution, source_index, *recorded);
     // The current source has been submitted or terminalized. Later exceptions
     // must only reject the remaining suffix.
-    _first_unconsumed_source = _source_index + 1;
+    first_unconsumed_source = source_index + 1;
     if (result.WasSubmitted()) {
-        AdvanceSourceFrontier(_execution->sources[_source_index], *result.completion);
+        AdvanceSourceFrontier(execution->sources[source_index], *result.completion);
     } else if (result.IsRecoverableRejection() || result.IsHardFailure()) {
         RejectRemainingSources(
-            _batch,
-            _execution,
-            _source_index + 1,
+            batch,
+            execution,
+            source_index + 1,
             result.outcome.result,
             "command submission failed",
             result.IsRecoverableRejection(),
-            _first_unconsumed_source
+            first_unconsumed_source
         );
         return false;
     }
@@ -528,7 +528,7 @@ bool VulkanSubmissionExecutor::ProcessSerialSource(
 
 namespace {
 bool BuildTranslateSchedule(
-    const RHISubmissionBatch& _batch,
+    const RHISubmissionBatch& batch,
     size_t group_begin,
     size_t group_end,
     VulkanTranslateWaveDetail::TranslateWaveScheduler& scheduler
@@ -537,21 +537,21 @@ bool BuildTranslateSchedule(
     const auto queue_topology = RenderDevice::Get().GetQueueTopology();
 
     assert(group_begin < group_end);
-    assert(group_end <= _batch.submits.size());
+    assert(group_end <= batch.submits.size());
 
     const size_t                group_size = group_end - group_begin;
     Array<Array<SubmissionKey>> dependency_storage(group_size);
     Array<TranslateWaveNode>    schedule_nodes{};
     schedule_nodes.reserve(group_size);
 
-    const size_t first_segment = _batch.topology.source_plans[group_begin].segment_plan_begin;
-    const size_t last_segment  = _batch.topology.source_plans[group_end - 1].segment_plan_begin;
+    const size_t first_segment = batch.topology.source_plans[group_begin].segment_plan_begin;
+    const size_t last_segment  = batch.topology.source_plans[group_end - 1].segment_plan_begin;
     for (size_t local_index = 0; local_index < group_size; ++local_index) {
         const size_t               source_index = group_begin + local_index;
-        const RHISourceSubmitPlan& source_plan  = _batch.topology.source_plans[source_index];
+        const RHISourceSubmitPlan& source_plan  = batch.topology.source_plans[source_index];
         assert(source_plan.segment_plan_count == 1);
         const RHISubmissionSegmentPlan& segment_plan =
-            _batch.topology.segments[source_plan.segment_plan_begin];
+            batch.topology.segments[source_plan.segment_plan_begin];
 
         Array<SubmissionKey>& dependencies = dependency_storage[local_index];
         dependencies.reserve(segment_plan.dependencies.size());
@@ -565,7 +565,7 @@ bool BuildTranslateSchedule(
 
         schedule_nodes.emplace_back(TranslateWaveNode{
             .key             = segment_plan.key,
-            .native_queue_id = queue_topology.Resolve(_batch.submits[source_index].queue).native_queue_id,
+            .native_queue_id = queue_topology.Resolve(batch.submits[source_index].queue).native_queue_id,
             .async_translate = true,
             .dependencies    = dependencies,
         });
@@ -577,36 +577,36 @@ bool BuildTranslateSchedule(
 
 
 bool VulkanSubmissionExecutor::ProcessParallelSources(
-    RHISubmissionBatch&                    _batch,
+    RHISubmissionBatch&                    batch,
     const std::shared_ptr<BatchExecution>& execution,
     size_t                                 group_begin,
     size_t                                 group_end,
-    size_t&                                _first_unconsumed_source
+    size_t&                                first_unconsumed_source
 ) {
     const bool pipeline_mode  = execution->submission_tasks_done.has_value();
     using namespace VulkanTranslateWaveDetail;
     const size_t group_size = group_end - group_begin;
-    const size_t first_segment = _batch.topology.source_plans[group_begin].segment_plan_begin;
+    const size_t first_segment = batch.topology.source_plans[group_begin].segment_plan_begin;
     TranslateWaveScheduler scheduler{};
-    if (!BuildTranslateSchedule(_batch, group_begin, group_end, scheduler)) {
+    if (!BuildTranslateSchedule(batch, group_begin, group_end, scheduler)) {
         const size_t error_node = scheduler.GetErrorNodeIndex();
         LOG_ERROR(
             "[RHIExecutor][Vulkan][ParallelTranslate] "
             "schedule rejected batch={} source={} error={} "
             "dependency={}",
-            _batch.sequence,
+            batch.sequence,
             error_node == TranslateWaveScheduler::NoIndex ? group_begin : group_begin + error_node,
             static_cast<uint32>(scheduler.GetBuildError()),
             scheduler.GetErrorDependencyIndex()
         );
-        RejectRemainingSources(_batch, execution, group_begin, VK_ERROR_UNKNOWN, "parallel Translate schedule rejected", false, _first_unconsumed_source);
+        RejectRemainingSources(batch, execution, group_begin, VK_ERROR_UNKNOWN, "parallel Translate schedule rejected", false, first_unconsumed_source);
         return false;
     }
 
     auto slots          = std::span(execution->sources).subspan(group_begin, group_size);
     bool group_finished = false;
     auto finish_group   = [&]() noexcept {
-        _first_unconsumed_source = std::max(_first_unconsumed_source, group_end);
+        first_unconsumed_source = std::max(first_unconsumed_source, group_end);
         group_finished           = true;
     };
     // The scope guard closes every packet still owned by Translate, after
@@ -615,7 +615,7 @@ bool VulkanSubmissionExecutor::ProcessParallelSources(
         if (group_finished) {
             return;
         }
-        RejectUnhandedSources(_batch, execution, slots, result);
+        RejectUnhandedSources(batch, execution, slots, result);
         finish_group();
     };
     auto reject_on_exit = OnScopeExit([&]() noexcept {
@@ -623,7 +623,7 @@ bool VulkanSubmissionExecutor::ProcessParallelSources(
     });
 
     auto slot_for_key = [&](const SubmissionKey& key) -> SubmissionSource& {
-        assert(key.op_seq == _batch.sequence);
+        assert(key.op_seq == batch.sequence);
         assert(key.submit_idx >= first_segment);
         const size_t local_index = key.submit_idx - first_segment;
         assert(local_index < slots.size());
@@ -665,13 +665,13 @@ bool VulkanSubmissionExecutor::ProcessParallelSources(
             "[RHIExecutor][Vulkan][ParallelTranslate] "
             "batch={} failure_source={} reason={} result={} "
             "recoverable={}",
-            _batch.sequence,
+            batch.sequence,
             failure_source,
             failure_reason,
             static_cast<int32>(failure_result),
             recoverable_failure
         );
-        RejectRemainingSources(_batch, execution, group_end, failure_result, failure_reason, recoverable_failure, _first_unconsumed_source);
+        RejectRemainingSources(batch, execution, group_end, failure_result, failure_reason, recoverable_failure, first_unconsumed_source);
         return false;
     };
 
@@ -696,7 +696,7 @@ bool VulkanSubmissionExecutor::ProcessParallelSources(
         wave_slots.reserve(wave.size());
         for (const SubmissionKey& key : wave) {
             SubmissionSource& slot = slot_for_key(key);
-            if (!PrepareSource(_batch, slot.source_index, pipeline_mode)) {
+            if (!PrepareSource(batch, slot.source_index, pipeline_mode)) {
                 return fail_group(
                     slot.source_index,
                     VK_ERROR_UNKNOWN,
@@ -707,7 +707,7 @@ bool VulkanSubmissionExecutor::ProcessParallelSources(
             wave_slots.emplace_back(&slot);
         }
 
-        const bool dispatch_failed = !TranslateWave(_batch, wave_slots);
+        const bool dispatch_failed = !TranslateWave(batch, wave_slots);
 
         std::optional<size_t> translation_failure_source{};
         VkResult              translation_failure_result = VK_ERROR_UNKNOWN;
@@ -780,7 +780,7 @@ bool VulkanSubmissionExecutor::ProcessParallelSources(
                 }
 
                 slot.handed_off = true;
-                _first_unconsumed_source =
+                first_unconsumed_source =
                     slot.source_index + 1;
                 if (!scheduler.MarkReleased(slot.key)) {
                     return fail_group(
@@ -798,7 +798,7 @@ bool VulkanSubmissionExecutor::ProcessParallelSources(
             const auto submit_result = SubmitSourceAndWait(execution, slot.source_index, *slot.recorded);
             slot.recorded.reset();
             slot.handed_off          = true;
-            _first_unconsumed_source = slot.source_index + 1;
+            first_unconsumed_source = slot.source_index + 1;
             if (!scheduler.MarkReleased(slot.key)) {
                 return fail_group(
                     slot.source_index,
@@ -830,12 +830,12 @@ bool VulkanSubmissionExecutor::ProcessParallelSources(
 }
 
 void VulkanSubmissionExecutor::ProcessPresent(
-    RHISubmissionBatch&                    _batch,
-    const std::shared_ptr<BatchExecution>& _execution,
-    size_t&                                _first_unconsumed_source
+    RHISubmissionBatch&                    batch,
+    const std::shared_ptr<BatchExecution>& execution,
+    size_t&                                first_unconsumed_source
 ) {
     ResetStreamScope();
-    auto&     present        = *_batch.present;
+    auto&     present        = *batch.present;
     auto&     graphics_queue = static_cast<VulkanCommandQueue&>(RenderDevice::Get().GetCommandQueue(EQueueType::Graphics));
     CmdSubmit bridge         = CommandList(EQueueType::Graphics).Submit();
     AppendFrontierWaits(bridge, EQueueType::Graphics, gpu_frontier);
@@ -844,8 +844,8 @@ void VulkanSubmissionExecutor::ProcessPresent(
     if (!bridge.wait_events.empty() || HasForeignAliasedFrontier(EQueueType::Graphics)) {
 #if MOER_VULKAN_TEST_SUPPORT
         const VulkanSubmissionBoundaryIdentity boundary{
-            .batch_sequence        = _batch.sequence,
-            .operation_index       = static_cast<uint32>(_batch.submits.size()),
+            .batch_sequence        = batch.sequence,
+            .operation_index       = static_cast<uint32>(batch.submits.size()),
             .queue                 = EQueueType::Graphics,
             .kind                  = EVulkanSubmissionBoundaryKind::PresentBridge,
             .dependency_wait_count = static_cast<uint32>(bridge.wait_events.size()),
@@ -871,16 +871,16 @@ void VulkanSubmissionExecutor::ProcessPresent(
             bridge_result.outcome = {EVulkanOperationStatus::Rejected, VK_ERROR_UNKNOWN};
         }
         if (!bridge_result.WasSubmitted()) {
-            LOG_ERROR("[RHIExecutor][Vulkan] batch={} Present bridge failed status={} result={}", _batch.sequence, static_cast<uint32>(bridge_result.outcome.status), static_cast<int32>(bridge_result.outcome.result));
+            LOG_ERROR("[RHIExecutor][Vulkan] batch={} Present bridge failed status={} result={}", batch.sequence, static_cast<uint32>(bridge_result.outcome.status), static_cast<int32>(bridge_result.outcome.result));
             const bool recoverable = bridge_result.IsRecoverableRejection();
             RejectRemainingSources(
-                _batch,
-                _execution,
-                _batch.submits.size(),
+                batch,
+                execution,
+                batch.submits.size(),
                 bridge_result.outcome.result,
                 recoverable ? "Present bridge dependency rejection" : "Present bridge submission failure",
                 recoverable,
-                _first_unconsumed_source
+                first_unconsumed_source
             );
             return;
         }
@@ -896,8 +896,8 @@ void VulkanSubmissionExecutor::ProcessPresent(
 #if MOER_VULKAN_TEST_SUPPORT
         const PresentReceiptRef receipt = present.receipt;
         return ExecuteObservedSubmissionBoundary(VulkanSubmissionBoundaryIdentity{
-                                                     .batch_sequence  = _batch.sequence,
-                                                     .operation_index = static_cast<uint32>(_batch.submits.size() + 1),
+                                                     .batch_sequence  = batch.sequence,
+                                                     .operation_index = static_cast<uint32>(batch.submits.size() + 1),
                                                      .queue           = EQueueType::Graphics,
                                                      .kind            = EVulkanSubmissionBoundaryKind::Present,
                                                  },
@@ -909,28 +909,28 @@ void VulkanSubmissionExecutor::ProcessPresent(
     });
     // Submission has terminalized or retained the receipt. Clear the request
     // copy before later bookkeeping can throw and try to reject it again.
-    _batch.present.reset();
+    batch.present.reset();
     if (present_result.WasSubmitted()) {
         UpdateStreamFrontier(EQueueType::Graphics, *present_result.completion, true);
     }
     if (present_result.IsHardFailure()) {
-        LOG_ERROR("[RHIExecutor][Vulkan] batch={} Present failed status={} result={}", _batch.sequence, static_cast<uint32>(present_result.outcome.status), static_cast<int32>(present_result.outcome.result));
-        LatchHardFailure({_batch.sequence, _batch.submits.size()}, static_cast<int32>(present_result.outcome.result));
+        LOG_ERROR("[RHIExecutor][Vulkan] batch={} Present failed status={} result={}", batch.sequence, static_cast<uint32>(present_result.outcome.status), static_cast<int32>(present_result.outcome.result));
+        LatchHardFailure({batch.sequence, batch.submits.size()}, static_cast<int32>(present_result.outcome.result));
     }
     // Retry/Recreate produces no GPU tail. Preserve the preceding stream tail,
     // including any bridge; Queue Sync still drains the CPU retirement marker.
 }
 
 void VulkanSubmissionExecutor::ProcessBatch(
-    RHISubmissionBatch&              _batch,
-    size_t&                          _first_unconsumed_source,
-    std::shared_ptr<BatchExecution>& _execution_state
+    RHISubmissionBatch&              batch,
+    size_t&                          first_unconsumed_source,
+    std::shared_ptr<BatchExecution>& execution_state
 ) {
     VulkanSegmentMaterializationResult materialization;
-    if (!PrepareBatch(_batch, _first_unconsumed_source, materialization)) {
+    if (!PrepareBatch(batch, first_unconsumed_source, materialization)) {
         return;
     }
-    const bool pipeline_mode = CanPipelineBatch(_batch);
+    const bool pipeline_mode = CanPipelineBatch(batch);
     if (pipeline_mode) {
         WaitForPipelineCapacity();
     } else {
@@ -944,7 +944,7 @@ void VulkanSubmissionExecutor::ProcessBatch(
 
     int32 latched_failure_result = static_cast<int32>(VK_ERROR_UNKNOWN);
     if (IsHardFailureAtOrBefore(
-            SubmissionPosition{_batch.sequence, 0},
+            SubmissionPosition{batch.sequence, 0},
             &latched_failure_result
         )) {
         // Windowed admission can leave an already-accepted batch behind the
@@ -952,19 +952,19 @@ void VulkanSubmissionExecutor::ProcessBatch(
         // terminal markers before this later batch is rejected directly.
         DrainPipelineBatches();
         RejectBatch(
-            std::move(_batch),
+            std::move(batch),
             latched_failure_result,
             "submission runtime latched while waiting for pipeline admission",
             false,
             0,
-            &_first_unconsumed_source
+            &first_unconsumed_source
         );
         return;
     }
 
     // Retain failure observers before any command payload is moved.
-    auto execution   = std::make_shared<BatchExecution>(_batch, pipeline_mode);
-    _execution_state = execution;
+    auto execution   = std::make_shared<BatchExecution>(batch, pipeline_mode);
+    execution_state = execution;
 #if MOER_VULKAN_TEST_SUPPORT
     for (size_t index = 0; index < execution->sources.size(); ++index) {
         auto&       source                   = execution->sources[index];
@@ -988,31 +988,31 @@ void VulkanSubmissionExecutor::ProcessBatch(
         }
     }
     auto is_parallel_source = [&](size_t index) {
-        return index < _batch.submits.size() &&
-               _batch.topology.source_plans[index].segment_plan_count == 1 &&
-               IsParallelTranslateCandidate(_batch.submits[index]);
+        return index < batch.submits.size() &&
+               batch.topology.source_plans[index].segment_plan_count == 1 &&
+               IsParallelTranslateCandidate(batch.submits[index]);
     };
-    for (size_t source_index = 0; source_index < _batch.submits.size(); ++source_index) {
+    for (size_t source_index = 0; source_index < batch.submits.size(); ++source_index) {
         if (is_parallel_source(source_index)) {
-            const uint64 scope     = _batch.submits[source_index].submit.async_queue_scope;
+            const uint64 scope     = batch.submits[source_index].submit.async_queue_scope;
             size_t       group_end = source_index + 1;
-            while (is_parallel_source(group_end) && _batch.submits[group_end].submit.async_queue_scope == scope) {
+            while (is_parallel_source(group_end) && batch.submits[group_end].submit.async_queue_scope == scope) {
                 ++group_end;
             }
             if (pipeline_mode || group_end - source_index > 1) {
-                if (!ProcessParallelSources(_batch, execution, source_index, group_end, _first_unconsumed_source)) {
+                if (!ProcessParallelSources(batch, execution, source_index, group_end, first_unconsumed_source)) {
                     return;
                 }
                 source_index = group_end - 1;
                 continue;
             }
         }
-        if (!ProcessSerialSource(_batch, execution, source_index, _first_unconsumed_source)) {
+        if (!ProcessSerialSource(batch, execution, source_index, first_unconsumed_source)) {
             return;
         }
     }
-    if (_batch.present) {
-        ProcessPresent(_batch, execution, _first_unconsumed_source);
+    if (batch.present) {
+        ProcessPresent(batch, execution, first_unconsumed_source);
     }
 }
 

@@ -230,7 +230,7 @@ bool IsExpectedZeroOcclusionResult(
                !_result->sample_count.has_value();
 }
 
-class TranslateProbeCommand final : public VkCustomDispatchCmd {
+class TranslateProbeCommand final : public VulkanCustomDispatchCmd {
 public:
     bool PreservesCompiledResourceStates() const override { return true; }
 
@@ -241,7 +241,7 @@ public:
         translated(_translated),
         queue(_queue) {}
 
-    void Execute(const VkDispatchContext&) const override {
+    void Execute(const VulkanDispatchContext&) const override {
         translated->release();
     }
 
@@ -272,7 +272,7 @@ public:
 };
 
 class BindlessAccessProbeCommand final
-    : public VkCustomDispatchCmd {
+    : public VulkanCustomDispatchCmd {
 public:
     bool PreservesCompiledResourceStates() const override { return true; }
 
@@ -284,7 +284,7 @@ public:
         usages.emplace_back(std::move(_bindless), VulkanArgumentInfo{});
     }
 
-    void Execute(const VkDispatchContext&) const override {}
+    void Execute(const VulkanDispatchContext&) const override {}
 
     EQueueType GetQueueType() const override {
         return queue;
@@ -300,7 +300,7 @@ private:
     EQueueType           queue{EQueueType::Graphics};
 };
 
-class PipelineTranslateProbeCommand final : public VkCustomDispatchCmd {
+class PipelineTranslateProbeCommand final : public VulkanCustomDispatchCmd {
 public:
     bool PreservesCompiledResourceStates() const override { return true; }
 
@@ -317,7 +317,7 @@ public:
         dependency_release_started(_dependency_release_started),
         observed_dependency_release(_observed_dependency_release) {}
 
-    void Execute(const VkDispatchContext&) const override {
+    void Execute(const VulkanDispatchContext&) const override {
         observed_dependency_release->store(
             dependency_release_started->load(std::memory_order_acquire),
             std::memory_order_release
@@ -342,7 +342,7 @@ private:
     std::atomic<bool>*       observed_dependency_release;
 };
 
-class BlockingTranslateProbeCommand final : public VkCustomDispatchCmd {
+class BlockingTranslateProbeCommand final : public VulkanCustomDispatchCmd {
 public:
     bool PreservesCompiledResourceStates() const override { return true; }
 
@@ -361,7 +361,7 @@ public:
         predecessor_finished(_predecessor_finished),
         observed_predecessor_finished(_observed_predecessor_finished) {}
 
-    void Execute(const VkDispatchContext&) const override {
+    void Execute(const VulkanDispatchContext&) const override {
         if (predecessor_finished != nullptr && observed_predecessor_finished != nullptr) {
             observed_predecessor_finished->store(
                 predecessor_finished->load(std::memory_order_acquire), std::memory_order_release
@@ -391,13 +391,13 @@ private:
     std::atomic<bool>*       observed_predecessor_finished;
 };
 
-class ThrowingTranslateProbeCommand final : public VkCustomDispatchCmd {
+class ThrowingTranslateProbeCommand final : public VulkanCustomDispatchCmd {
 public:
     bool PreservesCompiledResourceStates() const override { return true; }
 
     explicit ThrowingTranslateProbeCommand(bool) {}
 
-    void Execute(const VkDispatchContext&) const override {
+    void Execute(const VulkanDispatchContext&) const override {
         throw std::runtime_error("injected outer Translate failure");
     }
 

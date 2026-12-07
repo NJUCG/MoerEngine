@@ -2,7 +2,7 @@
 
 #include "VulkanCommandList.h"
 #include "VulkanDevice.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -10,7 +10,7 @@
 
 namespace Moer::Render {
 
-VkNativeQueryPool::VkNativeQueryPool(
+VulkanNativeQueryPool::VulkanNativeQueryPool(
     VulkanDevice& _device,
     VkQueryType   _type,
     uint32        _query_count,
@@ -23,14 +23,14 @@ VkNativeQueryPool::VkNativeQueryPool(
     count      = _query_count;
 }
 
-VkQueryPool VkNativeQueryPool::CreatePool(uint32 _query_count) {
-    if (_query_count == 0) {
+VkQueryPool VulkanNativeQueryPool::CreatePool(uint32 query_count) {
+    if (query_count == 0) {
         throw std::invalid_argument("Vulkan query-pool creation requires at least one slot");
     }
 
     VkQueryPoolCreateInfo create_info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     create_info.queryType   = type;
-    create_info.queryCount  = _query_count;
+    create_info.queryCount  = query_count;
     VkQueryPool    new_pool = VK_NULL_HANDLE;
     const VkResult result   = vkCreateQueryPool(device.GetDevice(), &create_info, nullptr, &new_pool);
     if (result != VK_SUCCESS) {
@@ -48,31 +48,31 @@ VkQueryPool VkNativeQueryPool::CreatePool(uint32 _query_count) {
     return new_pool;
 }
 
-VkNativeQueryPool::~VkNativeQueryPool() {
+VulkanNativeQueryPool::~VulkanNativeQueryPool() {
     if (query_pool != VK_NULL_HANDLE) {
         vkDestroyQueryPool(device.GetDevice(), query_pool, nullptr);
     }
 }
 
-void VkNativeQueryPool::ResetHost(uint32 _first_query, uint32 _query_count) {
-    if (_query_count == 0) {
+void VulkanNativeQueryPool::ResetHost(uint32 first_query, uint32 query_count) {
+    if (query_count == 0) {
         return;
     }
-    if (_first_query > count || _query_count > count - _first_query) {
+    if (first_query > count || query_count > count - first_query) {
         throw std::out_of_range("Vulkan host query reset range exceeds the native pool");
     }
-    vkResetQueryPool(device.GetDevice(), query_pool, _first_query, _query_count);
+    vkResetQueryPool(device.GetDevice(), query_pool, first_query, query_count);
 }
 
-void VkNativeQueryPool::EnsureCapacity(uint32 _required_count) {
-    if (_required_count <= count) {
+void VulkanNativeQueryPool::EnsureCapacity(uint32 required_count) {
+    if (required_count <= count) {
         return;
     }
 
     uint32 grown_count = std::max(count, uint32{1});
-    while (grown_count < _required_count) {
+    while (grown_count < required_count) {
         if (grown_count > std::numeric_limits<uint32>::max() / 2) {
-            grown_count = _required_count;
+            grown_count = required_count;
             break;
         }
         grown_count *= 2;
@@ -95,45 +95,45 @@ VulkanCommandQueries::VulkanCommandQueries(VulkanDevice& _device, EQueueType _qu
     timestamp_reset_mode(_device.GetTimestampQueryResetMode(_queue_type)),
     timestamp_period_ns(_device.GetCoreProperties().core_1_0.limits.timestampPeriod) {}
 
-void VulkanCommandQueries::EnsureQueryCapacity(size_t _timestamp_slot_count, size_t _occlusion_pair_count) {
-    EnsureTimestampQueryCapacity(_timestamp_slot_count);
-    EnsureOcclusionQueryCapacity(_occlusion_pair_count);
+void VulkanCommandQueries::EnsureQueryCapacity(size_t timestamp_slot_count, size_t occlusion_pair_count) {
+    EnsureTimestampQueryCapacity(timestamp_slot_count);
+    EnsureOcclusionQueryCapacity(occlusion_pair_count);
 }
 
 void VulkanCommandQueries::ConfigureTimestampCapabilityForRecording(
-    uint32                         _valid_bits,
-    EVulkanTimestampQueryResetMode _reset_mode
+    uint32                         valid_bits,
+    EVulkanTimestampQueryResetMode reset_mode
 ) {
     if (next_timestamp_query != 0 || !timestamp_query_records.empty()) {
         throw std::logic_error("Vulkan timestamp capability can change only before recording");
     }
-    timestamp_valid_bits = std::min(_valid_bits, uint32{64});
+    timestamp_valid_bits = std::min(valid_bits, uint32{64});
     const EVulkanTimestampQueryResetMode expected_mode =
         device.GetTimestampQueryResetMode(queue_type, timestamp_valid_bits);
-    if (_reset_mode != expected_mode) {
+    if (reset_mode != expected_mode) {
         throw std::invalid_argument("Vulkan timestamp reset mode does not match queue capability");
     }
-    timestamp_reset_mode = _reset_mode;
+    timestamp_reset_mode = reset_mode;
 }
 
-void VulkanCommandQueries::RecordQuery(VulkanCommandList& _cmd_list, const QueryCmd& _cmd) {
-    const QueryToken& token = _cmd.Token();
+void VulkanCommandQueries::RecordQuery(VulkanCommandList& cmd_list, const QueryCmd& cmd) {
+    const QueryToken& token = cmd.Token();
     if (!token.Valid()) {
         throw std::runtime_error("invalid Vulkan query token");
     }
 
     switch (token.Kind()) {
         case QueryKind::Timestamp:
-            if (!_cmd.IsTimestamp()) {
+            if (!cmd.IsTimestamp()) {
                 throw std::runtime_error("Vulkan timestamp query token has an occlusion operation");
             }
-            RecordTimestampQuery(_cmd_list, _cmd);
+            RecordTimestampQuery(cmd_list, cmd);
             return;
         case QueryKind::Occlusion:
-            if (!_cmd.IsOcclusion()) {
+            if (!cmd.IsOcclusion()) {
                 throw std::runtime_error("Vulkan occlusion query token has a timestamp operation");
             }
-            RecordOcclusionQuery(_cmd_list, _cmd);
+            RecordOcclusionQuery(cmd_list, cmd);
             return;
         default:
             throw std::runtime_error("unsupported Vulkan query kind");
@@ -141,28 +141,28 @@ void VulkanCommandQueries::RecordQuery(VulkanCommandList& _cmd_list, const Query
 }
 
 VkResult
-VulkanCommandQueries::PrepareQueriesAfterGpuCompletion(const VulkanOperationContext& _context) noexcept {
-    const VkResult timestamp_result = PrepareTimestampQueriesAfterGpuCompletion(_context);
+VulkanCommandQueries::PrepareQueriesAfterGpuCompletion(const VulkanOperationContext& context) noexcept {
+    const VkResult timestamp_result = PrepareTimestampQueriesAfterGpuCompletion(context);
     if (timestamp_result != VK_SUCCESS) {
         return timestamp_result;
     }
-    return PrepareOcclusionQueriesAfterGpuCompletion(_context);
+    return PrepareOcclusionQueriesAfterGpuCompletion(context);
 }
 
 void VulkanCommandQueries::PublishQueriesAfterGpuCompletion(
-    QueryPublishBatch _batch,
-    bool              _gpu_success,
-    std::string_view  _failure_reason
+    QueryPublishBatch batch,
+    bool              gpu_success,
+    std::string_view  failure_reason
 ) noexcept {
     // Publish every token in the command context before releasing any callback.
     // A callback may synchronously inspect another query from this packet.
-    PublishTimestampQueriesAfterGpuCompletion(_batch, _gpu_success, _failure_reason);
-    PublishOcclusionQueriesAfterGpuCompletion(_batch, _gpu_success, _failure_reason);
+    PublishTimestampQueriesAfterGpuCompletion(batch, gpu_success, failure_reason);
+    PublishOcclusionQueriesAfterGpuCompletion(batch, gpu_success, failure_reason);
 }
 
-void VulkanCommandQueries::NotifyQueriesAfterGpuCompletion(QueryPublishBatch _batch) noexcept {
-    NotifyTimestampQueriesAfterGpuCompletion(_batch);
-    NotifyOcclusionQueriesAfterGpuCompletion(_batch);
+void VulkanCommandQueries::NotifyQueriesAfterGpuCompletion(QueryPublishBatch batch) noexcept {
+    NotifyTimestampQueriesAfterGpuCompletion(batch);
+    NotifyOcclusionQueriesAfterGpuCompletion(batch);
 }
 
 void VulkanCommandQueries::ClearRecords() noexcept {
@@ -173,12 +173,12 @@ void VulkanCommandQueries::ClearRecords() noexcept {
 }
 
 VulkanCommandQueries::TimestampQueryRecord*
-VulkanCommandQueries::FindTimestampQueryRecord(uint64 _token_id) noexcept {
+VulkanCommandQueries::FindTimestampQueryRecord(uint64 token_id) noexcept {
     const auto iter = std::find_if(
         timestamp_query_records.begin(),
         timestamp_query_records.end(),
-        [_token_id](const TimestampQueryRecord& _record) {
-            return _record.token.Id() == _token_id;
+        [token_id](const TimestampQueryRecord& record) {
+            return record.token.Id() == token_id;
         }
     );
     return iter == timestamp_query_records.end() ? nullptr : &*iter;
@@ -221,12 +221,12 @@ uint32 VulkanCommandQueries::AllocateTimestampQuerySlot() {
     return next_timestamp_query++;
 }
 
-void VulkanCommandQueries::RecordTimestampQuery(VulkanCommandList& _cmd_list, const QueryCmd& _cmd) {
-    const QueryToken& token = _cmd.Token();
+void VulkanCommandQueries::RecordTimestampQuery(VulkanCommandList& cmd_list, const QueryCmd& cmd) {
+    const QueryToken& token = cmd.Token();
     if (!token.Valid() || token.Kind() != QueryKind::Timestamp) {
         throw std::runtime_error("invalid Vulkan timestamp query token");
     }
-    if (_cmd.GetQueueType() != queue_type) {
+    if (cmd.GetQueueType() != queue_type) {
         throw std::runtime_error("Vulkan timestamp query command queue does not match command context");
     }
     if (timestamp_reset_mode == EVulkanTimestampQueryResetMode::Unsupported) {
@@ -234,15 +234,15 @@ void VulkanCommandQueries::RecordTimestampQuery(VulkanCommandList& _cmd_list, co
     }
 
     constexpr uint32 invalid_slot = std::numeric_limits<uint32>::max();
-    if (_cmd.IsBegin()) {
+    if (cmd.IsBegin()) {
         if (FindTimestampQueryRecord(token.Id()) != nullptr) {
             throw std::runtime_error("duplicate Vulkan timestamp query begin");
         }
         const uint32 slot = AllocateTimestampQuerySlot();
         if (timestamp_reset_mode == EVulkanTimestampQueryResetMode::CommandBuffer) {
-            _cmd_list.ResetQueryPool(*timestamp_pool, slot, 1);
+            cmd_list.ResetQueryPool(*timestamp_pool, slot, 1);
         }
-        _cmd_list.WriteTimestamp(*timestamp_pool, slot, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
+        cmd_list.WriteTimestamp(*timestamp_pool, slot, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
         timestamp_query_records.emplace_back(
             TimestampQueryRecord{
                 .token      = token,
@@ -262,19 +262,19 @@ void VulkanCommandQueries::RecordTimestampQuery(VulkanCommandList& _cmd_list, co
     }
     const uint32 slot = AllocateTimestampQuerySlot();
     if (timestamp_reset_mode == EVulkanTimestampQueryResetMode::CommandBuffer) {
-        _cmd_list.ResetQueryPool(*timestamp_pool, slot, 1);
+        cmd_list.ResetQueryPool(*timestamp_pool, slot, 1);
     }
-    _cmd_list.WriteTimestamp(*timestamp_pool, slot, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
+    cmd_list.WriteTimestamp(*timestamp_pool, slot, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
     record->end_slot = slot;
 }
 
 VulkanCommandQueries::OcclusionQueryRecord*
-VulkanCommandQueries::FindOcclusionQueryRecord(uint64 _token_id) noexcept {
+VulkanCommandQueries::FindOcclusionQueryRecord(uint64 token_id) noexcept {
     const auto iter = std::find_if(
         occlusion_query_records.begin(),
         occlusion_query_records.end(),
-        [_token_id](const OcclusionQueryRecord& _record) {
-            return _record.token.Id() == _token_id;
+        [token_id](const OcclusionQueryRecord& record) {
+            return record.token.Id() == token_id;
         }
     );
     return iter == occlusion_query_records.end() ? nullptr : &*iter;
@@ -310,17 +310,17 @@ uint32 VulkanCommandQueries::AllocateOcclusionQuerySlot() {
     return next_occlusion_query++;
 }
 
-void VulkanCommandQueries::RecordOcclusionQuery(VulkanCommandList& _cmd_list, const QueryCmd& _cmd) {
-    const QueryToken& token = _cmd.Token();
+void VulkanCommandQueries::RecordOcclusionQuery(VulkanCommandList& cmd_list, const QueryCmd& cmd) {
+    const QueryToken& token = cmd.Token();
     if (!token.Valid() || token.Kind() != QueryKind::Occlusion) {
         throw std::runtime_error("invalid Vulkan occlusion query token");
     }
-    if (queue_type != EQueueType::Graphics || _cmd.GetQueueType() != EQueueType::Graphics) {
+    if (queue_type != EQueueType::Graphics || cmd.GetQueueType() != EQueueType::Graphics) {
         throw std::runtime_error("Vulkan occlusion queries require the Graphics queue");
     }
 
     constexpr uint32 invalid_slot = std::numeric_limits<uint32>::max();
-    if (_cmd.IsBegin()) {
+    if (cmd.IsBegin()) {
         if (FindOcclusionQueryRecord(token.Id()) != nullptr) {
             throw std::runtime_error("duplicate Vulkan occlusion query begin");
         }
@@ -331,8 +331,8 @@ void VulkanCommandQueries::RecordOcclusionQuery(VulkanCommandList& _cmd_list, co
         // implementation-defined nonzero value as an exact sample count.
         const bool precise = device.GetCoreFeatures().GetCore10Features().occlusionQueryPrecise == VK_TRUE;
         const VkQueryControlFlags flags = precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
-        _cmd_list.ResetQueryPool(*occlusion_pool, slot, 1);
-        _cmd_list.BeginQuery(*occlusion_pool, slot, flags);
+        cmd_list.ResetQueryPool(*occlusion_pool, slot, 1);
+        cmd_list.BeginQuery(*occlusion_pool, slot, flags);
         occlusion_query_records.emplace_back(
             OcclusionQueryRecord{
                 .token   = token,
@@ -350,12 +350,12 @@ void VulkanCommandQueries::RecordOcclusionQuery(VulkanCommandList& _cmd_list, co
     if (record->ended) {
         throw std::runtime_error("duplicate Vulkan occlusion query end");
     }
-    _cmd_list.EndQuery(*occlusion_pool, record->slot);
+    cmd_list.EndQuery(*occlusion_pool, record->slot);
     record->ended = true;
 }
 
 VkResult VulkanCommandQueries::PrepareTimestampQueriesAfterGpuCompletion(
-    const VulkanOperationContext& _context
+    const VulkanOperationContext& context
 ) noexcept {
     constexpr uint32 invalid_slot = std::numeric_limits<uint32>::max();
     const uint32     valid_bits   = std::min(timestamp_valid_bits, uint32{64});
@@ -368,7 +368,7 @@ VkResult VulkanCommandQueries::PrepareTimestampQueriesAfterGpuCompletion(
         uint64 available{0};
     };
 
-    auto resolve_slot = [&](uint32 _slot, uint64& _value) noexcept {
+    auto resolve_slot = [&](uint32 slot, uint64& value) noexcept {
         NativeTimestampResult native_result{};
         if (!timestamp_pool) {
             return VK_ERROR_UNKNOWN;
@@ -376,7 +376,7 @@ VkResult VulkanCommandQueries::PrepareTimestampQueriesAfterGpuCompletion(
         const VkResult result = vkGetQueryPoolResults(
             device.GetDevice(),
             timestamp_pool->GetHandle(),
-            _slot,
+            slot,
             1,
             sizeof(native_result),
             &native_result,
@@ -387,11 +387,11 @@ VkResult VulkanCommandQueries::PrepareTimestampQueriesAfterGpuCompletion(
             if (native_result.available == 0) {
                 return VK_NOT_READY;
             }
-            _value = native_result.value & valid_mask;
+            value = native_result.value & valid_mask;
             return VK_SUCCESS;
         }
         if (result != VK_NOT_READY) {
-            VulkanOperationContext query_context = _context;
+            VulkanOperationContext query_context = context;
             query_context.operation              = EVulkanFaultOperation::QueryPoolResults;
             if (query_context.queue_type == EQueueType::Ignore) {
                 query_context.queue_type = queue_type;
@@ -449,63 +449,63 @@ VkResult VulkanCommandQueries::PrepareTimestampQueriesAfterGpuCompletion(
 }
 
 void VulkanCommandQueries::PublishTimestampQueriesAfterGpuCompletion(
-    QueryPublishBatch _batch,
-    bool              _gpu_success,
-    std::string_view  _failure_reason
+    QueryPublishBatch batch,
+    bool              gpu_success,
+    std::string_view  failure_reason
 ) noexcept {
     for (const TimestampQueryRecord& record : timestamp_query_records) {
-        if (!_gpu_success) {
+        if (!gpu_success) {
             QueryBackendAccess::PublishErrorIfPending(
                 record.token,
-                _failure_reason.empty() ? "Vulkan submission did not reach successful GPU completion" :
-                                          _failure_reason,
-                _batch
+                failure_reason.empty() ? "Vulkan submission did not reach successful GPU completion" :
+                                          failure_reason,
+                batch
             );
             continue;
         }
 
         switch (record.prepared_state) {
             case TimestampQueryRecord::EPreparedState::Ready:
-                QueryBackendAccess::PublishTimestamp(record.token, record.prepared_result, _batch);
+                QueryBackendAccess::PublishTimestamp(record.token, record.prepared_result, batch);
                 break;
             case TimestampQueryRecord::EPreparedState::InvalidValidBits:
                 QueryBackendAccess::PublishErrorIfPending(
-                    record.token, "Vulkan queue family has timestampValidBits == 0", _batch
+                    record.token, "Vulkan queue family has timestampValidBits == 0", batch
                 );
                 break;
             case TimestampQueryRecord::EPreparedState::Incomplete:
                 QueryBackendAccess::PublishErrorIfPending(
-                    record.token, "Vulkan timestamp query pair is incomplete", _batch
+                    record.token, "Vulkan timestamp query pair is incomplete", batch
                 );
                 break;
             case TimestampQueryRecord::EPreparedState::Unavailable:
                 QueryBackendAccess::PublishErrorIfPending(
-                    record.token, "Vulkan timestamp query result is unavailable", _batch
+                    record.token, "Vulkan timestamp query result is unavailable", batch
                 );
                 break;
             case TimestampQueryRecord::EPreparedState::NativeFault:
                 QueryBackendAccess::PublishErrorIfPending(
-                    record.token, "Vulkan timestamp query result readback faulted", _batch
+                    record.token, "Vulkan timestamp query result readback faulted", batch
                 );
                 break;
             case TimestampQueryRecord::EPreparedState::Unprepared:
             default:
                 QueryBackendAccess::PublishErrorIfPending(
-                    record.token, "Vulkan timestamp query was not prepared for completion", _batch
+                    record.token, "Vulkan timestamp query was not prepared for completion", batch
                 );
                 break;
         }
     }
 }
 
-void VulkanCommandQueries::NotifyTimestampQueriesAfterGpuCompletion(QueryPublishBatch _batch) noexcept {
+void VulkanCommandQueries::NotifyTimestampQueriesAfterGpuCompletion(QueryPublishBatch batch) noexcept {
     for (const TimestampQueryRecord& record : timestamp_query_records) {
-        QueryBackendAccess::NotifyTerminal(record.token, _batch);
+        QueryBackendAccess::NotifyTerminal(record.token, batch);
     }
 }
 
 VkResult VulkanCommandQueries::PrepareOcclusionQueriesAfterGpuCompletion(
-    const VulkanOperationContext& _context
+    const VulkanOperationContext& context
 ) noexcept {
     constexpr uint32 invalid_slot = std::numeric_limits<uint32>::max();
 
@@ -544,7 +544,7 @@ VkResult VulkanCommandQueries::PrepareOcclusionQueriesAfterGpuCompletion(
         }
         if (result != VK_SUCCESS) {
             record.prepared_state                = OcclusionQueryRecord::EPreparedState::NativeFault;
-            VulkanOperationContext query_context = _context;
+            VulkanOperationContext query_context = context;
             query_context.operation              = EVulkanFaultOperation::QueryPoolResults;
             if (query_context.queue_type == EQueueType::Ignore) {
                 query_context.queue_type = queue_type;
@@ -563,53 +563,53 @@ VkResult VulkanCommandQueries::PrepareOcclusionQueriesAfterGpuCompletion(
 }
 
 void VulkanCommandQueries::PublishOcclusionQueriesAfterGpuCompletion(
-    QueryPublishBatch _batch,
-    bool              _gpu_success,
-    std::string_view  _failure_reason
+    QueryPublishBatch batch,
+    bool              gpu_success,
+    std::string_view  failure_reason
 ) noexcept {
     for (const OcclusionQueryRecord& record : occlusion_query_records) {
-        if (!_gpu_success) {
+        if (!gpu_success) {
             QueryBackendAccess::PublishErrorIfPending(
                 record.token,
-                _failure_reason.empty() ? "Vulkan submission did not reach successful GPU completion" :
-                                          _failure_reason,
-                _batch
+                failure_reason.empty() ? "Vulkan submission did not reach successful GPU completion" :
+                                          failure_reason,
+                batch
             );
             continue;
         }
 
         switch (record.prepared_state) {
             case OcclusionQueryRecord::EPreparedState::Ready:
-                QueryBackendAccess::PublishOcclusion(record.token, record.prepared_result, _batch);
+                QueryBackendAccess::PublishOcclusion(record.token, record.prepared_result, batch);
                 break;
             case OcclusionQueryRecord::EPreparedState::Incomplete:
                 QueryBackendAccess::PublishErrorIfPending(
-                    record.token, "Vulkan occlusion query pair is incomplete", _batch
+                    record.token, "Vulkan occlusion query pair is incomplete", batch
                 );
                 break;
             case OcclusionQueryRecord::EPreparedState::Unavailable:
                 QueryBackendAccess::PublishErrorIfPending(
-                    record.token, "Vulkan occlusion query result is unavailable", _batch
+                    record.token, "Vulkan occlusion query result is unavailable", batch
                 );
                 break;
             case OcclusionQueryRecord::EPreparedState::NativeFault:
                 QueryBackendAccess::PublishErrorIfPending(
-                    record.token, "Vulkan occlusion query result readback faulted", _batch
+                    record.token, "Vulkan occlusion query result readback faulted", batch
                 );
                 break;
             case OcclusionQueryRecord::EPreparedState::Unprepared:
             default:
                 QueryBackendAccess::PublishErrorIfPending(
-                    record.token, "Vulkan occlusion query was not prepared for completion", _batch
+                    record.token, "Vulkan occlusion query was not prepared for completion", batch
                 );
                 break;
         }
     }
 }
 
-void VulkanCommandQueries::NotifyOcclusionQueriesAfterGpuCompletion(QueryPublishBatch _batch) noexcept {
+void VulkanCommandQueries::NotifyOcclusionQueriesAfterGpuCompletion(QueryPublishBatch batch) noexcept {
     for (const OcclusionQueryRecord& record : occlusion_query_records) {
-        QueryBackendAccess::NotifyTerminal(record.token, _batch);
+        QueryBackendAccess::NotifyTerminal(record.token, batch);
     }
 }
 

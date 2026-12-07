@@ -33,29 +33,29 @@
 namespace Moer::Render::VulkanSubmissionInternal {
 using namespace VulkanSubmissionDetail;
 
-bool SameNativeQueue(const RHIQueueTopology& _topology, EQueueType _lhs, EQueueType _rhs) {
-    return _topology.Resolve(_lhs).native_queue_id == _topology.Resolve(_rhs).native_queue_id;
+bool SameNativeQueue(const RHIQueueTopology& topology, EQueueType lhs, EQueueType rhs) {
+    return topology.Resolve(lhs).native_queue_id == topology.Resolve(rhs).native_queue_id;
 }
 
-bool SubmitContainsQuery(const CmdSubmit& _submit) {
-    return !_submit.query_tokens.empty() ||
+bool SubmitContainsQuery(const CmdSubmit& submit) {
+    return !submit.query_tokens.empty() ||
            std::any_of(
-               _submit.cmds.begin(),
-               _submit.cmds.end(),
-               [](const UniquePtr<Command>& _command) {
-                   return _command &&
-                          _command->Type() == Command::EType::Query;
+               submit.cmds.begin(),
+               submit.cmds.end(),
+               [](const UniquePtr<Command>& command) {
+                   return command &&
+                          command->Type() == Command::EType::Query;
                }
            );
 }
 
-bool IsNativeQueue(EQueueType _queue) {
-    return _queue == EQueueType::Graphics || _queue == EQueueType::Compute ||
-           _queue == EQueueType::Copy;
+bool IsNativeQueue(EQueueType queue) {
+    return queue == EQueueType::Graphics || queue == EQueueType::Compute ||
+           queue == EQueueType::Copy;
 }
 
-bool IsCopyCommand(Command::EType _type) {
-    switch (_type) {
+bool IsCopyCommand(Command::EType type) {
+    switch (type) {
         case Command::EType::UploadBuffer:
         case Command::EType::CopyBackBuffer:
         case Command::EType::BufferToBuffer:
@@ -83,40 +83,40 @@ bool IsCopyCommand(Command::EType _type) {
     }
 }
 
-bool IsParallelTranslateCandidate(const RHISubmissionRequest& _entry) {
-    return IsNativeQueue(_entry.queue) &&
-           _entry.submit.translate_execution_class == ERHITranslateExecutionClass::Parallel &&
-           _entry.submit.HasExplicitResourceStateOwnership() && _entry.submit.async_queue_scope != 0;
+bool IsParallelTranslateCandidate(const RHISubmissionRequest& entry) {
+    return IsNativeQueue(entry.queue) &&
+           entry.submit.translate_execution_class == ERHITranslateExecutionClass::Parallel &&
+           entry.submit.HasExplicitResourceStateOwnership() && entry.submit.async_queue_scope != 0;
 }
 
 BatchPreflightResult RejectPreflight(
-    std::string_view _reason,
-    size_t           _source_index  = std::numeric_limits<size_t>::max(),
-    size_t           _command_index = std::numeric_limits<size_t>::max()
+    std::string_view reason,
+    size_t           source_index  = std::numeric_limits<size_t>::max(),
+    size_t           command_index = std::numeric_limits<size_t>::max()
 ) {
     return {
         .valid         = false,
-        .reason        = _reason,
-        .source_index  = _source_index,
-        .command_index = _command_index,
+        .reason        = reason,
+        .source_index  = source_index,
+        .command_index = command_index,
     };
 }
 
-BatchPreflightResult ValidateBatch(const RHISubmissionBatch& _batch) {
-    const RHISubmissionTopologyPlan& topology = _batch.topology;
+BatchPreflightResult ValidateBatch(const RHISubmissionBatch& batch) {
+    const RHISubmissionTopologyPlan& topology = batch.topology;
     if (!topology.IsValid()) {
         return RejectPreflight("invalid topology", topology.error_source_index);
     }
-    if (topology.source_plans.size() != _batch.submits.size()) {
+    if (topology.source_plans.size() != batch.submits.size()) {
         return RejectPreflight("source/topology count mismatch");
     }
-    if (_batch.present && (!_batch.present->swapchain || _batch.present->source.texture == nullptr)) {
+    if (batch.present && (!batch.present->swapchain || batch.present->source.texture == nullptr)) {
         return RejectPreflight("invalid Present request");
     }
 
     size_t expected_segment_begin = 0;
-    for (size_t source_index = 0; source_index < _batch.submits.size(); ++source_index) {
-        const RHISubmissionRequest& entry           = _batch.submits[source_index];
+    for (size_t source_index = 0; source_index < batch.submits.size(); ++source_index) {
+        const RHISubmissionRequest& entry           = batch.submits[source_index];
         const CmdSubmit&            submit          = entry.submit;
         const RHISourceSubmitPlan&  source_plan     = topology.source_plans[source_index];
         const bool                  submit_has_work = !submit.cmds.empty() || SubmitHasSideEffects(submit);
@@ -124,7 +124,7 @@ BatchPreflightResult ValidateBatch(const RHISubmissionBatch& _batch) {
         if (!IsNativeQueue(entry.queue)) {
             return RejectPreflight("invalid source queue", source_index);
         }
-        if (source_plan.source_key.op_seq != _batch.sequence ||
+        if (source_plan.source_key.op_seq != batch.sequence ||
             source_plan.source_key.submit_idx != source_index || source_plan.root_queue != entry.queue ||
             source_plan.command_count != submit.cmds.size() ||
             source_plan.execution_class != submit.translate_execution_class ||
@@ -186,7 +186,7 @@ BatchPreflightResult ValidateBatch(const RHISubmissionBatch& _batch) {
             }
             const RHISubmitSegment&         descriptor   = source_segments[segment_index];
             const RHISubmissionSegmentPlan& segment_plan = topology.segments[flat_segment_index];
-            if (segment_plan.key.op_seq != _batch.sequence ||
+            if (segment_plan.key.op_seq != batch.sequence ||
                 segment_plan.key.submit_idx != flat_segment_index ||
                 segment_plan.source_key != source_plan.source_key ||
                 segment_plan.source_segment_index != segment_index ||
@@ -202,7 +202,7 @@ BatchPreflightResult ValidateBatch(const RHISubmissionBatch& _batch) {
                 return RejectPreflight("segment plan does not match source", source_index);
             }
             for (const SubmissionKey& dependency : segment_plan.dependencies) {
-                if (dependency.op_seq != _batch.sequence || dependency.submit_idx >= flat_segment_index) {
+                if (dependency.op_seq != batch.sequence || dependency.submit_idx >= flat_segment_index) {
                     return RejectPreflight(
                         "source segment has an unknown or non-preceding dependency", source_index
                     );
@@ -263,8 +263,8 @@ BatchPreflightResult ValidateBatch(const RHISubmissionBatch& _batch) {
     return {};
 }
 
-const char* TopologyErrorName(ERHISubmissionTopologyError _error) {
-    switch (_error) {
+const char* TopologyErrorName(ERHISubmissionTopologyError error) {
+    switch (error) {
         case ERHISubmissionTopologyError::None:
             return "none";
         case ERHISubmissionTopologyError::InvalidRootQueue:
@@ -283,9 +283,9 @@ const char* TopologyErrorName(ERHISubmissionTopologyError _error) {
     return "unknown";
 }
 
-void ResolveRejectedPresent(std::optional<RHIPresentRequest>& _present) {
-    if (_present && _present->receipt) {
-        _present->receipt->Resolve(false, EPresentStatus::Rejected, EPresentStage::Validation);
+void ResolveRejectedPresent(std::optional<RHIPresentRequest>& present) {
+    if (present && present->receipt) {
+        present->receipt->Resolve(false, EPresentStatus::Rejected, EPresentStage::Validation);
     }
 }
 

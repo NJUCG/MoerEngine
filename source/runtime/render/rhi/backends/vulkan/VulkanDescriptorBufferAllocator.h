@@ -38,8 +38,8 @@ public:
         // Non-owning. Recording metadata and its lease must remain valid until
         // recording stops. Reset/replay is legal only for discarded commands.
         Cursor() = default;
-        explicit Cursor(const Recording& _recording);
-        std::optional<uint64> Allocate(uint64 _byte_size);
+        explicit Cursor(const Recording& recording);
+        std::optional<uint64> Allocate(uint64 byte_size);
 
     private:
         std::span<const Range> ranges;
@@ -64,35 +64,35 @@ public:
     };
 
     VulkanDescriptorBufferAllocator(
-        uint64 _capacity,
-        uint64 _block_size,
-        uint64 _range_alignment,
-        uint64 _allocation_alignment = 0
+        uint64 capacity,
+        uint64 block_size,
+        uint64 range_alignment,
+        uint64 allocation_alignment = 0
     );
 
     std::shared_ptr<LeaseState> CreateLease() const;
     // Zero bytes succeed without reserving a block. Exhaustion never waits.
-    std::optional<uint64> ReserveRange(LeaseState& _lease, uint64 _byte_size);
+    std::optional<uint64> ReserveRange(LeaseState& lease, uint64 byte_size);
     // Each inner array describes successive binds in one command. Reserve the
     // entire batch atomically before recording; a bind never straddles a segment.
     // Failure leaves both the lease and pool unchanged. No waiting occurs here.
     std::optional<std::vector<Recording>> PrepareRecordings(
-        LeaseState&                          _lease,
-        std::span<const std::vector<uint64>> _requests
+        LeaseState&                          lease,
+        std::span<const std::vector<uint64>> requests
     );
-    Usage                   GetUsage(const LeaseState& _lease) const;
+    Usage                   GetUsage(const LeaseState& lease) const;
     // Possible write extents, including prepared but conditionally unused bytes.
-    std::vector<Range>      GetWrittenRanges(const LeaseState& _lease) const;
+    std::vector<Range>      GetWrittenRanges(const LeaseState& lease) const;
 
     // Release only after all recorders have joined and their commands have
     // completed on the GPU or have been discarded.
-    void       Release(LeaseState& _lease);
+    void       Release(LeaseState& lease);
 
 private:
-    void ValidateLease(const LeaseState& _lease) const;
+    void ValidateLease(const LeaseState& lease) const;
     // Caller holds free_ranges_mutex. ReturnRange does not allocate memory.
-    std::optional<Range> TakeRange(uint64 _byte_size);
-    void                 ReturnRange(Range _range);
+    std::optional<Range> TakeRange(uint64 byte_size);
+    void                 ReturnRange(Range range);
 
     const uint64       capacity;
     const uint64       block_size;

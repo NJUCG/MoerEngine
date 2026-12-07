@@ -92,22 +92,22 @@ void VulkanCommandQueue::CancelRuntimeDependencyWaits() noexcept {
     runtime_dependency_waits_enabled.store(false, std::memory_order_release);
 }
 
-WaitEvent VulkanCommandQueue::Execute(CmdSubmit&& _submit) {
+WaitEvent VulkanCommandQueue::Execute(CmdSubmit&& submit) {
     LogQueueErrorNoexcept(
         "[RHIExecutor][Vulkan] direct Execute is unsupported; "
         "publish work through RHIExecutor"
     );
-    RejectForRuntime(std::move(_submit), VK_ERROR_UNKNOWN, true);
+    RejectForRuntime(std::move(submit), VK_ERROR_UNKNOWN, true);
     return {0, 0};
 }
 
-VulkanPendingSubmission VulkanCommandQueue::ReserveSubmission(CmdSubmit&& _submit) noexcept {
+VulkanPendingSubmission VulkanCommandQueue::ReserveSubmission(CmdSubmit&& submit) noexcept {
     assert(executor_claimed.load(std::memory_order_acquire));
     assert(GetCurrentRHIThreadRole() == ERHIThreadRole::Translate);
 
     auto                    execution_lease = runtime_execution_gate.Acquire();
     VulkanPendingSubmission pending{
-        std::move(_submit),
+        std::move(submit),
         VulkanOperationContext{
             .operation  = EVulkanFaultOperation::QueueSubmit,
             .queue_type = queue.GetType(),
@@ -131,21 +131,21 @@ VulkanPendingSubmission VulkanCommandQueue::ReserveSubmission(CmdSubmit&& _submi
     return pending;
 }
 
-VulkanSubmissionResult VulkanCommandQueue::SubmitRecordedForRuntime(VulkanPendingSubmission& _recorded) noexcept {
+VulkanSubmissionResult VulkanCommandQueue::SubmitRecordedForRuntime(VulkanPendingSubmission& recorded) noexcept {
     assert(
         GetCurrentRHIThreadRole() == ERHIThreadRole::Submission &&
         "runtime native submit must run on the Submission owner"
     );
-    assert(_recorded.execution_lease.OwnsGate() && "runtime recorded submit must retain queue execution ownership");
-    assert(_recorded.context.queue_type == queue.GetType());
-    const uint64 submitted_timeline = _recorded.timeline;
+    assert(recorded.execution_lease.OwnsGate() && "runtime recorded submit must retain queue execution ownership");
+    assert(recorded.context.queue_type == queue.GetType());
+    const uint64 submitted_timeline = recorded.timeline;
     const bool   split_profiling_frame =
-        _recorded.submit.EmitsProfilingQueries() && _recorded.submit.ProfilingPhase() != ERHIProfilingPhase::Complete;
+        recorded.submit.EmitsProfilingQueries() && recorded.submit.ProfilingPhase() != ERHIProfilingPhase::Complete;
 
-    if (!_recorded.submission_outcome.has_value()) {
+    if (!recorded.submission_outcome.has_value()) {
         try {
             std::unique_lock<std::mutex> execution_lock(exec_mtx);
-            const VulkanOperationResult  submit_result = SubmitRecorded(_recorded, &runtime_dependency_waits_enabled);
+            const VulkanOperationResult  submit_result = SubmitRecorded(recorded, &runtime_dependency_waits_enabled);
             if (split_profiling_frame && !submit_result.Succeeded()) {
                 vk_device.GetCommandRecorder(queue.GetType()).ResetProfiling();
             }
@@ -158,66 +158,66 @@ VulkanSubmissionResult VulkanCommandQueue::SubmitRecordedForRuntime(VulkanPendin
         }
     }
 
-    if (!_recorded.submission_outcome.has_value()) {
+    if (!recorded.submission_outcome.has_value()) {
         queue.DiscardPendingSubmitState();
         vk_device.RecordRejectedSubmit();
-        _recorded.submission_outcome    = MakeUnsubmittedOutcome(VK_ERROR_UNKNOWN, false);
-        _recorded.recoverable_rejection = false;
+        recorded.submission_outcome    = MakeUnsubmittedOutcome(VK_ERROR_UNKNOWN, false);
+        recorded.recoverable_rejection = false;
     }
 
     VulkanSubmissionResult runtime_result{
-        .outcome               = *_recorded.submission_outcome,
-        .recoverable_rejection = _recorded.recoverable_rejection,
+        .outcome               = *recorded.submission_outcome,
+        .recoverable_rejection = recorded.recoverable_rejection,
     };
-    if (_recorded.submission_outcome->Succeeded()) {
+    if (recorded.submission_outcome->Succeeded()) {
         runtime_result.completion = WaitEvent{uint64(timeline.Get()), submitted_timeline};
     }
-    if (split_profiling_frame && !_recorded.submission_outcome->Succeeded()) {
+    if (split_profiling_frame && !recorded.submission_outcome->Succeeded()) {
         vk_device.GetCommandRecorder(queue.GetType()).ResetProfiling();
     }
     return runtime_result;
 }
 
 void VulkanCommandQueue::RejectRecordedForRuntime(
-    VulkanPendingSubmission&& _recorded,
-    VkResult                  _result,
-    bool                      _recoverable
+    VulkanPendingSubmission&& recorded,
+    VkResult                  result,
+    bool                      recoverable
 ) noexcept {
     assert(
-        _recorded.execution_lease.OwnsGate() && "a failed Translate -> Submission handoff must retain queue ownership"
+        recorded.execution_lease.OwnsGate() && "a failed Translate -> Submission handoff must retain queue ownership"
     );
     vk_device.GetCommandRecorder(queue.GetType()).ResetProfiling();
-    if (!_recorded.submission_outcome.has_value()) {
+    if (!recorded.submission_outcome.has_value()) {
         vk_device.RecordRejectedSubmit();
-        _recorded.submission_outcome    = MakeUnsubmittedOutcome(_result, _recoverable);
-        _recorded.recoverable_rejection = _recoverable;
+        recorded.submission_outcome    = MakeUnsubmittedOutcome(result, recoverable);
+        recorded.recoverable_rejection = recoverable;
     }
-    if (!_recorded.completion_enqueued) {
-        CommitRuntimeSubmitCompletion(_recorded, *_recorded.submission_outcome);
+    if (!recorded.completion_enqueued) {
+        CommitRuntimeSubmitCompletion(recorded, *recorded.submission_outcome);
     }
 }
 
 void VulkanCommandQueue::RejectForRuntime(
-    CmdSubmit&& _submit,
-    VkResult    _result,
-    bool        _recoverable
+    CmdSubmit&& submit,
+    VkResult    result,
+    bool        recoverable
 ) noexcept {
     // This request never acquired recording ownership. Reject only its own
     // work; an active Translate/Submission packet may still own profiling state.
-    const VulkanOperationResult outcome = MakeUnsubmittedOutcome(_result, _recoverable);
+    const VulkanOperationResult outcome = MakeUnsubmittedOutcome(result, recoverable);
     vk_device.RecordRejectedSubmit();
 
     try {
         const std::string_view          rejection_reason = "Vulkan runtime rejected the submit before GPU completion";
-        const GpuCompletionPublishBatch completion_batch = _submit.gpu_completion_publish_batch.Valid() ?
-                                                               _submit.gpu_completion_publish_batch :
+        const GpuCompletionPublishBatch completion_batch = submit.gpu_completion_publish_batch.Valid() ?
+                                                               submit.gpu_completion_publish_batch :
                                                                GpuCompletionBackendAccess::BeginPublishBatch();
-        _submit.PublishPendingGpuCompletionErrors(rejection_reason, completion_batch);
-        PublishUnsubmittedQueryErrors(_submit, nullptr, rejection_reason);
-        Array<SignalEvent> rejected_signals           = std::move(_submit.signal_events);
-        Array<FenceRef>    rejected_signal_keepalives = std::move(_submit.signal_rejection_keepalives);
-        _submit.signal_events.clear();
-        _submit.signal_rejection_keepalives.clear();
+        submit.PublishPendingGpuCompletionErrors(rejection_reason, completion_batch);
+        PublishUnsubmittedQueryErrors(submit, nullptr, rejection_reason);
+        Array<SignalEvent> rejected_signals           = std::move(submit.signal_events);
+        Array<FenceRef>    rejected_signal_keepalives = std::move(submit.signal_rejection_keepalives);
+        submit.signal_events.clear();
+        submit.signal_rejection_keepalives.clear();
         TerminalizeUnsubmittedSignals(vk_device, rejected_signals, outcome);
         std::unique_lock<std::mutex> lock(event_mutex);
         const uint64                 retirement_serial = retirement_enqueued_serial + 1;
@@ -232,7 +232,7 @@ void VulkanCommandQueue::RejectForRuntime(
             },
             false,
             false,
-            std::move(_submit),
+            std::move(submit),
             UniquePtr<VulkanCommandContext>{},
             VulkanDescriptorBufferLease{},
             Array<RHIResource*>{}
@@ -250,26 +250,26 @@ void VulkanCommandQueue::RejectForRuntime(
 }
 
 VulkanOperationResult
-VulkanCommandQueue::SubmitRecorded(VulkanPendingSubmission& _pending, const std::atomic_bool* _continue_waiting) {
+VulkanCommandQueue::SubmitRecorded(VulkanPendingSubmission& pending, const std::atomic_bool* continue_waiting) {
     assert(
-        !_pending.submission_outcome.has_value() && !_pending.completion_enqueued &&
+        !pending.submission_outcome.has_value() && !pending.completion_enqueued &&
         "a terminal submission cannot be replayed"
     );
     const auto reject = [&](const VulkanOperationResult& outcome, std::string_view reason) {
         LogQueueErrorNoexcept(
             "[VulkanQueue] submission rejected: timeline={} reason={} VkResult={}",
-            _pending.timeline,
+            pending.timeline,
             reason,
             static_cast<int32>(outcome.result)
         );
         vk_device.RecordRejectedSubmit();
-        _pending.submission_outcome    = outcome;
-        _pending.recoverable_rejection = outcome.status == EVulkanOperationStatus::Rejected && !vk_device.IsFaulted() &&
+        pending.submission_outcome    = outcome;
+        pending.recoverable_rejection = outcome.status == EVulkanOperationStatus::Rejected && !vk_device.IsFaulted() &&
                                          outcome.result != VK_ERROR_DEVICE_LOST;
         return outcome;
     };
 
-    if (!WaitForSubmittedDependencies(vk_device, _pending.submit.wait_events, queue.GetType(), _continue_waiting)) {
+    if (!WaitForSubmittedDependencies(vk_device, pending.submit.wait_events, queue.GetType(), continue_waiting)) {
         return reject(
             {EVulkanOperationStatus::Rejected, GetRejectedSubmitResult(vk_device)},
             "submission dependency was rejected or cancelled"
@@ -278,7 +278,7 @@ VulkanCommandQueue::SubmitRecorded(VulkanPendingSubmission& _pending, const std:
 
     std::optional<VulkanResourceStateValidator> resource_validation;
     try {
-        resource_validation.emplace(vk_device, queue.GetType(), _pending.resource_state_program, &_pending.submit, timeline.Get(), _pending.timeline);
+        resource_validation.emplace(vk_device, queue.GetType(), pending.resource_state_program, &pending.submit, timeline.Get(), pending.timeline);
     } catch (const std::logic_error& error) {
         return reject({EVulkanOperationStatus::Rejected, VK_ERROR_FEATURE_NOT_PRESENT}, error.what());
     } catch (const std::bad_alloc& error) {
@@ -292,41 +292,41 @@ VulkanCommandQueue::SubmitRecorded(VulkanPendingSubmission& _pending, const std:
     }
 
     constexpr VkPipelineStageFlags2 completion_stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    queue.Signal(timeline.Get(), _pending.timeline, completion_stage);
-    for (const WaitEvent& event : _pending.submit.wait_events) {
+    queue.Signal(timeline.Get(), pending.timeline, completion_stage);
+    for (const WaitEvent& event : pending.submit.wait_events) {
         queue.Wait(reinterpret_cast<VulkanTimeline*>(event.timeline_handle), event.value, completion_stage);
     }
-    for (const SignalEvent& event : _pending.submit.signal_events) {
+    for (const SignalEvent& event : pending.submit.signal_events) {
         queue.Signal(reinterpret_cast<VulkanTimeline*>(event.timeline_handle), event.value, completion_stage);
     }
-    for (const VkSemaphoreSubmitInfo& wait : _pending.native_waits) {
+    for (const VkSemaphoreSubmitInfo& wait : pending.native_waits) {
         queue.Wait(wait.semaphore, wait.stageMask);
     }
-    for (const VkSemaphoreSubmitInfo& signal : _pending.native_signals) {
+    for (const VkSemaphoreSubmitInfo& signal : pending.native_signals) {
         queue.Signal(signal.semaphore, signal.stageMask);
     }
-    const VulkanOperationResult outcome = _pending.has_native_commands ?
-                                              queue.Submit(_pending.command_context->GetCommandList(), _pending.context) :
-                                              queue.SubmitEmpty(_pending.context);
+    const VulkanOperationResult outcome = pending.has_native_commands ?
+                                              queue.Submit(pending.command_context->GetCommandList(), pending.context) :
+                                              queue.SubmitEmpty(pending.context);
     // Once accepted, later bookkeeping failure must still retire this packet
     // as GPU-submitted. Save the decision before publishing observable state.
-    _pending.submission_outcome = outcome;
+    pending.submission_outcome = outcome;
     if (outcome.Succeeded()) {
         resource_validation->Commit();
-        MarkSubmissionAccepted(timeline.Get(), _pending.timeline, _pending.submit.signal_events);
+        MarkSubmissionAccepted(timeline.Get(), pending.timeline, pending.submit.signal_events);
     }
     return outcome;
 }
 
 void VulkanCommandQueue::CommitRuntimeSubmitCompletion(
-    VulkanPendingSubmission&     _recorded,
-    const VulkanOperationResult& _outcome
+    VulkanPendingSubmission&     recorded,
+    const VulkanOperationResult& outcome
 ) noexcept {
-    assert(!_recorded.completion_enqueued);
+    assert(!recorded.completion_enqueued);
     try {
-        if (!_outcome.Succeeded()) {
+        if (!outcome.Succeeded()) {
             PublishUnsubmittedSubmissionErrors(
-                vk_device, timeline.Get(), _recorded, _outcome,
+                vk_device, timeline.Get(), recorded, outcome,
                 "Vulkan submission was rejected before GPU completion"
             );
         }
@@ -334,19 +334,19 @@ void VulkanCommandQueue::CommitRuntimeSubmitCompletion(
         std::unique_lock<std::mutex> lock(event_mutex);
         const uint64                 retirement_serial = retirement_enqueued_serial + 1;
         event_queue.emplace_back(
-            _recorded.timeline,
+            recorded.timeline,
             retirement_serial,
-            _outcome,
-            _recorded.context,
-            _outcome.Succeeded(),
-            _outcome.Succeeded(),
-            std::move(_recorded.submit),
-            std::move(_recorded.command_context),
-            std::move(_recorded.descriptor_lease),
-            std::move(_recorded.deferred_releases)
+            outcome,
+            recorded.context,
+            outcome.Succeeded(),
+            outcome.Succeeded(),
+            std::move(recorded.submit),
+            std::move(recorded.command_context),
+            std::move(recorded.descriptor_lease),
+            std::move(recorded.deferred_releases)
         );
         retirement_enqueued_serial    = retirement_serial;
-        _recorded.completion_enqueued = true;
+        recorded.completion_enqueued = true;
     } catch (...) {
         // The packet may own command pools already submitted to the GPU. It is
         // never safe to unwind and destroy it on the Submission owner.

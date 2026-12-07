@@ -1,6 +1,6 @@
 #include "misc/Types.h"
 #include "rhi/RHICommand.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIQuery.h"
 #include "rhi/RHIThreadOwnership.h"
 

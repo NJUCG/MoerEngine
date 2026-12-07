@@ -33,14 +33,14 @@
 
 namespace Moer::Render {
 
-inline void ValidateTextureTransferDataSize(const VulkanTexture& _texture, uint3 _extent, uint64 _byte_size) {
-    const uint64 expected_byte_size = GetSizeFromImageFormat(_texture.GetFormat(), _extent);
-    if (_byte_size != expected_byte_size) {
+inline void ValidateTextureTransferDataSize(const VulkanTexture& texture, uint3 extent, uint64 byte_size) {
+    const uint64 expected_byte_size = GetSizeFromImageFormat(texture.GetFormat(), extent);
+    if (byte_size != expected_byte_size) {
         throw std::invalid_argument(
             std::format(
                 "Texture transfer data size mismatch: texture='{}', bytes={}, expected={}",
-                _texture.GetName(),
-                _byte_size,
+                texture.GetName(),
+                byte_size,
                 expected_byte_size
             )
         );
@@ -55,14 +55,14 @@ public:
 };
 
 inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRecordingPlan(
-    VulkanDevice&                      _device,
-    const CmdSubmit&                   _submit,
-    const VulkanDescriptorBufferLease& _lease
+    VulkanDevice&                      device,
+    const CmdSubmit&                   submit,
+    const VulkanDescriptorBufferLease& lease
 ) {
     auto                               plan = std::make_shared<VulkanDescriptorRecordingPlan>();
     std::vector<std::vector<uint64>>   requests;
     std::vector<const Command*>        commands;
-    for (const auto& command : _submit.cmds) {
+    for (const auto& command : submit.cmds) {
         std::vector<uint64>   binds;
         auto                  add = [&](const PipelineHandle& pipeline, size_t count = 1) {
             const auto* state = static_cast<const VulkanPipelineState*>(pipeline.GetState());
@@ -86,10 +86,10 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
                 }
                 break;
             case Command::EType::UpdateBindlessArray:
-                add(_device.GetInternalShaders().sd_component_shuffle.handle, 3);
+                add(device.GetInternalShaders().sd_component_shuffle.handle, 3);
                 break;
             case Command::EType::BuildTLAS:
-                add(_device.GetInternalShaders().sd_component_shuffle.handle);
+                add(device.GetInternalShaders().sd_component_shuffle.handle);
                 break;
             default:
                 break;
@@ -103,7 +103,7 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
     for (const auto* command : commands) {
         plan->commands.emplace(command, VulkanDescriptorBufferAllocator::Recording{});
     }
-    auto recordings = _device.GetGlobalDescriptorHeap().PrepareDescriptorRecordings(_lease, requests);
+    auto recordings = device.GetGlobalDescriptorHeap().PrepareDescriptorRecordings(lease, requests);
     if (!recordings) {
         return nullptr;
     }
@@ -154,7 +154,7 @@ void AddReadbackCompletion(VulkanDevice& device, VulkanCommandContext& context, 
 } // namespace
 
 class VulkanCommandVisitor {
-    VulkanDevice*          m_device;
+    VulkanDevice*          device;
     VulkanCommandList&     cmd_list;
     VulkanCommandContext&  command_context;
     const TCachedArgArray& cached_args;
@@ -163,8 +163,8 @@ class VulkanCommandVisitor {
 
     class ScopedNativeLabel {
     public:
-        ScopedNativeLabel(VulkanCommandList& _cmd_list, std::string_view _name, float4 _color) : cmd_list(_cmd_list) {
-            cmd_list.BeginLabel(_name, _color);
+        ScopedNativeLabel(VulkanCommandList& _cmd_list, std::string_view name, float4 color) : cmd_list(_cmd_list) {
+            cmd_list.BeginLabel(name, color);
         }
 
         ~ScopedNativeLabel() {
@@ -187,199 +187,199 @@ public:
         VulkanTimestampProfiler*       _profiler                = nullptr,
         bool                   _query_profiling_enabled = false
     ) :
-        m_device(&_device),
+        device(&_device),
         cmd_list(_cmd_list),
         command_context(_command_context),
         cached_args(_cached_args),
         profiler(_profiler),
         query_profiling_enabled(_query_profiling_enabled) {}
 
-    void VisitCmd(const Command* _cmd) {
-        cmd_list.BeginDescriptorCommand(_cmd);
-        switch (_cmd->Type()) {
+    void VisitCmd(const Command* cmd) {
+        cmd_list.BeginDescriptorCommand(cmd);
+        switch (cmd->Type()) {
             case Command::EType::UploadBuffer:
-                Visit(static_cast<const UploadBufferCmd&>(*_cmd));
+                Visit(static_cast<const UploadBufferCmd&>(*cmd));
                 break;
             case Command::EType::CopyBackBuffer:
-                Visit(static_cast<const CopyBackBufferCmd&>(*_cmd));
+                Visit(static_cast<const CopyBackBufferCmd&>(*cmd));
                 break;
             case Command::EType::CopyBackTexture:
-                Visit(static_cast<const CopyBackTextureCmd&>(*_cmd));
+                Visit(static_cast<const CopyBackTextureCmd&>(*cmd));
                 break;
             case Command::EType::BufferToBuffer:
-                Visit(static_cast<const CopyBufferCmd&>(*_cmd));
+                Visit(static_cast<const CopyBufferCmd&>(*cmd));
                 break;
             case Command::EType::BufferToTexture:
-                Visit(static_cast<const CopyBufferToTextureCmd&>(*_cmd));
+                Visit(static_cast<const CopyBufferToTextureCmd&>(*cmd));
                 break;
             case Command::EType::TextureToBuffer:
-                Visit(static_cast<const CopyTextureToBufferCmd&>(*_cmd));
+                Visit(static_cast<const CopyTextureToBufferCmd&>(*cmd));
                 break;
             case Command::EType::UploadTexture:
-                Visit(static_cast<const UploadTextureCmd&>(*_cmd));
+                Visit(static_cast<const UploadTextureCmd&>(*cmd));
                 break;
             case Command::EType::TextureToTexture:
-                Visit(static_cast<const CopyTextureCmd&>(*_cmd));
+                Visit(static_cast<const CopyTextureCmd&>(*cmd));
                 break;
             case Command::EType::ShaderDispatch:
-                Visit(static_cast<const DispatchCmd&>(*_cmd));
+                Visit(static_cast<const DispatchCmd&>(*cmd));
                 break;
             case Command::EType::BuildAccel:
-                Visit(static_cast<const BuildAccelerationStructuresCmd&>(*_cmd));
+                Visit(static_cast<const BuildAccelerationStructuresCmd&>(*cmd));
                 break;
             case Command::EType::BuildTLAS:
-                Visit(static_cast<const UpdateRaytracingSceneCmd&>(*_cmd));
+                Visit(static_cast<const UpdateRaytracingSceneCmd&>(*cmd));
                 break;
             case Command::EType::Barrier:
-                Visit(static_cast<const BarrierCmd&>(*_cmd));
+                Visit(static_cast<const BarrierCmd&>(*cmd));
                 break;
             case Command::EType::QueueTransfer:
             case Command::EType::ResourceAccessScope:
                 break;
             case Command::EType::SetDrawState:
-                Visit(static_cast<const SetDrawStateCmd&>(*_cmd));
+                Visit(static_cast<const SetDrawStateCmd&>(*cmd));
                 break;
             case Command::EType::MultiDraw:
-                Visit(static_cast<const MultiDrawCmd&>(*_cmd));
+                Visit(static_cast<const MultiDrawCmd&>(*cmd));
                 break;
             case Command::EType::ClearResource:
-                Visit(static_cast<const ClearResourceCmd&>(*_cmd));
+                Visit(static_cast<const ClearResourceCmd&>(*cmd));
                 break;
             case Command::EType::TraceRay:
                 assert(false && "TraceRay not implemented");
                 break;
             case Command::EType::UpdateBindlessArray:
-                Visit(static_cast<const UpdateBindlessArrayCmd&>(*_cmd));
+                Visit(static_cast<const UpdateBindlessArrayCmd&>(*cmd));
                 break;
             case Command::EType::Scope:
-                Visit(static_cast<const ScopeCmd&>(*_cmd));
+                Visit(static_cast<const ScopeCmd&>(*cmd));
                 break;
             case Command::EType::Query:
-                Visit(static_cast<const QueryCmd&>(*_cmd));
+                Visit(static_cast<const QueryCmd&>(*cmd));
                 break;
             case Command::EType::Custom:
-                Visit(static_cast<const CustomCmd&>(*_cmd));
+                Visit(static_cast<const CustomCmd&>(*cmd));
                 break;
             case Command::EType::Count:
                 assert(false && "Unsupported command reached Vulkan recorder");
                 break;
         }
     };
-    void Visit(const UploadBufferCmd& _cmd) {
-        ScopedNativeLabel marker(cmd_list, _cmd.name, GpuMarkerPalette::Transfer());
-        auto              tmp_buffer = _cmd.staging_buffer;
-        VulkanBuffer*     buffer     = reinterpret_cast<VulkanBuffer*>(_cmd.Handle());
+    void Visit(const UploadBufferCmd& cmd) {
+        ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
+        auto              tmp_buffer = cmd.staging_buffer;
+        VulkanBuffer*     buffer     = reinterpret_cast<VulkanBuffer*>(cmd.Handle());
         cmd_list.CopyBuffer(
             static_cast<VulkanBuffer*>(tmp_buffer.GetBuffer()),
             buffer,
-            _cmd.ByteSize(),
+            cmd.ByteSize(),
             tmp_buffer.GetByteOffset(),
-            _cmd.Offset()
+            cmd.Offset()
         );
     }
 
-    void Visit(const UploadTextureCmd& _cmd) {
-        ScopedNativeLabel marker(cmd_list, _cmd.name, GpuMarkerPalette::Transfer());
-        auto              tmp_buffer = _cmd.staging_buffer;
-        VulkanTexture*    texture    = reinterpret_cast<VulkanTexture*>(_cmd.Handle());
+    void Visit(const UploadTextureCmd& cmd) {
+        ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
+        auto              tmp_buffer = cmd.staging_buffer;
+        VulkanTexture*    texture    = reinterpret_cast<VulkanTexture*>(cmd.Handle());
         cmd_list.CopyBufferToTexture(
             static_cast<VulkanBuffer*>(tmp_buffer.GetBuffer()),
             texture,
             tmp_buffer.GetByteOffset(),
-            _cmd.Offset(),
-            _cmd.Size(),
-            _cmd.MipLevel(),
-            _cmd.ArrayLayer()
+            cmd.Offset(),
+            cmd.Size(),
+            cmd.MipLevel(),
+            cmd.ArrayLayer()
         );
     }
 
-    void Visit(const CopyBufferCmd& _cmd) {
-        ScopedNativeLabel marker(cmd_list, _cmd.name, GpuMarkerPalette::Transfer());
-        VulkanBuffer*     src_buffer = reinterpret_cast<VulkanBuffer*>(_cmd.SrcHandle());
-        VulkanBuffer*     dst_buffer = reinterpret_cast<VulkanBuffer*>(_cmd.DstHandle());
+    void Visit(const CopyBufferCmd& cmd) {
+        ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
+        VulkanBuffer*     src_buffer = reinterpret_cast<VulkanBuffer*>(cmd.SrcHandle());
+        VulkanBuffer*     dst_buffer = reinterpret_cast<VulkanBuffer*>(cmd.DstHandle());
 
-        cmd_list.CopyBuffer(src_buffer, dst_buffer, _cmd.ByteSize(), _cmd.SrcOffset(), _cmd.DstOffset());
+        cmd_list.CopyBuffer(src_buffer, dst_buffer, cmd.ByteSize(), cmd.SrcOffset(), cmd.DstOffset());
     }
 
-    void Visit(const CopyBackBufferCmd& _cmd) {
-        ScopedNativeLabel marker(cmd_list, _cmd.name, GpuMarkerPalette::Transfer());
-        VulkanBuffer*     src_buffer = reinterpret_cast<VulkanBuffer*>(_cmd.Handle());
-        auto              tmp_buffer = _cmd.staging_buffer;
+    void Visit(const CopyBackBufferCmd& cmd) {
+        ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
+        VulkanBuffer*     src_buffer = reinterpret_cast<VulkanBuffer*>(cmd.Handle());
+        auto              tmp_buffer = cmd.staging_buffer;
 
         cmd_list.CopyBuffer(
             src_buffer,
             static_cast<VulkanBuffer*>(tmp_buffer.GetBuffer()),
-            _cmd.ByteSize(),
-            _cmd.Offset(),
+            cmd.ByteSize(),
+            cmd.Offset(),
             tmp_buffer.GetByteOffset()
         );
 
-        AddReadbackCompletion(*m_device, command_context, _cmd);
+        AddReadbackCompletion(*device, command_context, cmd);
     }
 
-    void Visit(const CopyBackTextureCmd& _cmd) {
-        ScopedNativeLabel marker(cmd_list, _cmd.name, GpuMarkerPalette::Transfer());
-        VulkanTexture*    src_texture = reinterpret_cast<VulkanTexture*>(_cmd.Handle());
-        auto              tmp_buffer  = _cmd.staging_buffer;
+    void Visit(const CopyBackTextureCmd& cmd) {
+        ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
+        VulkanTexture*    src_texture = reinterpret_cast<VulkanTexture*>(cmd.Handle());
+        auto              tmp_buffer  = cmd.staging_buffer;
 
         cmd_list.CopyTextureToBuffer(
             src_texture,
             static_cast<VulkanBuffer*>(tmp_buffer.GetBuffer()),
-            _cmd.Offset(),
+            cmd.Offset(),
             tmp_buffer.GetByteOffset(),
-            _cmd.Size(),
-            _cmd.MipLevel(),
-            _cmd.ArrayLayer()
+            cmd.Size(),
+            cmd.MipLevel(),
+            cmd.ArrayLayer()
         );
 
-        AddReadbackCompletion(*m_device, command_context, _cmd);
+        AddReadbackCompletion(*device, command_context, cmd);
     }
 
-    void Visit(const CopyTextureCmd& _cmd) {
-        ScopedNativeLabel marker(cmd_list, _cmd.name, GpuMarkerPalette::Transfer());
-        VulkanTexture*    src_texture = reinterpret_cast<VulkanTexture*>(_cmd.SrcHandle());
-        VulkanTexture*    dst_texture = reinterpret_cast<VulkanTexture*>(_cmd.DstHandle());
+    void Visit(const CopyTextureCmd& cmd) {
+        ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
+        VulkanTexture*    src_texture = reinterpret_cast<VulkanTexture*>(cmd.SrcHandle());
+        VulkanTexture*    dst_texture = reinterpret_cast<VulkanTexture*>(cmd.DstHandle());
 
         cmd_list.CopyTexture(
             src_texture,
             dst_texture,
-            _cmd.Size(),
-            _cmd.SrcOffset(),
-            _cmd.DstOffset(),
-            _cmd.SrcMipLevel(),
-            _cmd.DstMipLevel(),
+            cmd.Size(),
+            cmd.SrcOffset(),
+            cmd.DstOffset(),
+            cmd.SrcMipLevel(),
+            cmd.DstMipLevel(),
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            _cmd.SrcArrayLayer(),
-            _cmd.DstArrayLayer()
+            cmd.SrcArrayLayer(),
+            cmd.DstArrayLayer()
         );
     }
 
-    void Visit(const CopyBufferToTextureCmd& _cmd) {
-        ScopedNativeLabel marker(cmd_list, _cmd.name, GpuMarkerPalette::Transfer());
-        VulkanBuffer*     src_buffer  = reinterpret_cast<VulkanBuffer*>(_cmd.SrcHandle());
-        VulkanTexture*    dst_texture = reinterpret_cast<VulkanTexture*>(_cmd.DstHandle());
+    void Visit(const CopyBufferToTextureCmd& cmd) {
+        ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
+        VulkanBuffer*     src_buffer  = reinterpret_cast<VulkanBuffer*>(cmd.SrcHandle());
+        VulkanTexture*    dst_texture = reinterpret_cast<VulkanTexture*>(cmd.DstHandle());
 
         cmd_list.CopyBufferToTexture(
-            src_buffer, dst_texture, _cmd.SrcOffset(), _cmd.DstOffset(), _cmd.Size(), _cmd.MipLevel(), _cmd.ArrayLayer()
+            src_buffer, dst_texture, cmd.SrcOffset(), cmd.DstOffset(), cmd.Size(), cmd.MipLevel(), cmd.ArrayLayer()
         );
     }
 
-    void Visit(const CopyTextureToBufferCmd& _cmd) {
-        ScopedNativeLabel marker(cmd_list, _cmd.name, GpuMarkerPalette::Transfer());
-        VulkanTexture*    src_texture = reinterpret_cast<VulkanTexture*>(_cmd.SrcHandle());
-        VulkanBuffer*     dst_buffer  = reinterpret_cast<VulkanBuffer*>(_cmd.DstHandle());
+    void Visit(const CopyTextureToBufferCmd& cmd) {
+        ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
+        VulkanTexture*    src_texture = reinterpret_cast<VulkanTexture*>(cmd.SrcHandle());
+        VulkanBuffer*     dst_buffer  = reinterpret_cast<VulkanBuffer*>(cmd.DstHandle());
 
         cmd_list.CopyTextureToBuffer(
-            src_texture, dst_buffer, _cmd.SrcOffset(), _cmd.DstOffset(), _cmd.Size(), _cmd.MipLevel(), _cmd.ArrayLayer()
+            src_texture, dst_buffer, cmd.SrcOffset(), cmd.DstOffset(), cmd.Size(), cmd.MipLevel(), cmd.ArrayLayer()
         );
     }
 
-    void Visit(const DispatchCmd& _cmd) {
+    void Visit(const DispatchCmd& cmd) {
         static float4 dispatch_color = {0.0f, 0.0f, 1.0f, 1.0f};
-        cmd_list.BeginLabel(_cmd.name, dispatch_color);
-        const auto& param                = _cmd.Param();
-        const auto  profile_section_name = _cmd.ProfileSectionName();
+        cmd_list.BeginLabel(cmd.name, dispatch_color);
+        const auto& param                = cmd.Param();
+        const auto  profile_section_name = cmd.ProfileSectionName();
         const bool  query_timestamp      = query_profiling_enabled && profile_section_name != "Other";
 
         if (query_timestamp) {
@@ -387,20 +387,20 @@ public:
             profiler->BeginProfilerSession(cmd_list, profile_section_name, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         }
 
-        const PipelineHandle& pso = _cmd.Pipeline();
-        cmd_list.BindPipeline(_cmd.Pipeline());
-        const auto& args = _cmd.Args(cached_args);
+        const PipelineHandle& pso = cmd.Pipeline();
+        cmd_list.BindPipeline(cmd.Pipeline());
+        const auto& args = cmd.Args(cached_args);
 
         cmd_list.BindShaderArguments(pso, args);
 
         std::visit(
             Overload{
-                [&](uint3 _param) {
-                    cmd_list.Dispatch(_param.x, _param.y, _param.z);
+                [&](uint3 param) {
+                    cmd_list.Dispatch(param.x, param.y, param.z);
                 },
-                [&](const DispatchIndirectParam& _param) {
+                [&](const DispatchIndirectParam& param) {
                     cmd_list.DispatchIndirect(
-                        static_cast<VulkanBuffer*>(_param.indirect.GetBuffer()), _param.indirect.GetByteOffset()
+                        static_cast<VulkanBuffer*>(param.indirect.GetBuffer()), param.indirect.GetByteOffset()
                     );
                 }
             },
@@ -450,13 +450,13 @@ public:
 
         std::visit(
             Overload{
-                [&](const IndexBuffer& _idx_input) {
-                    const auto& index_buffer = _idx_input.buffer;
+                [&](const IndexBuffer& idx_input) {
+                    const auto& index_buffer = idx_input.buffer;
 
                     cmd_list.SetIndexBuffer(
                         static_cast<VulkanBuffer*>(index_buffer.GetBuffer()),
                         index_buffer.GetByteOffset(),
-                        VulkanEnumTranslator::METoVKIndexType(_idx_input.stride)
+                        VulkanEnumTranslator::METoVKIndexType(idx_input.stride)
                     );
 
                     for (const auto& draw_param : draw_data.draw_params) {
@@ -535,18 +535,18 @@ public:
         );
     }
 
-    void Visit(const SetDrawStateCmd& _cmd) {
+    void Visit(const SetDrawStateCmd& cmd) {
 
-        ValidateRenderPassMultiview(_cmd.RenderPassInfo());
-        ValidatePipelineViewMask(_cmd.Pipeline(), _cmd.RenderPassInfo());
+        ValidateRenderPassMultiview(cmd.RenderPassInfo());
+        ValidatePipelineViewMask(cmd.Pipeline(), cmd.RenderPassInfo());
 
         static float4 draw_color = {0.0f, 1.0f, 0.0f, 1.0f};
-        cmd_list.BeginLabel(_cmd.name, draw_color);
+        cmd_list.BeginLabel(cmd.name, draw_color);
 
-        const auto&           args = _cmd.Args();
-        const PipelineHandle& pso  = _cmd.Pipeline();
+        const auto&           args = cmd.Args();
+        const PipelineHandle& pso  = cmd.Pipeline();
 
-        const auto& pass_info = _cmd.RenderPassInfo();
+        const auto& pass_info = cmd.RenderPassInfo();
 
         uint32 tex_min_width  = pass_info.render_area.extent.width + pass_info.render_area.offset.x;
         uint32 tex_min_height = pass_info.render_area.extent.height + pass_info.render_area.offset.y;
@@ -562,22 +562,22 @@ public:
                     tex_min_width,
                     tex_min_height,
                     pass_info.color_attachments[i].target->GetName(),
-                    _cmd.name
+                    cmd.name
                 );
             }
         }
         const bool uses_stencil_attachment = pass_info.depth_attachment.Valid() &&
                                              FormatHasStencil(pass_info.depth_attachment.target->GetFormat()) &&
-                                             PipelineUsesStencilAttachment(_cmd.Pipeline());
+                                             PipelineUsesStencilAttachment(cmd.Pipeline());
         VulkanDynamicRenderingEnvelope rendering_envelope(pass_info, uses_stencil_attachment);
         VkRenderingInfo                dynamic_rendering_info = rendering_envelope.RenderingInfo();
         cmd_list.BeginRendering(dynamic_rendering_info);
 
-        cmd_list.BindPipeline(_cmd.Pipeline());
+        cmd_list.BindPipeline(cmd.Pipeline());
 
         cmd_list.BindShaderArguments(pso, args);
 
-        const auto& draw_datas = _cmd.DrawData();
+        const auto& draw_datas = cmd.DrawData();
         SetRenderArea(pass_info.render_area);
         for (const MeshDrawData& draw_data : draw_datas) {
             RecordMeshDraw(draw_data);
@@ -586,25 +586,25 @@ public:
         cmd_list.EndLabel();
     }
 
-    void Visit(const MultiDrawCmd& _cmd) {
-        ValidateRenderPassMultiview(_cmd.RenderPassInfo());
-        for (const DrawBatchElement& draw_cmd : _cmd.draw_batch.draw_cmds) {
-            ValidatePipelineViewMask(draw_cmd.handle, _cmd.RenderPassInfo());
+    void Visit(const MultiDrawCmd& cmd) {
+        ValidateRenderPassMultiview(cmd.RenderPassInfo());
+        for (const DrawBatchElement& draw_cmd : cmd.draw_batch.draw_cmds) {
+            ValidatePipelineViewMask(draw_cmd.handle, cmd.RenderPassInfo());
         }
 
         static float4 draw_color = {0.0f, 1.0f, 0.0f, 1.0f};
-        cmd_list.BeginLabel(_cmd.name, draw_color);
+        cmd_list.BeginLabel(cmd.name, draw_color);
 
-        const auto& pass_info               = _cmd.RenderPassInfo();
+        const auto& pass_info               = cmd.RenderPassInfo();
         const bool  uses_stencil_attachment = pass_info.depth_attachment.Valid() &&
                                              FormatHasStencil(pass_info.depth_attachment.target->GetFormat()) &&
-                                             DrawBatchUsesStencilAttachment(_cmd.draw_batch);
+                                             DrawBatchUsesStencilAttachment(cmd.draw_batch);
         VulkanDynamicRenderingEnvelope rendering_envelope(pass_info, uses_stencil_attachment);
         VkRenderingInfo                dynamic_rendering_info = rendering_envelope.RenderingInfo();
         cmd_list.BeginRendering(dynamic_rendering_info);
         SetRenderArea(pass_info.render_area);
 
-        for (const DrawBatchElement& draw_cmd : _cmd.draw_batch.draw_cmds) {
+        for (const DrawBatchElement& draw_cmd : cmd.draw_batch.draw_cmds) {
 
             cmd_list.BindPipeline(draw_cmd.handle);
             const ArrayArguments& arguments = std::visit(
@@ -625,42 +625,42 @@ public:
 
             std::visit(
                 Overload{
-                    [&](const Array<MeshDrawData>& _mesh_draw_cmds) {
-                        for (const MeshDrawData& draw_data : _mesh_draw_cmds) {
+                    [&](const Array<MeshDrawData>& mesh_draw_cmds) {
+                        for (const MeshDrawData& draw_data : mesh_draw_cmds) {
                             RecordMeshDraw(draw_data);
                         }
                     },
 
-                    [&](const Array<DispatchMeshData>& _mesh) {
-                        for (const auto& draw_data : _mesh) {
+                    [&](const Array<DispatchMeshData>& mesh) {
+                        for (const auto& draw_data : mesh) {
                             std::visit(
                                 Overload{
-                                    [&](const IndirectDrawParam& _indirect) {
-                                        VulkanBuffer* indirect_buffer = ResourceCast(_indirect.buffer.GetBuffer());
-                                        if (_indirect.count_buffer.has_value()) {
+                                    [&](const IndirectDrawParam& indirect) {
+                                        VulkanBuffer* indirect_buffer = ResourceCast(indirect.buffer.GetBuffer());
+                                        if (indirect.count_buffer.has_value()) {
                                             //draw indirect with count buffer
-                                            auto* count_buffer = ResourceCast(_indirect.count_buffer->GetBuffer());
+                                            auto* count_buffer = ResourceCast(indirect.count_buffer->GetBuffer());
                                             cmd_list.DispatchMeshIndirectCount(
                                                 indirect_buffer,
-                                                _indirect.buffer.GetByteOffset(),
+                                                indirect.buffer.GetByteOffset(),
                                                 count_buffer,
-                                                _indirect.count_buffer->GetByteOffset(),
-                                                _indirect.count,
-                                                _indirect.stride
+                                                indirect.count_buffer->GetByteOffset(),
+                                                indirect.count,
+                                                indirect.stride
                                             );
 
                                         } else {
                                             //draw indirect without count buffer
                                             cmd_list.DispatchMeshIndirect(
                                                 indirect_buffer,
-                                                _indirect.buffer.GetByteOffset(),
-                                                _indirect.count,
-                                                _indirect.stride
+                                                indirect.buffer.GetByteOffset(),
+                                                indirect.count,
+                                                indirect.stride
                                             );
                                         }
                                     },
-                                    [&](Vector3ui _dim) {
-                                        cmd_list.DispatchMesh(_dim.x, _dim.y, _dim.z);
+                                    [&](Vector3ui dim) {
+                                        cmd_list.DispatchMesh(dim.x, dim.y, dim.z);
                                     }
 
                                 },
@@ -677,51 +677,51 @@ public:
         cmd_list.EndLabel();
     }
 
-    void Visit(const ClearResourceCmd& _cmd) {
-        ScopedNativeLabel marker(cmd_list, _cmd.name, GpuMarkerPalette::Transfer());
+    void Visit(const ClearResourceCmd& cmd) {
+        ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
         std::visit(
             Overload{
-                [&](const TextureView& _arg) {
-                    auto*                   vk_texture = ResourceCast(_arg.GetTexture());
+                [&](const TextureView& arg) {
+                    auto*                   vk_texture = ResourceCast(arg.GetTexture());
                     VkImageSubresourceRange range{
                         .aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
-                        .baseMipLevel   = _arg.mip_level,
-                        .levelCount     = _arg.num_mips,
-                        .baseArrayLayer = _arg.array_layer,
-                        .layerCount     = _arg.num_array
+                        .baseMipLevel   = arg.mip_level,
+                        .levelCount     = arg.num_mips,
+                        .baseArrayLayer = arg.array_layer,
+                        .layerCount     = arg.num_array
                     };
                     VkClearColorValue value;
                     std::visit(
                         Overload{
-                            [&](float4 _val) {
-                                value = VkClearColorValue{.float32 = {_val.x, _val.y, _val.z, _val.w}};
+                            [&](float4 val) {
+                                value = VkClearColorValue{.float32 = {val.x, val.y, val.z, val.w}};
                             },
-                            [&](uint32 _val) {
-                                value = VkClearColorValue{.uint32 = {_val, _val, _val, _val}};
+                            [&](uint32 val) {
+                                value = VkClearColorValue{.uint32 = {val, val, val, val}};
                             }
                         },
-                        _cmd.ClearValue()
+                        cmd.ClearValue()
                     );
                     cmd_list.ClearColorTexture(vk_texture, value, range);
                 },
-                [&](BufferView _arg) {
-                    auto* vk_buffer = ResourceCast(_arg.GetBuffer());
-                    cmd_list.ClearBufferUInt(vk_buffer, _arg.GetByteOffset(), _arg.GetByteSize(), _cmd.UIntValue());
+                [&](BufferView arg) {
+                    auto* vk_buffer = ResourceCast(arg.GetBuffer());
+                    cmd_list.ClearBufferUInt(vk_buffer, arg.GetByteOffset(), arg.GetByteSize(), cmd.UIntValue());
                 }
             },
-            _cmd.Resource()
+            cmd.Resource()
         );
     }
 
-    void Visit(const UpdateBindlessArrayCmd& _cmd) {
-        VulkanBindlessArray* bindless_array = static_cast<VulkanBindlessArray*>(_cmd.Handle());
-        if (!_cmd.HandOffUpdates()) {
+    void Visit(const UpdateBindlessArrayCmd& cmd) {
+        VulkanBindlessArray* bindless_array = static_cast<VulkanBindlessArray*>(cmd.Handle());
+        if (!cmd.HandOffUpdates()) {
             return;
         }
-        const bool       update_is_current = bindless_array->BeginUpdateCommand(_cmd.UpdateCommands());
-        BindlessArrayRef array_ref(_cmd.Handle());
-        auto             updates   = _cmd.UpdateCommands();
-        auto             finalized = _cmd.UpdateFinalizationToken();
+        const bool       update_is_current = bindless_array->BeginUpdateCommand(cmd.UpdateCommands());
+        BindlessArrayRef array_ref(cmd.Handle());
+        auto             updates   = cmd.UpdateCommands();
+        auto             finalized = cmd.UpdateFinalizationToken();
         // Keep released resources conservatively visible through GPU
         // completion. This covers prior packets on every queue, prevents
         // descriptor-slot reuse while old work can still read it, and
@@ -740,14 +740,14 @@ public:
             throw StaleBindlessUpdateBatch{};
         }
 
-        auto          array_data          = _cmd.StealArrayData();
-        auto          array_indices_dat   = _cmd.StealArrayIndicesData();
-        auto          texture_data        = _cmd.StealTextureData();
-        auto          texture_indices_dat = _cmd.StealTextureIndicesData();
-        Array<byte>&& buffer_data         = _cmd.StealBufferData();
-        auto          buffer_indices_dat  = _cmd.StealBufferIndicesData();
+        auto          array_data          = cmd.StealArrayData();
+        auto          array_indices_dat   = cmd.StealArrayIndicesData();
+        auto          texture_data        = cmd.StealTextureData();
+        auto          texture_indices_dat = cmd.StealTextureIndicesData();
+        Array<byte>&& buffer_data         = cmd.StealBufferData();
+        auto          buffer_indices_dat  = cmd.StealBufferIndicesData();
 
-        auto& shuffle_sd = m_device->GetInternalShaders().sd_component_shuffle;
+        auto& shuffle_sd = device->GetInternalShaders().sd_component_shuffle;
 
         bool b_array   = !array_data.empty();
         bool b_texture = !texture_data.empty();
@@ -814,22 +814,22 @@ public:
             if (b_array) {
                 array_staging     = staging_buffer.buffer->GetView(array_staging_offset, array_staging_size);
                 array_indices_buf = staging_buffer.buffer->GetView(array_indices_offset, array_indices_size);
-                m_device->CopyData(array_staging, array_data.data(), array_staging_size);
-                m_device->CopyData(array_indices_buf, array_indices_dat.data(), array_indices_size);
+                device->CopyData(array_staging, array_data.data(), array_staging_size);
+                device->CopyData(array_indices_buf, array_indices_dat.data(), array_indices_size);
             }
 
             if (b_texture) {
                 texture_desc_staging = staging_buffer.buffer->GetView(texture_staging_offset, texture_staging_size);
                 texture_indices_buf  = staging_buffer.buffer->GetView(texture_indices_offset, texture_indices_size);
-                m_device->CopyData(texture_desc_staging, texture_data.data(), texture_staging_size);
-                m_device->CopyData(texture_indices_buf, texture_indices_dat.data(), texture_indices_size);
+                device->CopyData(texture_desc_staging, texture_data.data(), texture_staging_size);
+                device->CopyData(texture_indices_buf, texture_indices_dat.data(), texture_indices_size);
             }
 
             if (b_buffer) {
                 buffer_desc_staging = staging_buffer.buffer->GetView(buffer_staging_offset, buffer_staging_size);
                 buffer_indices_buf  = staging_buffer.buffer->GetView(buffer_indices_offset, buffer_indices_size);
-                m_device->CopyData(buffer_desc_staging, buffer_data.data(), buffer_staging_size);
-                m_device->CopyData(buffer_indices_buf, buffer_indices_dat.data(), buffer_indices_size);
+                device->CopyData(buffer_desc_staging, buffer_data.data(), buffer_staging_size);
+                device->CopyData(buffer_indices_buf, buffer_indices_dat.data(), buffer_indices_size);
             }
         }
 
@@ -856,7 +856,7 @@ public:
             if (b_texture) {
                 arg.component_cnt = texture_indices_dat.size();
                 arg.stride =
-                    m_device->GetGlobalDescriptorHeap().GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) >> 2;
+                    device->GetGlobalDescriptorHeap().GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) >> 2;
 
                 cmd_list.BindShaderArguments(
                     shuffle_sd.handle,
@@ -875,7 +875,7 @@ public:
             if (b_buffer) {
                 arg.component_cnt = buffer_indices_dat.size();
                 arg.stride =
-                    m_device->GetGlobalDescriptorHeap().GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) >> 2;
+                    device->GetGlobalDescriptorHeap().GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) >> 2;
 
                 cmd_list.BindShaderArguments(
                     shuffle_sd.handle,
@@ -895,37 +895,37 @@ public:
         }
     }
 
-    void Visit(const ScopeCmd& _cmd) {
-        if (_cmd.IsPush()) {
-            cmd_list.BeginLabel(_cmd.ScopeName(), _cmd.Color());
-            if (_cmd.QueryTimestamp() && query_profiling_enabled) {
+    void Visit(const ScopeCmd& cmd) {
+        if (cmd.IsPush()) {
+            cmd_list.BeginLabel(cmd.ScopeName(), cmd.Color());
+            if (cmd.QueryTimestamp() && query_profiling_enabled) {
                 assert(profiler && "profiler is not set");
-                profiler->BeginProfilerSession(cmd_list, _cmd.ScopeName());
+                profiler->BeginProfilerSession(cmd_list, cmd.ScopeName());
             }
         } else {
-            if (_cmd.QueryTimestamp() && query_profiling_enabled) {
+            if (cmd.QueryTimestamp() && query_profiling_enabled) {
                 assert(profiler && "profiler is not set");
-                profiler->EndProfilerSession(cmd_list, _cmd.ScopeName());
+                profiler->EndProfilerSession(cmd_list, cmd.ScopeName());
             }
             cmd_list.EndLabel();
         }
     }
 
-    void Visit(const QueryCmd& _cmd) {
-        command_context.RecordQuery(cmd_list, _cmd);
+    void Visit(const QueryCmd& cmd) {
+        command_context.RecordQuery(cmd_list, cmd);
     }
 
-    void Visit(const BuildAccelerationStructuresCmd& _cmd) {
-        const Array<AccelerationStructureBuildParam>& build_params = _cmd.Params();
+    void Visit(const BuildAccelerationStructuresCmd& cmd) {
+        const Array<AccelerationStructureBuildParam>& build_params = cmd.Params();
 
         Array<VkAccelerationStructureBuildGeometryInfoKHR> build_infos;
         Array<VkAccelerationStructureBuildRangeInfoKHR*>   build_ranges;
 
         uint64 scratch_alignment =
-            m_device->GetOptionalProperties()
+            device->GetOptionalProperties()
                 .acceleration_structure_properties.minAccelerationStructureScratchOffsetAlignment;
 
-        BufferView    scratch_view    = _cmd.Scratch();
+        BufferView    scratch_view    = cmd.Scratch();
         VulkanBuffer* scratch_buf     = ResourceCast(scratch_view.GetBuffer());
         uint64        scratch_address = scratch_buf->DeviceAddress();
         //align scratch address
@@ -967,14 +967,14 @@ public:
         cmd_list.EndLabel();
     }
 
-    void Visit(const UpdateRaytracingSceneCmd& _cmd) {
-        const auto& to_update = _cmd.InstancesToUpdate();
+    void Visit(const UpdateRaytracingSceneCmd& cmd) {
+        const auto& to_update = cmd.InstancesToUpdate();
 
-        VulkanBuffer*                instance_buffer = reinterpret_cast<VulkanBuffer*>(_cmd.InstanceBufferHandle());
-        VulkanBuffer*                scratch_buffer  = reinterpret_cast<VulkanBuffer*>(_cmd.ScratchBufferHandle());
-        VulkanAccelerationStructure* tlas            = reinterpret_cast<VulkanAccelerationStructure*>(_cmd.TlasHandle());
+        VulkanBuffer*                instance_buffer = reinterpret_cast<VulkanBuffer*>(cmd.InstanceBufferHandle());
+        VulkanBuffer*                scratch_buffer  = reinterpret_cast<VulkanBuffer*>(cmd.ScratchBufferHandle());
+        VulkanAccelerationStructure* tlas            = reinterpret_cast<VulkanAccelerationStructure*>(cmd.TlasHandle());
 
-        if (to_update.size() == 0 && !_cmd.ForceUpdate()) {
+        if (to_update.size() == 0 && !cmd.ForceUpdate()) {
             return;
         }
 
@@ -999,12 +999,12 @@ public:
                 to_update_indices[i] = {i, id};
             }
 
-            m_device->CopyData(
-                staging, _cmd.InstanceData().data(), to_update.size() * sizeof(VkAccelerationStructureInstanceKHR)
+            device->CopyData(
+                staging, cmd.InstanceData().data(), to_update.size() * sizeof(VkAccelerationStructureInstanceKHR)
             );
-            m_device->CopyData(indices, to_update_indices.data(), to_update.size() * sizeof(uint32) * 2);
+            device->CopyData(indices, to_update_indices.data(), to_update.size() * sizeof(uint32) * 2);
 
-            auto& shuffle_sd = m_device->GetInternalShaders().sd_component_shuffle;
+            auto& shuffle_sd = device->GetInternalShaders().sd_component_shuffle;
             cmd_list.BindPipeline(shuffle_sd.handle);
 
             ComponentShuffleShader::Arg arg;
@@ -1061,7 +1061,7 @@ public:
         geometry.geometry.instances.data.deviceAddress = aligned_device_address;
 
         VkAccelerationStructureBuildRangeInfoKHR build_range[] = {{}};
-        build_range[0].primitiveCount                          = _cmd.InstanceCount();
+        build_range[0].primitiveCount                          = cmd.InstanceCount();
         VkAccelerationStructureBuildRangeInfoKHR* range        = build_range;
         build_info.pGeometries                                 = &geometry;
 
@@ -1069,9 +1069,9 @@ public:
             VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR
         };
 
-        uint32 instance_count = _cmd.InstanceCount();
+        uint32 instance_count = cmd.InstanceCount();
         vkGetAccelerationStructureBuildSizesKHR(
-            m_device->GetDevice(),
+            device->GetDevice(),
             VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
             &build_info,
             &instance_count,
@@ -1082,24 +1082,24 @@ public:
         assert(size_infos.buildScratchSize <= scratch_buffer->GetByteSize() && "Invalid scratch buffer size!");
 
         const uint64 scratch_alignment =
-            m_device->GetOptionalProperties()
+            device->GetOptionalProperties()
                 .acceleration_structure_properties.minAccelerationStructureScratchOffsetAlignment;
         build_info.scratchData.deviceAddress = Moer::AlignUp(scratch_buffer->DeviceAddress(), scratch_alignment);
 
-        cmd_list.BeginLabel(std::format("UpdateTLAS with {} instances", _cmd.InstanceCount()), {});
+        cmd_list.BeginLabel(std::format("UpdateTLAS with {} instances", cmd.InstanceCount()), {});
         vkCmdBuildAccelerationStructuresKHR(cmd_list.GetHandle(), 1, &build_info, &range);
         cmd_list.EndLabel();
     }
 
-    void Visit(const CustomCmd& _cmd) {
+    void Visit(const CustomCmd& cmd) {
         static float4 custom_color = {0.0f, 1.0f, 1.0f, 1.0f};
-        cmd_list.BeginLabel(_cmd.name, custom_color);
-        switch (_cmd.CustomId()) {
+        cmd_list.BeginLabel(cmd.name, custom_color);
+        switch (cmd.CustomId()) {
             case CustomCmd::CustomCmdId::CUSTOM_RASTER:
                 assert(false && "Custom raster draw scene not implemented");
                 break;
             case CustomCmd::CustomCmdId::CUSTOM_DISPATCH:
-                Visit(static_cast<const VkCustomDispatchCmd&>(_cmd));
+                Visit(static_cast<const VulkanCustomDispatchCmd&>(cmd));
                 break;
             default:
                 assert(false && "Custom Command Not Supported for VulkanCommandVisitor");
@@ -1107,11 +1107,11 @@ public:
         cmd_list.EndLabel();
     }
 
-    void Visit(const VkCustomDispatchCmd& _cmd) {
-        const VkCustomDispatchCmd::VkDispatchContext context = {
-            m_device->GetInstance(), m_device->GetGpu(), m_device->GetDevice(), cmd_list.GetHandle()
+    void Visit(const VulkanCustomDispatchCmd& cmd) {
+        const VulkanCustomDispatchCmd::VulkanDispatchContext context = {
+            device->GetInstance(), device->GetGpu(), device->GetDevice(), cmd_list.GetHandle()
         };
-        _cmd.Execute(context);
+        cmd.Execute(context);
     }
 };
 

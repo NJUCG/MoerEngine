@@ -140,8 +140,8 @@ public:
         return wave;
     }
 
-    [[nodiscard]] bool MarkTranslated(const SubmissionKey& _key) noexcept {
-        InternalNode* node = FindNode(_key);
+    [[nodiscard]] bool MarkTranslated(const SubmissionKey& key) noexcept {
+        InternalNode* node = FindNode(key);
         if (node == nullptr || node->state != ETranslateWaveNodeState::Translating) {
             return false;
         }
@@ -149,8 +149,8 @@ public:
         return true;
     }
 
-    [[nodiscard]] bool MarkReleased(const SubmissionKey& _key) noexcept {
-        InternalNode* node = FindNode(_key);
+    [[nodiscard]] bool MarkReleased(const SubmissionKey& key) noexcept {
+        InternalNode* node = FindNode(key);
         if (node == nullptr) {
             return false;
         }
@@ -211,8 +211,8 @@ public:
         return error_dependency_index;
     }
 
-    [[nodiscard]] std::optional<ETranslateWaveNodeState> GetState(const SubmissionKey& _key) const noexcept {
-        const InternalNode* node = FindNode(_key);
+    [[nodiscard]] std::optional<ETranslateWaveNodeState> GetState(const SubmissionKey& key) const noexcept {
+        const InternalNode* node = FindNode(key);
         if (node == nullptr) {
             return std::nullopt;
         }
@@ -240,37 +240,37 @@ private:
     }
 
     [[nodiscard]] bool
-    Fail(ETranslateWaveBuildError _error, size_t _node_index, size_t _dependency_index) noexcept {
+    Fail(ETranslateWaveBuildError error, size_t node_index, size_t dependency_index) noexcept {
         nodes.clear();
-        build_error            = _error;
-        error_node_index       = _node_index;
-        error_dependency_index = _dependency_index;
+        build_error            = error;
+        error_node_index       = node_index;
+        error_dependency_index = dependency_index;
         built                  = false;
         cancelled              = false;
         return false;
     }
 
-    [[nodiscard]] size_t FindNodeIndex(const SubmissionKey& _key) const noexcept {
+    [[nodiscard]] size_t FindNodeIndex(const SubmissionKey& key) const noexcept {
         for (size_t index = 0; index < nodes.size(); ++index) {
-            if (nodes[index].key == _key) {
+            if (nodes[index].key == key) {
                 return index;
             }
         }
         return NoIndex;
     }
 
-    [[nodiscard]] InternalNode* FindNode(const SubmissionKey& _key) noexcept {
-        const size_t index = FindNodeIndex(_key);
+    [[nodiscard]] InternalNode* FindNode(const SubmissionKey& key) noexcept {
+        const size_t index = FindNodeIndex(key);
         return index == NoIndex ? nullptr : &nodes[index];
     }
 
-    [[nodiscard]] const InternalNode* FindNode(const SubmissionKey& _key) const noexcept {
-        const size_t index = FindNodeIndex(_key);
+    [[nodiscard]] const InternalNode* FindNode(const SubmissionKey& key) const noexcept {
+        const size_t index = FindNodeIndex(key);
         return index == NoIndex ? nullptr : &nodes[index];
     }
 
-    [[nodiscard]] bool IsReady(size_t _node_index) const noexcept {
-        const InternalNode& node = nodes[_node_index];
+    [[nodiscard]] bool IsReady(size_t node_index) const noexcept {
+        const InternalNode& node = nodes[node_index];
         if (node.state != ETranslateWaveNodeState::Pending) {
             return false;
         }
@@ -298,7 +298,7 @@ private:
         }
 
         if (!node.async_translate) {
-            for (size_t prefix_index = 0; prefix_index < _node_index; ++prefix_index) {
+            for (size_t prefix_index = 0; prefix_index < node_index; ++prefix_index) {
                 if (nodes[prefix_index].state != ETranslateWaveNodeState::Released) {
                     return false;
                 }

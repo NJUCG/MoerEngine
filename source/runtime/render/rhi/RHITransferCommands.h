@@ -62,8 +62,8 @@ public:
     }
     auto Data() const {
         return std::visit(
-            [](const auto& _data) -> std::span<const byte> {
-                return std::span<const byte>(_data.data(), _data.size());
+            [](const auto& data) -> std::span<const byte> {
+                return std::span<const byte>(data.data(), data.size());
             },
             storage
         );
@@ -562,8 +562,8 @@ public:
     }
     auto Data() const {
         return std::visit(
-            [](const auto& _data) -> std::span<const byte> {
-                return std::span<const byte>(_data.data(), _data.size());
+            [](const auto& data) -> std::span<const byte> {
+                return std::span<const byte>(data.data(), data.size());
             },
             storage
         );

@@ -26,19 +26,19 @@ struct VulkanTimestampProfiler {
     static constexpr VkPipelineStageFlagBits kEndTimestampStage   = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
 
     // Query-slot recording and completed frame collection.
-    VulkanTimestampProfiler(VkNativeQueryPool& _timestamp_pool);
-    void CollectProfiling(VkCommandBuffer _cmd);
-    int  GetQueryStorageIndex(std::string_view _name);
-    bool IsQueryUsed(int _idx) {
-        return queries_used[_idx / s_max_num_profiler_queries_per_frame].test(_idx % s_max_num_profiler_queries_per_frame);
+    VulkanTimestampProfiler(VulkanNativeQueryPool& timestamp_pool);
+    void CollectProfiling(VkCommandBuffer cmd);
+    int  GetQueryStorageIndex(std::string_view name);
+    bool IsQueryUsed(int idx) {
+        return queries_used[idx / s_max_num_profiler_queries_per_frame].test(idx % s_max_num_profiler_queries_per_frame);
     }
-    void SetQueryUsed(int _idx) {
-        queries_used[_idx / s_max_num_profiler_queries_per_frame].set(_idx % s_max_num_profiler_queries_per_frame);
+    void SetQueryUsed(int idx) {
+        queries_used[idx / s_max_num_profiler_queries_per_frame].set(idx % s_max_num_profiler_queries_per_frame);
     }
 
     // CPU timings and presentation of the previous profiling frame.
-    void RegisterCpuTimestamp(std::string_view _name, double _timestamp) {
-        cpu_timestamps[cur_frame][_name] = _timestamp;
+    void RegisterCpuTimestamp(std::string_view name, double timestamp) {
+        cpu_timestamps[cur_frame][name] = timestamp;
     }
     void AdvanceFrame() {
         cur_frame = (cur_frame + 1) % s_queue_max_frame_in_flight;
@@ -62,18 +62,18 @@ struct VulkanTimestampProfiler {
     }
 
     void BeginProfilerSession(
-        VulkanCommandList&      _cmd,
-        std::string_view        _name,
-        VkPipelineStageFlagBits _stage = kBeginTimestampStage
+        VulkanCommandList&      cmd,
+        std::string_view        name,
+        VkPipelineStageFlagBits stage = kBeginTimestampStage
     );
     void EndProfilerSession(
-        VulkanCommandList&      _cmd,
-        std::string_view        _name,
-        VkPipelineStageFlagBits _stage = kEndTimestampStage
+        VulkanCommandList&      cmd,
+        std::string_view        name,
+        VkPipelineStageFlagBits stage = kEndTimestampStage
     );
 
     // Borrowed pool and native result storage.
-    VkNativeQueryPool& timestamp_pool;
+    VulkanNativeQueryPool& timestamp_pool;
     float              timestamp_period = 0.0f;
     std::array<uint64, s_max_num_profiler_queries_per_frame * 2> query_pool_results{};
     StaticArray<UnorderedMap<std::string_view, double>, s_queue_max_frame_in_flight> cpu_timestamps;
@@ -89,7 +89,7 @@ struct VulkanTimestampProfiler {
         static constexpr int          s_range = 13;
         std::array<uint64, s_range>   deltas{};
 
-        Sample(int _idx) : index(_idx) {}
+        Sample(int idx) : index(idx) {}
         Sample() : Sample(0) {}
 
         void Reset() {
@@ -97,11 +97,11 @@ struct VulkanTimestampProfiler {
             accumulated       = 0;
             deltas.fill(0);
         }
-        void Record(uint64 _value) {
+        void Record(uint64 value) {
             next_idx_to_store = (next_idx_to_store + 1) % s_range;
             accumulated -= deltas[next_idx_to_store];
-            deltas[next_idx_to_store] = _value;
-            accumulated += _value;
+            deltas[next_idx_to_store] = value;
+            accumulated += value;
         }
     };
 
@@ -115,19 +115,19 @@ struct VulkanTimestampProfiler {
 // Recording statistics persist across submissions of one logical queue.
 class VulkanCommandProfiler {
 public:
-    VulkanCommandProfiler(VulkanDevice& _device, EQueueType _queue_type);
+    VulkanCommandProfiler(VulkanDevice& device, EQueueType queue_type);
 
     void        BeginSplitFrame();
     void        EndSplitFrame();
     void        ResetSplitFrame() noexcept;
-    void        FinishRecording(const CmdSubmit& _submit, double _elapsed_ms) noexcept;
+    void        FinishRecording(const CmdSubmit& submit, double elapsed_ms) noexcept;
     ProfileData GetProfilerEntry();
 
 private:
     friend class VulkanCommandRecorder;
 
     // Native query storage precedes its borrower in construction order.
-    VkNativeQueryPool timestamp_pool;
+    VulkanNativeQueryPool timestamp_pool;
     VulkanTimestampProfiler   storage;
     ProfileData       cached_entry;
     std::mutex        mutex;

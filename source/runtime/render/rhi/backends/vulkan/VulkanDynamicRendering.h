@@ -13,8 +13,8 @@
 
 namespace Moer::Render {
 
-VkRenderingAttachmentInfo FromColorAttachmentInfo(const ColorAttachment& _attachment);
-VkRenderingAttachmentInfo FromDepthAttachmentInfo(const DepthAttachment& _attachment);
+VkRenderingAttachmentInfo FromColorAttachmentInfo(const ColorAttachment& attachment);
+VkRenderingAttachmentInfo FromDepthAttachmentInfo(const DepthAttachment& attachment);
 bool                      FormatHasStencil(EPixelFormat format);
 bool                      PipelineUsesStencilAttachment(const PipelineHandle& pipeline);
 bool                      DrawBatchUsesStencilAttachment(const DrawBatch& draw_batch);
@@ -24,8 +24,8 @@ void                      ValidatePipelineViewMask(const PipelineHandle& pipelin
 // Owns every array/address referenced by the Vulkan rendering structure.
 class VulkanDynamicRenderingEnvelope {
 public:
-    VulkanDynamicRenderingEnvelope(const RenderPassInfo& _pass_info, bool _uses_stencil_attachment);
-    VkRenderingInfo RenderingInfo(VkRenderingFlags _flags = 0) const;
+    VulkanDynamicRenderingEnvelope(const RenderPassInfo& pass_info, bool uses_stencil_attachment);
+    VkRenderingInfo RenderingInfo(VkRenderingFlags flags = 0) const;
 
 private:
     const RenderPassInfo*                    pass_info{};

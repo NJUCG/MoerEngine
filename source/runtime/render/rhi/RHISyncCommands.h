@@ -71,107 +71,107 @@ private:
 
 public:
     BarrierCmd& ReadTexture(
-        const TextureView& _view,
-        ETextureState      _dst_state,
-        EPassType          _pass_type,
-        bool               _publish_external_state = false
+        const TextureView& view,
+        ETextureState      dst_state,
+        EPassType          pass_type,
+        bool               publish_external_state = false
     ) {
         read_textures.emplace_back(
             TextureBarrier{
-                reinterpret_cast<uint64>(_view.texture),
-                _dst_state,
-                _pass_type,
-                _publish_external_state,
-                _view.mip_level,
-                _view.num_mips,
-                _view.array_layer,
-                _view.num_array
+                reinterpret_cast<uint64>(view.texture),
+                dst_state,
+                pass_type,
+                publish_external_state,
+                view.mip_level,
+                view.num_mips,
+                view.array_layer,
+                view.num_array
             }
         );
         return *this;
     }
-    BarrierCmd& WriteTexture(const TextureView& _view, ETextureState _dst_state, EPassType _pass_type) {
+    BarrierCmd& WriteTexture(const TextureView& view, ETextureState dst_state, EPassType pass_type) {
         write_textures.emplace_back(
             TextureBarrier{
-                reinterpret_cast<uint64>(_view.texture),
-                _dst_state,
-                _pass_type,
+                reinterpret_cast<uint64>(view.texture),
+                dst_state,
+                pass_type,
                 false,
-                _view.mip_level,
-                _view.num_mips,
-                _view.array_layer,
-                _view.num_array
+                view.mip_level,
+                view.num_mips,
+                view.array_layer,
+                view.num_array
             }
         );
         return *this;
     }
-    BarrierCmd& ReadBuffer(const BufferView& _view, EBufferState _dst_state, EPassType _pass_type) {
+    BarrierCmd& ReadBuffer(const BufferView& view, EBufferState dst_state, EPassType pass_type) {
         read_buffers.emplace_back(
             BufferBarrier{
-                reinterpret_cast<uint64>(_view.GetBuffer()),
-                _dst_state,
-                _pass_type,
-                _view.GetByteOffset(),
-                _view.GetByteSize()
+                reinterpret_cast<uint64>(view.GetBuffer()),
+                dst_state,
+                pass_type,
+                view.GetByteOffset(),
+                view.GetByteSize()
             }
         );
         return *this;
     }
-    BarrierCmd& WriteBuffer(const BufferView& _view, EBufferState _dst_state, EPassType _pass_type) {
+    BarrierCmd& WriteBuffer(const BufferView& view, EBufferState dst_state, EPassType pass_type) {
         write_buffers.emplace_back(
             BufferBarrier{
-                reinterpret_cast<uint64>(_view.GetBuffer()),
-                _dst_state,
-                _pass_type,
-                _view.GetByteOffset(),
-                _view.GetByteSize()
+                reinterpret_cast<uint64>(view.GetBuffer()),
+                dst_state,
+                pass_type,
+                view.GetByteOffset(),
+                view.GetByteSize()
             }
         );
         return *this;
     }
 
-    BarrierCmd& AddExplicitBarrier(const BarrierCreateInfo& _barrier) {
+    BarrierCmd& AddExplicitBarrier(const BarrierCreateInfo& barrier) {
         std::visit(
-            [this, &_barrier](const auto& _resource) {
-                using TResource = std::decay_t<decltype(_resource)>;
+            [this, &barrier](const auto& resource) {
+                using TResource = std::decay_t<decltype(resource)>;
                 if constexpr (std::is_same_v<TResource, TextureView>) {
-                    assert(_resource.GetTexture() != nullptr && "explicit texture barrier requires a texture");
+                    assert(resource.GetTexture() != nullptr && "explicit texture barrier requires a texture");
                     assert(
-                        _barrier.texture_aspects != ETextureAspectFlags::NONE &&
+                        barrier.texture_aspects != ETextureAspectFlags::NONE &&
                         "explicit texture barrier requires a non-empty aspect mask"
                     );
                     explicit_textures.emplace_back(ExplicitTextureBarrier{
-                        .handle          = reinterpret_cast<uint64>(_resource.GetTexture()),
-                        .src_state       = _barrier.src_state,
-                        .dst_state       = _barrier.dst_state,
-                        .texture_aspects = _barrier.texture_aspects,
-                        .queue_transfer  = _barrier.queue_transfer,
+                        .handle          = reinterpret_cast<uint64>(resource.GetTexture()),
+                        .src_state       = barrier.src_state,
+                        .dst_state       = barrier.dst_state,
+                        .texture_aspects = barrier.texture_aspects,
+                        .queue_transfer  = barrier.queue_transfer,
                         .publish_external_state =
-                            _barrier.publish_external_state,
-                        .mip_level       = _resource.mip_level,
-                        .mip_count       = _resource.num_mips,
-                        .array_layer     = _resource.array_layer,
-                        .array_count     = _resource.num_array,
+                            barrier.publish_external_state,
+                        .mip_level       = resource.mip_level,
+                        .mip_count       = resource.num_mips,
+                        .array_layer     = resource.array_layer,
+                        .array_count     = resource.num_array,
                     });
                 } else {
                     static_assert(std::is_same_v<TResource, BufferView>);
-                    assert(_resource.GetBuffer() != nullptr && "explicit buffer barrier requires a buffer");
+                    assert(resource.GetBuffer() != nullptr && "explicit buffer barrier requires a buffer");
                     assert(
-                        _barrier.texture_aspects == ETextureAspectFlags::NONE &&
+                        barrier.texture_aspects == ETextureAspectFlags::NONE &&
                         "buffer barriers cannot carry texture aspects"
                     );
                     explicit_buffers.emplace_back(ExplicitBufferBarrier{
-                        .handle                 = reinterpret_cast<uint64>(_resource.GetBuffer()),
-                        .src_state              = _barrier.src_state,
-                        .dst_state              = _barrier.dst_state,
-                        .queue_transfer         = _barrier.queue_transfer,
-                        .offset                 = _resource.GetByteOffset(),
-                        .byte_size              = _resource.GetByteSize(),
-                        .publish_external_state = _barrier.publish_external_state,
+                        .handle                 = reinterpret_cast<uint64>(resource.GetBuffer()),
+                        .src_state              = barrier.src_state,
+                        .dst_state              = barrier.dst_state,
+                        .queue_transfer         = barrier.queue_transfer,
+                        .offset                 = resource.GetByteOffset(),
+                        .byte_size              = resource.GetByteSize(),
+                        .publish_external_state = barrier.publish_external_state,
                     });
                 }
             },
-            _barrier.resource
+            barrier.resource
         );
         return *this;
     }

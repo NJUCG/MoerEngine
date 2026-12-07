@@ -21,7 +21,7 @@ enum class ERHIThreadRole : uint8 {
 };
 
 RENDER_API ERHIThreadRole GetCurrentRHIThreadRole() noexcept;
-RENDER_API const char*    RHIThreadRoleName(ERHIThreadRole _role) noexcept;
+RENDER_API const char*    RHIThreadRoleName(ERHIThreadRole role) noexcept;
 
 // Public blocking lifecycle calls may wait for every owned stage downstream.
 // Calling one from any stage owner can therefore form a self-join.
@@ -32,11 +32,11 @@ RENDER_API bool IsRHIBlockingCallAllowedOnCurrentThread() noexcept;
 // command-list mutation/submission and RenderDevice resource creation reject
 // access on the current thread. Explicit unsafe Prepare callbacks opt out.
 RENDER_API bool IsRHICommandAccessRestricted() noexcept;
-RENDER_API void ValidateRHICommandAccess(std::string_view _operation);
+RENDER_API void ValidateRHICommandAccess(std::string_view operation);
 
 class RENDER_API RHICommandAccessRestrictionScope final {
 public:
-    explicit RHICommandAccessRestrictionScope(bool _restricted) noexcept;
+    explicit RHICommandAccessRestrictionScope(bool restricted) noexcept;
     ~RHICommandAccessRestrictionScope();
 
     RHICommandAccessRestrictionScope(const RHICommandAccessRestrictionScope&) = delete;
@@ -50,7 +50,7 @@ private:
 
 class RENDER_API RHIThreadRoleScope final {
 public:
-    explicit RHIThreadRoleScope(ERHIThreadRole _role) noexcept;
+    explicit RHIThreadRoleScope(ERHIThreadRole role) noexcept;
     ~RHIThreadRoleScope();
 
     RHIThreadRoleScope(const RHIThreadRoleScope&) = delete;
@@ -75,8 +75,8 @@ public:
 
         Lease(const Lease&) = delete;
         Lease& operator=(const Lease&) = delete;
-        Lease(Lease&& _other) noexcept;
-        Lease& operator=(Lease&& _other) noexcept;
+        Lease(Lease&& other) noexcept;
+        Lease& operator=(Lease&& other) noexcept;
 
         [[nodiscard]] bool OwnsGate() const noexcept {
             return owner != nullptr;
@@ -86,7 +86,7 @@ public:
 
     private:
         friend class RHITransferableOwnershipGate;
-        explicit Lease(RHITransferableOwnershipGate* _owner) noexcept : owner(_owner) {}
+        explicit Lease(RHITransferableOwnershipGate* owner) noexcept : owner(owner) {}
 
         RHITransferableOwnershipGate* owner{nullptr};
     };

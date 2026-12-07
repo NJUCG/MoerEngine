@@ -71,7 +71,7 @@ static_assert(std::is_nothrow_move_constructible_v<Moer::Render::VulkanSubmissio
 static_assert(!std::is_copy_constructible_v<Moer::Render::VulkanTemporaryBufferAllocator>);
 static_assert(!std::is_move_constructible_v<Moer::Render::VulkanTemporaryBufferAllocator>);
 
-static_assert(!std::is_copy_constructible_v<Moer::Render::VkNativeQueryPool>);
+static_assert(!std::is_copy_constructible_v<Moer::Render::VulkanNativeQueryPool>);
 static_assert(!std::is_copy_constructible_v<Moer::Render::VulkanCommandQueries>);
 static_assert(!std::is_move_constructible_v<Moer::Render::VulkanCommandQueries>);
 

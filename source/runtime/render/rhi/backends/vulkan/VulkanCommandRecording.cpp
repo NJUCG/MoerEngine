@@ -44,7 +44,7 @@ bool VulkanCommandRecorder::SupportsCompiledCommands(const CmdSubmit& submit, EQ
                 if (static_cast<const CustomCmd&>(*command).CustomId() != CustomCmd::CustomCmdId::CUSTOM_DISPATCH) {
                     return false;
                 }
-                const auto& custom = static_cast<const VkCustomDispatchCmd&>(*command);
+                const auto& custom = static_cast<const VulkanCustomDispatchCmd&>(*command);
                 if (custom.GetQueueType() != queue || !custom.PreservesCompiledResourceStates()) {
                     return false;
                 }
@@ -181,43 +181,43 @@ struct VulkanCommandPreparation {
         );
     }
 
-    void Visit(const UploadBufferCmd* _cmd) {
-        auto data_span  = _cmd->Data();
-        auto tmp_buffer = temporary_buffer_allocator.AllocateUploadBuffer(_cmd->ByteSize(), 16);
+    void Visit(const UploadBufferCmd* cmd) {
+        auto data_span  = cmd->Data();
+        auto tmp_buffer = temporary_buffer_allocator.AllocateUploadBuffer(cmd->ByteSize(), 16);
         device.CopyData(tmp_buffer, data_span.data(), data_span.size_bytes());
-        _cmd->staging_buffer = tmp_buffer;
+        cmd->staging_buffer = tmp_buffer;
 
-        UploadDependency(_cmd->staging_buffer);
+        UploadDependency(cmd->staging_buffer);
     }
 
-    void Visit(const UploadTextureCmd* _cmd) {
-        const auto data_span  = _cmd->Data();
-        auto*      vk_texture = reinterpret_cast<VulkanTexture*>(_cmd->Handle());
+    void Visit(const UploadTextureCmd* cmd) {
+        const auto data_span  = cmd->Data();
+        auto*      vk_texture = reinterpret_cast<VulkanTexture*>(cmd->Handle());
         // The staging buffer can be larger than this upload's slice. Validate
         // the supplied data before allocating or copying into that slice.
-        ValidateTextureTransferDataSize(*vk_texture, _cmd->Size(), data_span.size_bytes());
+        ValidateTextureTransferDataSize(*vk_texture, cmd->Size(), data_span.size_bytes());
         auto tmp_buffer = temporary_buffer_allocator.AllocateUploadBuffer(data_span.size_bytes(), 16);
         device.CopyData(tmp_buffer, data_span.data(), data_span.size_bytes());
-        _cmd->staging_buffer = tmp_buffer;
+        cmd->staging_buffer = tmp_buffer;
 
-        UploadDependency(_cmd->staging_buffer);
+        UploadDependency(cmd->staging_buffer);
     }
 
-    void Visit(const CopyBackBufferCmd* _cmd) {
-        auto tmp_buffer      = temporary_buffer_allocator.AllocateReadbackBuffer(_cmd->ByteSize(), 16);
-        _cmd->staging_buffer = tmp_buffer;
+    void Visit(const CopyBackBufferCmd* cmd) {
+        auto tmp_buffer      = temporary_buffer_allocator.AllocateReadbackBuffer(cmd->ByteSize(), 16);
+        cmd->staging_buffer = tmp_buffer;
     }
 
-    void Visit(const CopyBackTextureCmd* _cmd) {
-        auto* vk_texture = reinterpret_cast<VulkanTexture*>(_cmd->Handle());
-        ValidateTextureTransferDataSize(*vk_texture, _cmd->Size(), _cmd->ByteSize());
-        auto tmp_buffer      = temporary_buffer_allocator.AllocateReadbackBuffer(_cmd->ByteSize(), 16);
-        _cmd->staging_buffer = tmp_buffer;
+    void Visit(const CopyBackTextureCmd* cmd) {
+        auto* vk_texture = reinterpret_cast<VulkanTexture*>(cmd->Handle());
+        ValidateTextureTransferDataSize(*vk_texture, cmd->Size(), cmd->ByteSize());
+        auto tmp_buffer      = temporary_buffer_allocator.AllocateReadbackBuffer(cmd->ByteSize(), 16);
+        cmd->staging_buffer = tmp_buffer;
     }
 
-    void Visit(const BuildAccelerationStructuresCmd* _cmd) {
-        const Array<AccelerationStructureBuildParam>& params  = _cmd->Params();
-        BufferView&                                   scratch = _cmd->Scratch();
+    void Visit(const BuildAccelerationStructuresCmd* cmd) {
+        const Array<AccelerationStructureBuildParam>& params  = cmd->Params();
+        BufferView&                                   scratch = cmd->Scratch();
         if (!scratch.GetBuffer()) {
             uint64 scratch_size      = 0;
             uint64 scratch_alignment = 256u;
@@ -234,16 +234,16 @@ struct VulkanCommandPreparation {
         }
     }
 
-    void Visit(const BarrierCmd* _cmd) {
-        if (!_cmd->HasExplicitBarriers()) {
+    void Visit(const BarrierCmd* cmd) {
+        if (!cmd->HasExplicitBarriers()) {
             throw std::invalid_argument("Vulkan requires fully specified barriers");
         }
 
-        if (_cmd->GetSrcQueue() != current_queue || _cmd->GetDstQueue() != current_queue) {
+        if (cmd->GetSrcQueue() != current_queue || cmd->GetDstQueue() != current_queue) {
             LOG_CRITICAL(
                 "Explicit BarrierCmd queue affinity mismatch: command={} "
                 "current={}",
-                static_cast<uint32>(_cmd->GetSrcQueue()),
+                static_cast<uint32>(cmd->GetSrcQueue()),
                 static_cast<uint32>(current_queue)
             );
             throw std::logic_error("explicit barrier recorded on the wrong queue");
@@ -302,7 +302,7 @@ struct VulkanCommandPreparation {
             return families;
         };
 
-        for (const ExplicitBufferBarrier& barrier : _cmd->ExplicitBuffers()) {
+        for (const ExplicitBufferBarrier& barrier : cmd->ExplicitBuffers()) {
             if (barrier.publish_external_state && barrier.src_state == barrier.dst_state &&
                 !BarrierStateWrites(barrier.src_state) && barrier.queue_transfer.phase == EBarrierQueueTransferPhase::None) {
                 continue; // Accepted export evidence only; no GPU dependency is needed.
@@ -325,7 +325,7 @@ struct VulkanCommandPreparation {
                 VulkanEnumTranslator::METoVkAccessFlags2(barrier.dst_state.access)
             );
         }
-        for (const ExplicitTextureBarrier& barrier : _cmd->ExplicitTextures()) {
+        for (const ExplicitTextureBarrier& barrier : cmd->ExplicitTextures()) {
             if (barrier.publish_external_state && barrier.src_state == barrier.dst_state &&
                 !BarrierStateWrites(barrier.src_state) && barrier.queue_transfer.phase == EBarrierQueueTransferPhase::None) {
                 continue;
@@ -639,11 +639,11 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
 }
 
 double VulkanCommandRecorder::RecordPreparedCommands(
-    VulkanPendingSubmission&                                    _pending,
-    const std::shared_ptr<const VulkanDescriptorRecordingPlan>& _descriptor_plan
+    VulkanPendingSubmission&                                    pending,
+    const std::shared_ptr<const VulkanDescriptorRecordingPlan>& descriptor_plan
 ) {
-    const CmdSubmit&      submit                   = _pending.submit;
-    VulkanCommandContext& context                  = *_pending.command_context;
+    const CmdSubmit&      submit                   = pending.submit;
+    VulkanCommandContext& context                  = *pending.command_context;
     VulkanCommandList&    command_list             = context.GetCommandList();
     const bool            has_cmd                  = !submit.cmds.empty();
     const bool            begins_profiling_frame   = submit.BeginsProfilingFrame();
@@ -654,7 +654,7 @@ double VulkanCommandRecorder::RecordPreparedCommands(
         device, context, command_list, submit.cached_args, &profiler->storage, submit.EmitsProfilingQueries()
     );
     if (has_cmd) {
-        command_list.SetDescriptorRecordingPlan(_descriptor_plan);
+        command_list.SetDescriptorRecordingPlan(descriptor_plan);
         const VkResult begin_result = command_list.Begin();
         if (begin_result != VK_SUCCESS) {
             throw VulkanCommandRecordingFailure{"command-buffer-begin-failed", begin_result};
@@ -685,7 +685,7 @@ double VulkanCommandRecorder::RecordPreparedCommands(
         command_list.BeginLabel(queue_label, queue_label_color);
     }
 
-    RecordCompiledCommands(device, context, _pending.submit, visitor, queue_type);
+    RecordCompiledCommands(device, context, pending.submit, visitor, queue_type);
     if (has_cmd) {
         if (ends_profiling_frame) {
             profiler->storage.EndProfilerSession(command_list, "Graphics Exec");
@@ -695,7 +695,7 @@ double VulkanCommandRecorder::RecordPreparedCommands(
         if (end_result != VK_SUCCESS) {
             throw VulkanCommandRecordingFailure{"command-buffer-end-failed", end_result};
         }
-        device.GetGlobalDescriptorHeap().FlushDescriptorWrites(_pending.descriptor_lease);
+        device.GetGlobalDescriptorHeap().FlushDescriptorWrites(pending.descriptor_lease);
     }
 
     if (has_cmd && complete_profiling_frame) {

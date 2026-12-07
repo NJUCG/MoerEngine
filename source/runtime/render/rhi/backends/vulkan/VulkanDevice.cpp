@@ -11,7 +11,7 @@
 #include "VulkanQueue.h"
 #include "VulkanRHIResource.h"
 #include "VulkanRaytracingResource.h"
-#include "VulkanSwapChain.h"
+#include "VulkanSwapchain.h"
 #include "VulkanTimeline.h"
 #include "misc/Types.h"
 #if MOER_VULKAN_TEST_SUPPORT
@@ -28,7 +28,7 @@
 #include "rhi/RHICommon.h"
 #include "rhi/RHIMultiview.h"
 #include "rhi/RHIResource.h"
-#include "rhi/RHIResourceInitializer.h"
+#include "rhi/RHIPipelineState.h"
 
 #include "Core.h"
 #include "shader/ShaderResourceManager.h"
@@ -60,7 +60,7 @@ VulkanDevice::VulkanDevice() : RenderDevice::Impl() {
     try {
         InitVulkanInstance();
 
-        m_gpu = SelectGpu();
+        gpu = SelectGpu();
         InitGpu();
 
         CreateDevice();
@@ -69,7 +69,7 @@ VulkanDevice::VulkanDevice() : RenderDevice::Impl() {
         CreateInternalResources();
 
 #if WITH_NRD
-        nrd_plugin = MakeUnique<Ext::VkNRDPlugin>(this);
+        nrd_plugin = MakeUnique<Ext::VulkanNrdPlugin>(this);
 #endif
         LogGpuEnvironment();
     } catch (...) {
@@ -129,9 +129,9 @@ void VulkanDevice::InitVulkanInstance() {
         return layers;
     }();
 
-    const auto& is_layer_valid = [&](std::string_view _view) {
-        if (!instance_layers.contains(_view.data())) {
-            LOG_WARNING("Layer '{}' is not supported.", _view.data());
+    const auto& is_layer_valid = [&](std::string_view view) {
+        if (!instance_layers.contains(view.data())) {
+            LOG_WARNING("Layer '{}' is not supported.", view.data());
             return false;
         }
         return true;
@@ -186,9 +186,9 @@ void VulkanDevice::InitVulkanInstance() {
         return extensions;
     }();
 
-    const auto& is_extension_supported = [&](const std::string& _ext) {
-        if (!instance_extensions.contains(_ext)) {
-            LOG_ERROR("Reqired instance extension '{}' is not supported", _ext);
+    const auto& is_extension_supported = [&](const std::string& ext) {
+        if (!instance_extensions.contains(ext)) {
+            LOG_ERROR("Reqired instance extension '{}' is not supported", ext);
             return false;
         }
         return true;
@@ -210,14 +210,14 @@ void VulkanDevice::InitVulkanInstance() {
     instance_create_info.enabledExtensionCount   = instance_extensions_loaded.size();
     instance_create_info.ppEnabledExtensionNames = instance_extensions_loaded.data();
 
-    VK_CHECK_RESULT(vkCreateInstance(&instance_create_info, nullptr, &m_instance));
-    volkLoadInstance(m_instance);
+    VK_CHECK_RESULT(vkCreateInstance(&instance_create_info, nullptr, &instance));
+    volkLoadInstance(instance);
 
     if (b_validation_layer_enabled) {
         SetupDebugUtilsMessengerEXT();
     }
     validation_layer_enabled =
-        b_validation_layer_enabled && m_debug_utils_messenger != VK_NULL_HANDLE;
+        b_validation_layer_enabled && debug_utils_messenger != VK_NULL_HANDLE;
 }
 
 /**
@@ -227,18 +227,18 @@ void VulkanDevice::InitVulkanInstance() {
     */
 VkPhysicalDevice VulkanDevice::SelectGpu() {
     uint32 gpu_count = 0;
-    VK_CHECK_RESULT(vkEnumeratePhysicalDevices(m_instance, &gpu_count, nullptr));
+    VK_CHECK_RESULT(vkEnumeratePhysicalDevices(instance, &gpu_count, nullptr));
     CHECK_ASSERT(gpu_count, "No GPU with Vulkan support found!");
 
     Array<VkPhysicalDevice> gpu_list(gpu_count);
-    VK_CHECK_RESULT(vkEnumeratePhysicalDevices(m_instance, &gpu_count, gpu_list.data()));
+    VK_CHECK_RESULT(vkEnumeratePhysicalDevices(instance, &gpu_count, gpu_list.data()));
 
     // lambda helpers
     const auto& extensions_required = VulkanInitialization::RequiredDeviceExtensions();
 
-    const auto& is_extensions_required_supported = [&](VkPhysicalDevice _gpu) {
+    const auto& is_extensions_required_supported = [&](VkPhysicalDevice gpu) {
         // 只检查 GPU 是否声明支持对应扩展，不检查 feature 结构体细节
-        auto gpu_extensions = VulkanDevice::GetGpuExtensions(_gpu);
+        auto gpu_extensions = VulkanDevice::GetGpuExtensions(gpu);
 
         for (const auto& extension : extensions_required) {
             if (!gpu_extensions.contains(extension)) {
@@ -249,8 +249,8 @@ VkPhysicalDevice VulkanDevice::SelectGpu() {
         return true;
     };
 
-    const auto& is_core_features_supported = [&](VkPhysicalDevice _gpu) {
-        auto gpu_features = VulkanDeviceFeatures::QuerySupportedFeatures(_gpu);
+    const auto& is_core_features_supported = [&](VkPhysicalDevice gpu) {
+        auto gpu_features = VulkanDeviceFeatures::QuerySupportedFeatures(gpu);
         bool ok           = gpu_features.SupportsRequiredFeatures();
         if (!ok) {
             LOG_ERROR("GPU does NOT satisfy required core Vulkan features.");
@@ -266,9 +266,9 @@ VkPhysicalDevice VulkanDevice::SelectGpu() {
     Array<SelectGpuCandidate> gpu_candidates;
     gpu_candidates.reserve(gpu_count);
 
-    for (auto* gpu : gpu_list) {
+    for (auto* candidate_gpu : gpu_list) {
         VkPhysicalDeviceProperties props{};
-        vkGetPhysicalDeviceProperties(gpu, &props);
+        vkGetPhysicalDeviceProperties(candidate_gpu, &props);
         if (props.apiVersion < k_vulkan_api_version) {
             LOG_WARNING("Skipping GPU '{}': Vulkan 1.3 or newer is required", props.deviceName);
             continue;
@@ -295,11 +295,11 @@ VkPhysicalDevice VulkanDevice::SelectGpu() {
                 LOG_ERROR("GPU Device type is invalid!");
         }
 
-        auto indices = SelectQueueFamilyIndices(gpu);
-        if (indices.IsComplete() && is_extensions_required_supported(gpu) &&
-            is_core_features_supported(gpu)) {
+        auto indices = SelectQueueFamilyIndices(candidate_gpu);
+        if (indices.IsComplete() && is_extensions_required_supported(candidate_gpu) &&
+            is_core_features_supported(candidate_gpu)) {
             priority += 100;
-            gpu_candidates.push_back(SelectGpuCandidate{gpu, priority});
+            gpu_candidates.push_back(SelectGpuCandidate{candidate_gpu, priority});
         }
     }
 
@@ -307,11 +307,11 @@ VkPhysicalDevice VulkanDevice::SelectGpu() {
         LOG_ERROR("No available GPU. Details:");
 
         // 仅在失败分支里输出调试信息：按 GPU 输出缺失的必需扩展
-        for (const auto& gpu : gpu_list) {
+        for (const auto& candidate_gpu : gpu_list) {
             VkPhysicalDeviceProperties props{};
-            vkGetPhysicalDeviceProperties(gpu, &props);
+            vkGetPhysicalDeviceProperties(candidate_gpu, &props);
 
-            auto gpu_extensions = VulkanDevice::GetGpuExtensions(gpu);
+            auto gpu_extensions = VulkanDevice::GetGpuExtensions(candidate_gpu);
 
             std::string log_msg;
             log_msg += std::string("GPU '") + props.deviceName + "':\n";
@@ -347,15 +347,15 @@ VkPhysicalDevice VulkanDevice::SelectGpu() {
      * @brief Initialize GPU, query features, properties, memory, queue family, etc.
      */
 void VulkanDevice::InitGpu() {
-    m_device_info.core_features = VulkanDeviceFeatures::QuerySupportedFeatures(m_gpu);
-    m_device_info.core_properties = VulkanCoreDeviceProperties::QueryGpuProperties(m_gpu);
+    device_info.core_features = VulkanDeviceFeatures::QuerySupportedFeatures(gpu);
+    device_info.core_properties = VulkanCoreDeviceProperties::QueryGpuProperties(gpu);
 
     // Query core memory properties
-    vkGetPhysicalDeviceMemoryProperties(m_gpu, &m_device_info.memory_properties);
+    vkGetPhysicalDeviceMemoryProperties(gpu, &device_info.memory_properties);
 
     // Select queue families, then retain their hardware properties.
-    m_device_info.queue_family_indices = SelectQueueFamilyIndices(m_gpu);
-    m_device_info.queue_family_props   = VulkanDevice::GetQueueFamilyProperties(m_gpu);
+    device_info.queue_family_indices = SelectQueueFamilyIndices(gpu);
+    device_info.queue_family_props   = VulkanDevice::GetQueueFamilyProperties(gpu);
 
     LOG_INFO("VulkanRHI: GPU initialized.");
     LOG_INFO(
@@ -363,22 +363,22 @@ void VulkanDevice::InitGpu() {
         "\n- API={}.{}.{} (0x{:x}) Driver=0x{:x} VendorId=0x{:x}."
         "\n- DeviceID=0x{:x} Type={}."
         "\n- Max Descriptor Sets Bound {}, Timestamps {}.",
-        m_device_info.core_properties.core_1_0.deviceName,
-        VK_API_VERSION_MAJOR(m_device_info.core_properties.core_1_0.apiVersion),
-        VK_API_VERSION_MINOR(m_device_info.core_properties.core_1_0.apiVersion),
-        VK_API_VERSION_PATCH(m_device_info.core_properties.core_1_0.apiVersion),
-        m_device_info.core_properties.core_1_0.apiVersion,
-        m_device_info.core_properties.core_1_0.driverVersion,
-        m_device_info.core_properties.core_1_0.vendorID,
-        m_device_info.core_properties.core_1_0.deviceID,
-        VK_TYPE_TO_STRING(VkPhysicalDeviceType, m_device_info.core_properties.core_1_0.deviceType),
-        m_device_info.core_properties.core_1_0.limits.maxBoundDescriptorSets,
-        m_device_info.core_properties.core_1_0.limits.timestampComputeAndGraphics
+        device_info.core_properties.core_1_0.deviceName,
+        VK_API_VERSION_MAJOR(device_info.core_properties.core_1_0.apiVersion),
+        VK_API_VERSION_MINOR(device_info.core_properties.core_1_0.apiVersion),
+        VK_API_VERSION_PATCH(device_info.core_properties.core_1_0.apiVersion),
+        device_info.core_properties.core_1_0.apiVersion,
+        device_info.core_properties.core_1_0.driverVersion,
+        device_info.core_properties.core_1_0.vendorID,
+        device_info.core_properties.core_1_0.deviceID,
+        VK_TYPE_TO_STRING(VkPhysicalDeviceType, device_info.core_properties.core_1_0.deviceType),
+        device_info.core_properties.core_1_0.limits.maxBoundDescriptorSets,
+        device_info.core_properties.core_1_0.limits.timestampComputeAndGraphics
     );
 }
 
 void VulkanDevice::LogGpuEnvironment() const {
-    const auto& properties = m_device_info.core_properties.core_1_0;
+    const auto& properties = device_info.core_properties.core_1_0;
     const char* device_type = "unknown";
     switch (properties.deviceType) {
         case VK_PHYSICAL_DEVICE_TYPE_OTHER:
@@ -403,7 +403,7 @@ void VulkanDevice::LogGpuEnvironment() const {
     constexpr char hex_digits[] = "0123456789abcdef";
     std::string    device_uuid;
     device_uuid.reserve(VK_UUID_SIZE * 2);
-    for (const uint8 byte : m_device_info.core_properties.core_1_1.deviceUUID) {
+    for (const uint8 byte : device_info.core_properties.core_1_1.deviceUUID) {
         device_uuid.push_back(hex_digits[byte >> 4]);
         device_uuid.push_back(hex_digits[byte & 0x0f]);
     }
@@ -429,28 +429,28 @@ void VulkanDevice::LogGpuEnvironment() const {
         VK_API_VERSION_PATCH(properties.apiVersion),
         VK_API_VERSION_VARIANT(properties.apiVersion),
         properties.apiVersion,
-        static_cast<uint32>(m_device_info.core_properties.core_1_2.driverID),
+        static_cast<uint32>(device_info.core_properties.core_1_2.driverID),
         properties.driverVersion
     );
 }
 
 void VulkanDevice::CreateDevice() {
     const uint32 graphics_family =
-        m_device_info.queue_family_indices.graphics.value();
+        device_info.queue_family_indices.graphics.value();
     const uint32 compute_family =
-        m_device_info.queue_family_indices.compute.value();
+        device_info.queue_family_indices.compute.value();
     const bool can_split_same_family_compute =
         compute_family == graphics_family &&
-        compute_family < m_device_info.queue_family_props.size() &&
-        m_device_info.queue_family_props[compute_family].queueCount >= 2;
+        compute_family < device_info.queue_family_props.size() &&
+        device_info.queue_family_props[compute_family].queueCount >= 2;
     const uint32 compute_queue_index =
         can_split_same_family_compute ? 1u : 0u;
 
     std::set<uint32> unique_family_indices = {
         graphics_family,
-        m_device_info.queue_family_indices.present.value(),
+        device_info.queue_family_indices.present.value(),
         compute_family,
-        m_device_info.queue_family_indices.transfer.value()
+        device_info.queue_family_indices.transfer.value()
     };
 
     // setup queue info
@@ -475,44 +475,44 @@ void VulkanDevice::CreateDevice() {
     device_create_info.queueCreateInfoCount = static_cast<uint32>(queue_create_infos.size());
     device_create_info.pQueueCreateInfos    = queue_create_infos.data();
 
-    VK_CHECK_RESULT(VulkanInitialization::CreateDevice(m_gpu, device_create_info, m_device_info, m_device));
-    volkLoadDevice(m_device);
-    for (const char* extension : m_device_info.enabled_extensions) {
+    VK_CHECK_RESULT(VulkanInitialization::CreateDevice(gpu, device_create_info, device_info, device));
+    volkLoadDevice(device);
+    for (const char* extension : device_info.enabled_extensions) {
         LOG_INFO("Loading Vulkan device extension: {}", extension);
     }
-    LogCooperativeSupportSummary(m_device_info.capabilities, m_device_info.optional_properties);
-    m_cooperative_extension_info =
-        BuildCooperativeExtensionInfo(m_device_info.capabilities, m_device_info.optional_properties);
+    LogCooperativeSupportSummary(device_info.capabilities, device_info.optional_properties);
+    cooperative_extension_info =
+        BuildCooperativeExtensionInfo(device_info.capabilities, device_info.optional_properties);
 
-    vkGetDeviceQueue(m_device, graphics_family, 0, &m_graphics_queue_handle);
+    vkGetDeviceQueue(device, graphics_family, 0, &graphics_queue_handle);
 
-    vkGetDeviceQueue(m_device, m_device_info.queue_family_indices.present.value(), 0, &m_present_queue_handle);
+    vkGetDeviceQueue(device, device_info.queue_family_indices.present.value(), 0, &present_queue_handle);
     vkGetDeviceQueue(
-        m_device,
+        device,
         compute_family,
         compute_queue_index,
-        &m_compute_queue_handle
+        &compute_queue_handle
     );
-    vkGetDeviceQueue(m_device, m_device_info.queue_family_indices.transfer.value(), 0, &m_transfer_queue_handle);
+    vkGetDeviceQueue(device, device_info.queue_family_indices.transfer.value(), 0, &transfer_queue_handle);
 
-    m_graphics_command_recorder = MakeUnique<VulkanCommandRecorder>(*this, EQueueType::Graphics);
-    m_compute_command_recorder  = MakeUnique<VulkanCommandRecorder>(*this, EQueueType::Compute);
-    m_copy_command_recorder     = MakeUnique<VulkanCommandRecorder>(*this, EQueueType::Copy);
+    graphics_command_recorder = MakeUnique<VulkanCommandRecorder>(*this, EQueueType::Graphics);
+    compute_command_recorder  = MakeUnique<VulkanCommandRecorder>(*this, EQueueType::Compute);
+    copy_command_recorder     = MakeUnique<VulkanCommandRecorder>(*this, EQueueType::Copy);
 
-    m_graphics_command_queue = MakeUnique<VulkanCommandQueue>(*this, EQueueType::Graphics);
-    SetResourceName(uint64(m_graphics_queue_handle), VK_OBJECT_TYPE_QUEUE, "GraphicsQueue");
-    m_compute_command_queue = MakeUnique<VulkanCommandQueue>(*this, EQueueType::Compute);
-    SetResourceName(uint64(m_compute_queue_handle), VK_OBJECT_TYPE_QUEUE, "ComputeQueue");
-    m_copy_queue = MakeUnique<VulkanCopyQueue>(*this);
-    SetResourceName(uint64(m_transfer_queue_handle), VK_OBJECT_TYPE_QUEUE, "TransferQueue");
+    graphics_command_queue = MakeUnique<VulkanCommandQueue>(*this, EQueueType::Graphics);
+    SetResourceName(uint64(graphics_queue_handle), VK_OBJECT_TYPE_QUEUE, "GraphicsQueue");
+    compute_command_queue = MakeUnique<VulkanCommandQueue>(*this, EQueueType::Compute);
+    SetResourceName(uint64(compute_queue_handle), VK_OBJECT_TYPE_QUEUE, "ComputeQueue");
+    copy_queue = MakeUnique<VulkanCopyQueue>(*this);
+    SetResourceName(uint64(transfer_queue_handle), VK_OBJECT_TYPE_QUEUE, "TransferQueue");
 
-    if (m_graphics_queue_handle == m_transfer_queue_handle) {
+    if (graphics_queue_handle == transfer_queue_handle) {
         LOG_WARNING(
             "gfx and transfer share the same VkQueue handle. "
             "Using shared host synchronization for queue operations."
         );
     }
-    if (m_compute_queue_handle == m_graphics_queue_handle) {
+    if (compute_queue_handle == graphics_queue_handle) {
         LOG_WARNING(
             "compute and gfx share the same VkQueue handle. "
             "Using shared host synchronization for queue operations."
@@ -556,14 +556,14 @@ void VulkanDevice::CreateMemoryAllocator() {
 
     alloc_create_info.vulkanApiVersion = k_vulkan_api_version;
 
-    alloc_create_info.instance         = m_instance;
-    alloc_create_info.physicalDevice   = m_gpu;
-    alloc_create_info.device           = m_device;
+    alloc_create_info.instance         = instance;
+    alloc_create_info.physicalDevice   = gpu;
+    alloc_create_info.device           = device;
     alloc_create_info.pVulkanFunctions = &vma_functions;
 
     //capable of using buffer via device address(64bit) passed to shader.
     alloc_create_info.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
-    if (m_device_info.capabilities.m_has_memory_priority) {
+    if (device_info.capabilities.has_memory_priority) {
         alloc_create_info.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
     }
 
@@ -573,10 +573,10 @@ void VulkanDevice::CreateMemoryAllocator() {
 
     // 这里的代码是应vma要求写的，需要手动设置handleTypes，以便跨graphics api使用
     std::vector<VkExternalMemoryHandleTypeFlagsKHR> handleTypes(
-        m_device_info.memory_properties.memoryTypeCount
+        device_info.memory_properties.memoryTypeCount
     );
     for (uint32 i = 0; i < handleTypes.size(); i++) {
-        if ((m_device_info.memory_properties.memoryTypes[i].propertyFlags &
+        if ((device_info.memory_properties.memoryTypes[i].propertyFlags &
              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) > 0) {
             // 只针对gpu内存，设置winn32标记位
             handleTypes[i] = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
@@ -587,7 +587,7 @@ void VulkanDevice::CreateMemoryAllocator() {
     alloc_create_info.pTypeExternalMemoryHandleTypes = handleTypes.data();
 #endif
 
-    VK_CHECK_RESULT(vmaCreateAllocator(&alloc_create_info, &m_allocator));
+    VK_CHECK_RESULT(vmaCreateAllocator(&alloc_create_info, &allocator));
 
     LOG_INFO("Vulkan Memory Allocator initialized with api version: {}.", alloc_create_info.vulkanApiVersion);
 }
@@ -624,31 +624,31 @@ void VulkanDevice::CreateDescriptorHeap() {
     const auto& ext   = GetCapabilities();
     const auto& props = GetOptionalProperties();
     descriptor_caps   = {
-        .heap   = ext.m_has_ext_descriptor_heap,
-        .buffer = ext.m_has_ext_descriptor_buffer,
+        .heap   = ext.has_ext_descriptor_heap,
+        .buffer = ext.has_ext_descriptor_buffer,
         .push =
             HasDeviceExtension(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) && !ReadPushDescriptorDisableOverride(),
         .buffer_push =
-            ext.m_has_descriptor_buffer_push && props.descriptor_buffer_properties.bufferlessPushDescriptors,
+            ext.has_descriptor_buffer_push && props.descriptor_buffer_properties.bufferlessPushDescriptors,
         .max_push_descriptors = props.push_descriptor_properties.maxPushDescriptors,
         .max_push_data        = static_cast<uint32>(props.descriptor_heap_properties.maxPushDataSize),
     };
     if (descriptor_caps.heap) {
         auto& fn           = descriptor_heap_functions;
         fn.write_resources = reinterpret_cast<PFN_vkWriteResourceDescriptorsEXT>(
-            vkGetDeviceProcAddr(m_device, "vkWriteResourceDescriptorsEXT")
+            vkGetDeviceProcAddr(device, "vkWriteResourceDescriptorsEXT")
         );
         fn.write_samplers = reinterpret_cast<PFN_vkWriteSamplerDescriptorsEXT>(
-            vkGetDeviceProcAddr(m_device, "vkWriteSamplerDescriptorsEXT")
+            vkGetDeviceProcAddr(device, "vkWriteSamplerDescriptorsEXT")
         );
         fn.bind_resources = reinterpret_cast<PFN_vkCmdBindResourceHeapEXT>(
-            vkGetDeviceProcAddr(m_device, "vkCmdBindResourceHeapEXT")
+            vkGetDeviceProcAddr(device, "vkCmdBindResourceHeapEXT")
         );
         fn.bind_samplers = reinterpret_cast<PFN_vkCmdBindSamplerHeapEXT>(
-            vkGetDeviceProcAddr(m_device, "vkCmdBindSamplerHeapEXT")
+            vkGetDeviceProcAddr(device, "vkCmdBindSamplerHeapEXT")
         );
         fn.push_data =
-            reinterpret_cast<PFN_vkCmdPushDataEXT>(vkGetDeviceProcAddr(m_device, "vkCmdPushDataEXT"));
+            reinterpret_cast<PFN_vkCmdPushDataEXT>(vkGetDeviceProcAddr(device, "vkCmdPushDataEXT"));
         descriptor_caps.heap =
             fn.write_resources && fn.write_samplers && fn.bind_resources && fn.bind_samplers && fn.push_data;
     }
@@ -659,18 +659,18 @@ void VulkanDevice::CreateDescriptorHeap() {
         descriptor_caps.push,
         descriptor_caps.buffer_push
     );
-    m_global_descriptor_heap.emplace(*this);
+    global_descriptor_heap.emplace(*this);
     LOG_INFO("VulkanRHI: Descriptor Heap initialized.");
 }
 
 void VulkanDevice::CreateInternalShaders() {
-    m_internal_shaders = MakeUnique<DeviceInternalShaders>();
-    m_internal_shaders->sd_component_shuffle =
+    internal_shaders = MakeUnique<DeviceInternalShaders>();
+    internal_shaders->sd_component_shuffle =
         ShaderManager::Get().Compute<ComponentShuffleShader>("core/utils/ShuffleBufferIndices.hlsl");
 }
 
 void VulkanDevice::DestroyInternalShaders() {
-    m_internal_shaders.reset();
+    internal_shaders.reset();
 }
 
 void VulkanDevice::CreateInternalResources() {
@@ -708,33 +708,33 @@ void VulkanDevice::CreateImmutableSamplers() {
         sampler_create_info.compareEnable = compare_function != SCF_NEVER;
 
         immutable_sampler_infos[i] = sampler_create_info;
-        VK_CHECK_RESULT(vkCreateSampler(m_device, &sampler_create_info, VK_NULL_HANDLE, &immutable_samplers[i]));
+        VK_CHECK_RESULT(vkCreateSampler(device, &sampler_create_info, VK_NULL_HANDLE, &immutable_samplers[i]));
     }
 }
 
 void VulkanDevice::DestroyImmutableSamplers() {
     for (auto& sampler : immutable_samplers) {
         if (sampler) {
-            vkDestroySampler(m_device, sampler, VK_NULL_HANDLE);
+            vkDestroySampler(device, sampler, VK_NULL_HANDLE);
             sampler = VK_NULL_HANDLE;
         }
     }
 }
 
 void VulkanDevice::DestroyDescriptorHeap() {
-    m_global_descriptor_heap.reset();
+    global_descriptor_heap.reset();
 }
 
 void VulkanDevice::Destroy() {
 #if WITH_NRD
     nrd_plugin.reset();
 #endif
-    m_compute_command_queue.reset();
-    m_graphics_command_queue.reset();
-    m_copy_queue.reset();
-    m_compute_command_recorder.reset();
-    m_graphics_command_recorder.reset();
-    m_copy_command_recorder.reset();
+    compute_command_queue.reset();
+    graphics_command_queue.reset();
+    copy_queue.reset();
+    compute_command_recorder.reset();
+    graphics_command_recorder.reset();
+    copy_command_recorder.reset();
     shutdown_sync_completed.store(
         queue_sync_complete_count.load(std::memory_order_acquire) >= 3,
         std::memory_order_release
@@ -744,27 +744,27 @@ void VulkanDevice::Destroy() {
     FlushDeferredReleases();
     DestroyInternalResources();
     FlushDeferredReleases();
-    if (m_allocator) {
-        vmaDestroyAllocator(m_allocator);
-        m_allocator = VK_NULL_HANDLE;
+    if (allocator) {
+        vmaDestroyAllocator(allocator);
+        allocator = VK_NULL_HANDLE;
     }
-    if (m_device) {
-        vkDestroyDevice(m_device, VK_NULL_HANDLE);
+    if (device) {
+        vkDestroyDevice(device, VK_NULL_HANDLE);
     }
-    m_device = VK_NULL_HANDLE;
+    device = VK_NULL_HANDLE;
 
     // The callback coalesces non-error messages. Flush before removing the
     // messenger so short-lived GPU gate processes cannot lose a final warning.
     FlushBufferedDebugMessages();
-    if (m_debug_utils_messenger != VK_NULL_HANDLE) {
+    if (debug_utils_messenger != VK_NULL_HANDLE) {
         vkDestroyDebugUtilsMessengerEXT(
-            m_instance, m_debug_utils_messenger, VK_NULL_HANDLE
+            instance, debug_utils_messenger, VK_NULL_HANDLE
         );
-        m_debug_utils_messenger = VK_NULL_HANDLE;
+        debug_utils_messenger = VK_NULL_HANDLE;
     }
-    if (m_instance != VK_NULL_HANDLE) {
-        vkDestroyInstance(m_instance, VK_NULL_HANDLE);
-        m_instance = VK_NULL_HANDLE;
+    if (instance != VK_NULL_HANDLE) {
+        vkDestroyInstance(instance, VK_NULL_HANDLE);
+        instance = VK_NULL_HANDLE;
     }
     // The VkInstanceCreateInfo pNext callback is active during instance
     // destruction even after the explicit messenger is gone.
@@ -775,16 +775,16 @@ void VulkanDevice::Destroy() {
     // Assertion failed: m_pMetadata->IsEmpty() && "Some allocations were not freed before destruction of this memory block!"
 }
 
-Set<std::string> VulkanDevice::GetGpuExtensions(VkPhysicalDevice _gpu, const char* _layer_name) {
+Set<std::string> VulkanDevice::GetGpuExtensions(VkPhysicalDevice gpu, const char* layer_name) {
     uint32   gpu_extension_count = 0;
-    VkResult result = vkEnumerateDeviceExtensionProperties(_gpu, _layer_name, &gpu_extension_count, nullptr);
+    VkResult result = vkEnumerateDeviceExtensionProperties(gpu, layer_name, &gpu_extension_count, nullptr);
     if (result != VK_SUCCESS || gpu_extension_count == 0) {
         return {};
     }
 
     Array<VkExtensionProperties> gpu_extensions(gpu_extension_count);
     result =
-        vkEnumerateDeviceExtensionProperties(_gpu, _layer_name, &gpu_extension_count, gpu_extensions.data());
+        vkEnumerateDeviceExtensionProperties(gpu, layer_name, &gpu_extension_count, gpu_extensions.data());
     if (result != VK_SUCCESS) {
         return {};
     }
@@ -796,40 +796,40 @@ Set<std::string> VulkanDevice::GetGpuExtensions(VkPhysicalDevice _gpu, const cha
     return ret;
 }
 
-TQueueFamilyPropertiesArray VulkanDevice::GetQueueFamilyProperties(VkPhysicalDevice _gpu) {
+TQueueFamilyPropertiesArray VulkanDevice::GetQueueFamilyProperties(VkPhysicalDevice gpu) {
     uint32 queue_family_count = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(_gpu, &queue_family_count, nullptr);
+    vkGetPhysicalDeviceQueueFamilyProperties(gpu, &queue_family_count, nullptr);
     assert(queue_family_count > 0);
     TQueueFamilyPropertiesArray queue_family_props(queue_family_count);
-    vkGetPhysicalDeviceQueueFamilyProperties(_gpu, &queue_family_count, queue_family_props.data());
+    vkGetPhysicalDeviceQueueFamilyProperties(gpu, &queue_family_count, queue_family_props.data());
 
     return queue_family_props;
 }
 
 static int32 FindQueueFamilyIndex(
-    std::span<const VkQueueFamilyProperties> _queue_family_props,
-    VkQueueFlags                             _required_queue_flags,
-    VkQueueFlags                             _exclude_queue_flags
+    std::span<const VkQueueFamilyProperties> queue_family_props,
+    VkQueueFlags                             required_queue_flags,
+    VkQueueFlags                             exclude_queue_flags
 ) {
-    for (uint32 i = 0; i < _queue_family_props.size(); ++i) {
-        const VkQueueFlags flags = _queue_family_props[i].queueFlags;
-        if ((flags & _required_queue_flags) == _required_queue_flags &&
-            (flags & _exclude_queue_flags) == 0) {
+    for (uint32 i = 0; i < queue_family_props.size(); ++i) {
+        const VkQueueFlags flags = queue_family_props[i].queueFlags;
+        if ((flags & required_queue_flags) == required_queue_flags &&
+            (flags & exclude_queue_flags) == 0) {
             return static_cast<int32>(i);
         }
     }
     return -1;
 }
 
-uint32 VulkanDevice::GetQueueFamilyIndex(EQueueType _type) const {
-    switch (_type) {
+uint32 VulkanDevice::GetQueueFamilyIndex(EQueueType type) const {
+    switch (type) {
 
         case EQueueType::Graphics:
-            return m_device_info.queue_family_indices.graphics.value();
+            return device_info.queue_family_indices.graphics.value();
         case EQueueType::Compute:
-            return m_device_info.queue_family_indices.compute.value();
+            return device_info.queue_family_indices.compute.value();
         case EQueueType::Copy:
-            return m_device_info.queue_family_indices.transfer.value();
+            return device_info.queue_family_indices.transfer.value();
         case EQueueType::Num: {
             break;
         }
@@ -842,34 +842,34 @@ uint32 VulkanDevice::GetQueueFamilyIndex(EQueueType _type) const {
 }
 
 uint32 VulkanDevice::GetTimestampValidBits(
-    EQueueType _queue_type
+    EQueueType queue_type
 ) const {
-    const uint32 family_index = GetQueueFamilyIndex(_queue_type);
-    return family_index < m_device_info.queue_family_props.size() ?
-               m_device_info.queue_family_props[family_index].
+    const uint32 family_index = GetQueueFamilyIndex(queue_type);
+    return family_index < device_info.queue_family_props.size() ?
+               device_info.queue_family_props[family_index].
                    timestampValidBits :
                0u;
 }
 
 VkQueueFlags VulkanDevice::GetQueueFamilyFlags(
-    EQueueType _queue_type
+    EQueueType queue_type
 ) const {
-    const uint32 family_index = GetQueueFamilyIndex(_queue_type);
-    return family_index < m_device_info.queue_family_props.size() ?
-               m_device_info.queue_family_props[family_index].queueFlags :
+    const uint32 family_index = GetQueueFamilyIndex(queue_type);
+    return family_index < device_info.queue_family_props.size() ?
+               device_info.queue_family_props[family_index].queueFlags :
                VkQueueFlags{0};
 }
 
 EVulkanTimestampQueryResetMode
 VulkanDevice::GetTimestampQueryResetMode(
-    EQueueType _queue_type,
-    uint32     _effective_valid_bits
+    EQueueType queue_type,
+    uint32     effective_valid_bits
 ) const {
-    if (_effective_valid_bits == 0) {
+    if (effective_valid_bits == 0) {
         return EVulkanTimestampQueryResetMode::Unsupported;
     }
     const VkQueueFlags queue_flags =
-        GetQueueFamilyFlags(_queue_type);
+        GetQueueFamilyFlags(queue_type);
     if ((queue_flags &
          (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) != 0) {
         return EVulkanTimestampQueryResetMode::CommandBuffer;
@@ -878,7 +878,7 @@ VulkanDevice::GetTimestampQueryResetMode(
     // vkCreateDevice. A supported hostQueryReset value is therefore also the
     // enabled value used by this native host-reset path.
     if ((queue_flags & VK_QUEUE_TRANSFER_BIT) != 0 &&
-        m_device_info.core_features.GetCore12Features().hostQueryReset ==
+        device_info.core_features.GetCore12Features().hostQueryReset ==
             VK_TRUE) {
         return EVulkanTimestampQueryResetMode::Host;
     }
@@ -887,21 +887,21 @@ VulkanDevice::GetTimestampQueryResetMode(
 
 EVulkanTimestampQueryResetMode
 VulkanDevice::GetTimestampQueryResetMode(
-    EQueueType _queue_type
+    EQueueType queue_type
 ) const {
     return GetTimestampQueryResetMode(
-        _queue_type, GetTimestampValidBits(_queue_type)
+        queue_type, GetTimestampValidBits(queue_type)
     );
 }
 
-QueueFamilyIndices VulkanDevice::SelectQueueFamilyIndices(VkPhysicalDevice _gpu) const {
+QueueFamilyIndices VulkanDevice::SelectQueueFamilyIndices(VkPhysicalDevice gpu) const {
     QueueFamilyIndices indices;
 
-    auto queue_family_props = GetQueueFamilyProperties(_gpu);
+    auto queue_family_props = GetQueueFamilyProperties(gpu);
     // AMD GPU的DMA/Transfer队列功能受限，提交包含Barrier/LayoutTransition的命令会导致DeviceLost
     // 所以如果检测到AMD GPU，就强制transfer队列 = graphics队列
     VkPhysicalDeviceProperties gpu_props{};
-    vkGetPhysicalDeviceProperties(_gpu, &gpu_props);
+    vkGetPhysicalDeviceProperties(gpu, &gpu_props);
     const bool is_amd = (gpu_props.vendorID == 0x1002);
 
     const int32 graphics = FindQueueFamilyIndex(queue_family_props, VK_QUEUE_GRAPHICS_BIT, 0);
@@ -941,30 +941,30 @@ QueueFamilyIndices VulkanDevice::SelectQueueFamilyIndices(VkPhysicalDevice _gpu)
     return indices;
 }
 
-bool VulkanDevice::HasDeviceExtension(std::string_view _ext_name) const {
-    return std::ranges::any_of(m_device_info.enabled_extensions, [&](const char* name) {
-        return name == _ext_name;
+bool VulkanDevice::HasDeviceExtension(std::string_view ext_name) const {
+    return std::ranges::any_of(device_info.enabled_extensions, [&](const char* name) {
+        return name == ext_name;
     });
 }
 
 bool VulkanDevice::IsExtensionCooperativeEnabled() const {
-    return m_device_info.capabilities.IsCooperativeInferenceEnabled();
+    return device_info.capabilities.IsCooperativeInferenceEnabled();
 }
 
 const CooperativeExtensionInfo& VulkanDevice::GetCooperativeExtensionInfo() const {
-    return m_cooperative_extension_info;
+    return cooperative_extension_info;
 }
 
 bool VulkanDevice::TryConvertCooperativeVectorMatrix(
-    const CooperativeVectorConversionDesc& _desc,
-    std::span<const byte>                  _src_data,
-    std::span<byte>                        _dst_data
+    const CooperativeVectorConversionDesc& desc,
+    std::span<const byte>                  src_data,
+    std::span<byte>                        dst_data
 ) const {
-    const auto log_error = [&](std::string_view _message) {
-        LOG_ERROR("VulkanRHI: TryConvertCooperativeVectorMatrix failed: {}", _message);
+    const auto log_error = [&](std::string_view message) {
+        LOG_ERROR("VulkanRHI: TryConvertCooperativeVectorMatrix failed: {}", message);
     };
 
-    if (!m_device_info.capabilities.IsCooperativeVectorEnabled()) {
+    if (!device_info.capabilities.IsCooperativeVectorEnabled()) {
         log_error("VK_NV_cooperative_vector is not enabled on the current device.");
         return false;
     }
@@ -972,39 +972,39 @@ bool VulkanDevice::TryConvertCooperativeVectorMatrix(
         log_error("vkConvertCooperativeVectorMatrixNV is unavailable.");
         return false;
     }
-    if (_src_data.empty() || _dst_data.empty()) {
+    if (src_data.empty() || dst_data.empty()) {
         log_error("Source and destination buffers must be non-empty.");
         return false;
     }
 
-    size_t required_dst_size = _dst_data.size_bytes();
+    size_t required_dst_size = dst_data.size_bytes();
 
     VkConvertCooperativeVectorMatrixInfoNV info{};
     info.sType               = VK_STRUCTURE_TYPE_CONVERT_COOPERATIVE_VECTOR_MATRIX_INFO_NV;
-    info.srcSize             = _src_data.size_bytes();
-    info.srcData.hostAddress = _src_data.data();
+    info.srcSize             = src_data.size_bytes();
+    info.srcData.hostAddress = src_data.data();
     info.pDstSize            = &required_dst_size;
-    info.dstData.hostAddress = _dst_data.data();
-    info.srcComponentType    = static_cast<VkComponentTypeKHR>(_desc.src_component_type);
-    info.dstComponentType    = static_cast<VkComponentTypeKHR>(_desc.dst_component_type);
-    info.numRows             = _desc.num_rows;
-    info.numColumns          = _desc.num_columns;
-    info.srcLayout           = static_cast<VkCooperativeVectorMatrixLayoutNV>(_desc.src_layout);
-    info.srcStride           = _desc.src_stride;
-    info.dstLayout           = static_cast<VkCooperativeVectorMatrixLayoutNV>(_desc.dst_layout);
-    info.dstStride           = _desc.dst_stride;
+    info.dstData.hostAddress = dst_data.data();
+    info.srcComponentType    = static_cast<VkComponentTypeKHR>(desc.src_component_type);
+    info.dstComponentType    = static_cast<VkComponentTypeKHR>(desc.dst_component_type);
+    info.numRows             = desc.num_rows;
+    info.numColumns          = desc.num_columns;
+    info.srcLayout           = static_cast<VkCooperativeVectorMatrixLayoutNV>(desc.src_layout);
+    info.srcStride           = desc.src_stride;
+    info.dstLayout           = static_cast<VkCooperativeVectorMatrixLayoutNV>(desc.dst_layout);
+    info.dstStride           = desc.dst_stride;
 
-    const VkResult result = vkConvertCooperativeVectorMatrixNV(m_device, &info);
+    const VkResult result = vkConvertCooperativeVectorMatrixNV(device, &info);
     if (result != VK_SUCCESS) {
         log_error(string_VkResult(result));
         return false;
     }
-    if (required_dst_size > _dst_data.size_bytes()) {
+    if (required_dst_size > dst_data.size_bytes()) {
         LOG_ERROR(
             "VulkanRHI: TryConvertCooperativeVectorMatrix failed: destination buffer is too small "
             "(required={} bytes, actual={} bytes).",
             required_dst_size,
-            _dst_data.size_bytes()
+            dst_data.size_bytes()
         );
         return false;
     }
@@ -1012,17 +1012,17 @@ bool VulkanDevice::TryConvertCooperativeVectorMatrix(
     return true;
 }
 
-void VulkanDevice::PopulateDebugMessengerCreateInfo(VkDebugUtilsMessengerCreateInfoEXT& _create_info) {
-    _create_info = {};
+void VulkanDevice::PopulateDebugMessengerCreateInfo(VkDebugUtilsMessengerCreateInfoEXT& create_info) {
+    create_info = {};
 
-    _create_info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
-    _create_info.messageSeverity =
+    create_info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+    create_info.messageSeverity =
         VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
         VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-    _create_info.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+    create_info.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
                                    VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
                                    VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
-    _create_info.pfnUserCallback = DebugCallback;
+    create_info.pfnUserCallback = DebugCallback;
 }
 
 void VulkanDevice::FlushDebugMessages() const {
@@ -1050,7 +1050,7 @@ void VulkanDevice::WaitIdle() {
 #if MOER_VULKAN_TEST_SUPPORT
     NotifyVulkanDeviceIdleWait(context);
 #endif
-    const VkResult               result = vkDeviceWaitIdle(m_device);
+    const VkResult               result = vkDeviceWaitIdle(device);
     if (result != VK_SUCCESS) {
         if (TryBeginFirstFault(result)) {
             PublishFirstFaultLocked(context, result, false, false);
@@ -1065,32 +1065,32 @@ void VulkanDevice::SetupDebugUtilsMessengerEXT() {
     VkDebugUtilsMessengerCreateInfoEXT debug_utils_messenger_create_info{};
     PopulateDebugMessengerCreateInfo(debug_utils_messenger_create_info);
     VK_CHECK_RESULT(vkCreateDebugUtilsMessengerEXT(
-        m_instance, &debug_utils_messenger_create_info, nullptr, &m_debug_utils_messenger
+        instance, &debug_utils_messenger_create_info, nullptr, &debug_utils_messenger
     ));
 }
 
-CommandQueue& VulkanDevice::GetCommandQueue(EQueueType _type) {
+CommandQueue& VulkanDevice::GetCommandQueue(EQueueType type) {
 
-    switch (_type) {
+    switch (type) {
         case EQueueType::Graphics:
-            return *m_graphics_command_queue;
+            return *graphics_command_queue;
         case EQueueType::Compute:
-            return *m_compute_command_queue;
+            return *compute_command_queue;
         case EQueueType::Copy:
         default:
             assert(false && "Unknown queue type.");
     }
-    return *m_graphics_command_queue;
+    return *graphics_command_queue;
 }
 
-VulkanCommandRecorder& VulkanDevice::GetCommandRecorder(EQueueType _type) {
-    switch (_type) {
+VulkanCommandRecorder& VulkanDevice::GetCommandRecorder(EQueueType type) {
+    switch (type) {
         case EQueueType::Graphics:
-            return *m_graphics_command_recorder;
+            return *graphics_command_recorder;
         case EQueueType::Compute:
-            return *m_compute_command_recorder;
+            return *compute_command_recorder;
         case EQueueType::Copy:
-            return *m_copy_command_recorder;
+            return *copy_command_recorder;
         default:
             throw std::invalid_argument("Unsupported Vulkan command recorder queue type");
     }
@@ -1099,11 +1099,11 @@ VulkanCommandRecorder& VulkanDevice::GetCommandRecorder(EQueueType _type) {
 RHIQueueTopology VulkanDevice::GetQueueTopology() const {
     const uint32 graphics_native_id = 0;
     const uint32 compute_native_id =
-        m_compute_queue_handle == m_graphics_queue_handle ? graphics_native_id : 1u;
+        compute_queue_handle == graphics_queue_handle ? graphics_native_id : 1u;
     const uint32 copy_native_id =
-        m_transfer_queue_handle == m_graphics_queue_handle ?
+        transfer_queue_handle == graphics_queue_handle ?
             graphics_native_id :
-        m_transfer_queue_handle == m_compute_queue_handle ?
+        transfer_queue_handle == compute_queue_handle ?
             compute_native_id :
             compute_native_id + 1;
 
@@ -1111,49 +1111,49 @@ RHIQueueTopology VulkanDevice::GetQueueTopology() const {
         .graphics = RHIQueueBinding{
             EQueueType::Graphics,
             graphics_native_id,
-            m_device_info.queue_family_indices.graphics.value(),
+            device_info.queue_family_indices.graphics.value(),
         },
         .compute = RHIQueueBinding{
             EQueueType::Compute,
             compute_native_id,
-            m_device_info.queue_family_indices.compute.value(),
+            device_info.queue_family_indices.compute.value(),
         },
         .copy = RHIQueueBinding{
             EQueueType::Copy,
             copy_native_id,
-            m_device_info.queue_family_indices.transfer.value(),
+            device_info.queue_family_indices.transfer.value(),
         },
     };
 }
 
 CopyQueue& VulkanDevice::GetCopyQueue() {
-    return *m_copy_queue;
+    return *copy_queue;
 }
 
 TextureRef VulkanDevice::CreateTexture(
-    std::string_view  _name,
+    std::string_view  name,
     const TextureInfo& _info
 ) {
     TextureInfo info = _info;
     if (!info.debug_name.has_value()) {
-        info.debug_name = std::string(_name);
+        info.debug_name = std::string(name);
     }
     return TextureRef{MoerNew(VulkanTexture)(info, this)};
 }
 
 BufferRef VulkanDevice::CreateBuffer(
-    std::string_view  _name,
-    uint32            _element_cnt,
-    uint32            _byte_stride,
-    EBufferUsageFlags _usage,
-    EPixelFormat      _format
+    std::string_view  name,
+    uint32            element_cnt,
+    uint32            byte_stride,
+    EBufferUsageFlags usage,
+    EPixelFormat      format
 ) {
-    BufferInfo info{_element_cnt, _byte_stride, _usage, _format};
-    return BufferRef{MoerNew(VulkanBuffer)(_name, info, *this)};
+    BufferInfo info{element_cnt, byte_stride, usage, format};
+    return BufferRef{MoerNew(VulkanBuffer)(name, info, *this)};
 }
 
-BindlessArrayRef VulkanDevice::CreateBindlessArray(uint32 _max_size) {
-    return MoerNew(VulkanBindlessArray)(this, _max_size);
+BindlessArrayRef VulkanDevice::CreateBindlessArray(uint32 max_size) {
+    return MoerNew(VulkanBindlessArray)(this, max_size);
 }
 
 FenceRef VulkanDevice::CreateFence() {
@@ -1162,8 +1162,8 @@ FenceRef VulkanDevice::CreateFence() {
 
 #pragma region[ raytracing ]
 
-RaytracingGeometryRef VulkanDevice::CreateRaytracingGeometry(const RaytracingGeometryInfo& _info) {
-    return RaytracingGeometryRef{MoerNew(VulkanRaytracingGeometry)(_info, this)};
+RaytracingGeometryRef VulkanDevice::CreateRaytracingGeometry(const RaytracingGeometryInfo& info) {
+    return RaytracingGeometryRef{MoerNew(VulkanRaytracingGeometry)(info, this)};
 }
 
 RaytracingSceneRef VulkanDevice::CreateRaytracingScene() {
@@ -1172,12 +1172,12 @@ RaytracingSceneRef VulkanDevice::CreateRaytracingScene() {
 
 #pragma endregion
 
-SwapchainRef VulkanDevice::CreateSwapchain(const SwapchainCreateInfo& _info) {
-    return SwapchainRef{MoerNew(VkSwapchain)(*this, _info)};
+SwapchainRef VulkanDevice::CreateSwapchain(const SwapchainCreateInfo& info) {
+    return SwapchainRef{MoerNew(VulkanSwapchain)(*this, info)};
 }
 
-void VulkanDevice::EnqueueDeferredRelease(RHIResource* _object) {
-    deferred_release_queue.Push(_object);
+void VulkanDevice::EnqueueDeferredRelease(RHIResource* object) {
+    deferred_release_queue.Push(object);
 }
 
 void VulkanDevice::FlushDeferredReleases() {
@@ -1188,17 +1188,17 @@ void VulkanDevice::FlushDeferredReleases() {
     }
 }
 
-VkSampler VulkanDevice::GetSampler(Sampler _sampler) const {
-    return immutable_samplers[GetSamplerIndex(_sampler)];
+VkSampler VulkanDevice::GetSampler(Sampler sampler) const {
+    return immutable_samplers[GetSamplerIndex(sampler)];
 }
 
-void VulkanDevice::SetResourceName(uint64 _handle, VkObjectType _type, const std::string_view _name) {
+void VulkanDevice::SetResourceName(uint64 handle, VkObjectType type, const std::string_view name) {
 
     VkDebugUtilsObjectNameInfoEXT name_info{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
-    name_info.objectType   = _type;
-    name_info.objectHandle = _handle;
-    name_info.pObjectName  = _name.data();
-    vkSetDebugUtilsObjectNameEXT(m_device, &name_info);
+    name_info.objectType   = type;
+    name_info.objectHandle = handle;
+    name_info.pObjectName  = name.data();
+    vkSetDebugUtilsObjectNameEXT(device, &name_info);
 }
 
 RuntimePlugin* VulkanDevice::LoadPlugin(std::string_view name) {
@@ -1210,16 +1210,16 @@ RuntimePlugin* VulkanDevice::LoadPlugin(std::string_view name) {
     return nullptr;
 }
 
-void VulkanDevice::CopyData(const BufferView& _dst, const void* _data, uint64 _size) {
-    auto* buffer = ResourceCast(_dst.buffer);
+void VulkanDevice::CopyData(const BufferView& dst, const void* data, uint64 size) {
+    auto* buffer = ResourceCast(dst.buffer);
     VK_CHECK_RESULT(
-        vmaCopyMemoryToAllocation(m_allocator, _data, buffer->GetAllocation(), _dst.GetByteOffset(), _size)
+        vmaCopyMemoryToAllocation(allocator, data, buffer->GetAllocation(), dst.GetByteOffset(), size)
     );
 }
-void VulkanDevice::CopyData(void* _dst, const BufferView& _src, uint64 _size) {
-    auto* buffer = ResourceCast(_src.buffer);
+void VulkanDevice::CopyData(void* dst, const BufferView& src, uint64 size) {
+    auto* buffer = ResourceCast(src.buffer);
     VK_CHECK_RESULT(
-        vmaCopyAllocationToMemory(m_allocator, buffer->GetAllocation(), _src.GetByteOffset(), _dst, _size)
+        vmaCopyAllocationToMemory(allocator, buffer->GetAllocation(), src.GetByteOffset(), dst, size)
     );
 }
 

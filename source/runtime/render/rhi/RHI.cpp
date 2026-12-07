@@ -1,7 +1,7 @@
 #include "rhi/RHI.h"
 #include "Core.h"
 #include "PixelFormat.h"
-#include "RHIImpl.h"
+#include "RHIDeviceImpl.h"
 #if defined(_WIN32)
 #include "rhi/backends/d3d12/D3D12Device.h"
 #endif
@@ -25,9 +25,9 @@ namespace Moer::Render {
 
 #if defined(_WIN32)
 template<>
-D3D12RHIConfig ResolveConfigAs(const DeviceInitInfo& _info) {
+D3D12RHIConfig ResolveConfigAs(const DeviceInitInfo& info) {
     MOER_ASSERT(
-        _info.rhi_type == ERHIType::D3D12,
+        info.rhi_type == ERHIType::D3D12,
         "ResolveConfigAs<D3D12RHIConfig> requires D3D12"
     );
 
@@ -46,14 +46,14 @@ RenderDevice& RenderDevice::Get() {
 bool RenderDevice::IsInitialized() {
     return Get().impl != nullptr;
 }
-void RenderDevice::Init(DeviceInitInfo&& _info) {
+void RenderDevice::Init(DeviceInitInfo&& info) {
     try {
-        switch (_info.rhi_type) {
+        switch (info.rhi_type) {
             case ERHIType::Vulkan:
 #if defined(__APPLE__)
                 throw std::runtime_error("Vulkan backend is not built on macOS; select Metal when available");
 #else
-                if (_info.rhi_api_version != "1.3") {
+                if (info.rhi_api_version != "1.3") {
                     throw std::invalid_argument("The Vulkan backend only supports API version 1.3");
                 }
                 Get().impl =
@@ -63,7 +63,7 @@ void RenderDevice::Init(DeviceInitInfo&& _info) {
 #if defined(_WIN32)
             case ERHIType::D3D12:
                 Get().impl =
-                    std::move(UniquePtr<Impl>(MoerNew(D3D12Device)(ResolveConfigAs<D3D12RHIConfig>(_info))));
+                    std::move(UniquePtr<Impl>(MoerNew(D3D12Device)(ResolveConfigAs<D3D12RHIConfig>(info))));
                 //LOG_ERROR("D3D12 is not supported yet");
                 break;
 #else
@@ -78,8 +78,8 @@ void RenderDevice::Init(DeviceInitInfo&& _info) {
                 throw std::runtime_error("Metal backend is only available on macOS");
 #endif
         }
-        Get().rhi_type = _info.rhi_type;
-        RHIExecutor::StartUp(_info.submission_batch_window);
+        Get().rhi_type = info.rhi_type;
+        RHIExecutor::StartUp(info.submission_batch_window);
         Get().impl->PostInit();
     } catch (...) {
         RHIExecutor::ShutDown();
@@ -95,8 +95,8 @@ void RenderDevice::Dispose() {
     RenderGraphResourcePool::Global().Reset();
     Get().impl.reset();
 }
-CommandQueue& RenderDevice::GetCommandQueue(EQueueType _type) {
-    return Get().impl->GetCommandQueue(_type);
+CommandQueue& RenderDevice::GetCommandQueue(EQueueType type) {
+    return Get().impl->GetCommandQueue(type);
 }
 
 CopyQueue& RenderDevice::GetCopyQueue() {

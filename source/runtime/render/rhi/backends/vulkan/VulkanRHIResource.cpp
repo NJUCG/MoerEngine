@@ -23,9 +23,9 @@ VmaAllocationCreateFlags GetBufferAllocationFlags(EBufferUsageFlags flags) {
     return 0;
 }
 
-uint64 EncodeViewKey(uint32 _mip_level, uint32 _mip_cnt, uint32 _base_layer, uint32 _layer_cnt) {
-    return ((uint64)_mip_level) | ((uint64)_mip_cnt << 16) | ((uint64)_base_layer << 32) |
-           ((uint64)_layer_cnt << 48);
+uint64 EncodeViewKey(uint32 mip_level, uint32 mip_cnt, uint32 base_layer, uint32 layer_cnt) {
+    return ((uint64)mip_level) | ((uint64)mip_cnt << 16) | ((uint64)base_layer << 32) |
+           ((uint64)layer_cnt << 48);
 }
 
 void ValidateImageFormatSupport(VkPhysicalDevice gpu, const VkImageCreateInfo& image_info) {
@@ -62,27 +62,27 @@ void ValidateImageFormatSupport(VkPhysicalDevice gpu, const VkImageCreateInfo& i
 } // namespace
 
 VulkanBuffer::~VulkanBuffer() {
-    if (m_alloc.buffer != VK_NULL_HANDLE && m_alloc.alloc != VK_NULL_HANDLE) {
-        vmaDestroyBuffer(m_device->GetVmaAllocator(), m_alloc.buffer, m_alloc.alloc);
+    if (allocation.buffer != VK_NULL_HANDLE && allocation.alloc != VK_NULL_HANDLE) {
+        vmaDestroyBuffer(device->GetVmaAllocator(), allocation.buffer, allocation.alloc);
     }
 
     for (uint32 i = 0; i < 4; ++i) {
-        for (const auto& idx : m_descriptor_cache_slots[i]) {
-            m_device->GetGlobalDescriptorHeap().FreeBufferDescriptorSlot(idx.second);
+        for (const auto& idx : descriptor_cache_slots[i]) {
+            device->GetGlobalDescriptorHeap().FreeBufferDescriptorSlot(idx.second);
         }
     }
 }
 
-VulkanBuffer::VulkanBuffer(std::string_view _name, const BufferInfo& _info, VulkanDevice& _device) :
+VulkanBuffer::VulkanBuffer(std::string_view name, const BufferInfo& info, VulkanDevice& device) :
     VulkanBuffer(
-        _name,
-        _info,
-        _device,
+        name,
+        info,
+        device,
         VulkanBufferAllocationInfo{
-            .vk_usage = VulkanEnumTranslator::METoVKBufferUsageFlags(_info.usage) |
+            .vk_usage = VulkanEnumTranslator::METoVKBufferUsageFlags(info.usage) |
                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-            .allocation_flags     = GetBufferAllocationFlags(_info.usage),
+            .allocation_flags     = GetBufferAllocationFlags(info.usage),
         }
     ) {}
 
@@ -93,7 +93,7 @@ VulkanBuffer::VulkanBuffer(
     const VulkanBufferAllocationInfo& _allocation_info
 ) :
     Buffer(_info),
-    m_device(&_device) {
+    device(&_device) {
     if (_info.size == 0 || _info.stride == 0) {
         throw std::invalid_argument("Vulkan buffer size and stride must be nonzero");
     }
@@ -134,8 +134,8 @@ VulkanBuffer::VulkanBuffer(
         &buffer_info,
         &allocation_info,
         _allocation_info.min_alignment,
-        &m_alloc.buffer,
-        &m_alloc.alloc,
+        &allocation.buffer,
+        &allocation.alloc,
         nullptr
     );
     if (result != VK_SUCCESS) {
@@ -152,52 +152,52 @@ VulkanBuffer::VulkanBuffer(
         if ((_allocation_info.vk_usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0) {
             const VkBufferDeviceAddressInfo address_info{
                 .sType  = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
-                .buffer = m_alloc.buffer,
+                .buffer = allocation.buffer,
             };
-            m_device_address = vkGetBufferDeviceAddress(_device.GetDevice(), &address_info);
+            device_address = vkGetBufferDeviceAddress(_device.GetDevice(), &address_info);
         }
         SetName(_name);
     } catch (...) {
-        vmaDestroyBuffer(_device.GetVmaAllocator(), m_alloc.buffer, m_alloc.alloc);
-        m_alloc = {};
+        vmaDestroyBuffer(_device.GetVmaAllocator(), allocation.buffer, allocation.alloc);
+        allocation = {};
         throw;
     }
 }
 
 uint64 VulkanBuffer::DeviceAddress() const {
-    return m_device_address;
+    return device_address;
 }
 
-VulkanBufferDescriptorCacheSlots& VulkanBuffer::GetDescriptorCacheSlots(VkDescriptorType _type) {
-    switch (_type) {
+VulkanBufferDescriptorCacheSlots& VulkanBuffer::GetDescriptorCacheSlots(VkDescriptorType type) {
+    switch (type) {
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-            return m_descriptor_cache_slots[0];
+            return descriptor_cache_slots[0];
         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-            return m_descriptor_cache_slots[1];
+            return descriptor_cache_slots[1];
         case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-            return m_descriptor_cache_slots[2];
+            return descriptor_cache_slots[2];
         case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-            return m_descriptor_cache_slots[3];
+            return descriptor_cache_slots[3];
         default:
             throw std::invalid_argument("unsupported buffer descriptor cache type");
     }
 }
 
 void VulkanBuffer::Destroy() {
-    m_device->EnqueueDeferredRelease(this);
+    device->EnqueueDeferredRelease(this);
 }
 
-void VulkanBuffer::SetName(const std::string_view _name) {
-    debug_name = _name;
-    m_device->SetResourceName(uint64(m_alloc.buffer), VK_OBJECT_TYPE_BUFFER, _name);
+void VulkanBuffer::SetName(const std::string_view name) {
+    debug_name = name;
+    device->SetResourceName(uint64(allocation.buffer), VK_OBJECT_TYPE_BUFFER, name);
 }
 
 VulkanTexture::VulkanTexture(const TextureInfo& _info, VulkanDevice* _device, VkImage _image) :
     Texture(_info),
-    m_device(_device) {
+    device(_device) {
     if (_image != VK_NULL_HANDLE) {
-        m_alloc.image = _image;
-        m_alloc.alloc = {};
+        allocation.image = _image;
+        allocation.alloc = {};
         return;
     }
     // 验证 texture 参数
@@ -235,9 +235,9 @@ VulkanTexture::VulkanTexture(const TextureInfo& _info, VulkanDevice* _device, Vk
     alloc_create_info.flags = 0;
     alloc_create_info.usage = VMA_MEMORY_USAGE_AUTO;
 
-    VmaAllocator allocator = m_device->GetVmaAllocator();
+    VmaAllocator allocator = device->GetVmaAllocator();
     VkResult     result    = vmaCreateImage(
-        allocator, &image_create_info, &alloc_create_info, &m_alloc.image, &m_alloc.alloc, nullptr
+        allocator, &image_create_info, &alloc_create_info, &allocation.image, &allocation.alloc, nullptr
     );
     if (result != VK_SUCCESS) {
         std::string texture_name = _info.debug_name.has_value() ? _info.debug_name->c_str() : "Unknown";
@@ -261,28 +261,28 @@ VulkanTexture::VulkanTexture(const TextureInfo& _info, VulkanDevice* _device, Vk
     try {
         SetName(_info.debug_name.value_or("UserTexture"));
     } catch (...) {
-        vmaDestroyImage(allocator, m_alloc.image, m_alloc.alloc);
-        m_alloc = {};
+        vmaDestroyImage(allocator, allocation.image, allocation.alloc);
+        allocation = {};
         throw;
     }
 }
 
-VkImageView VulkanTexture::GetView(uint32 _mip_level, uint32 _mip_cnt, uint32 _base_layer, uint32 _layer_cnt) {
-    const VkImageViewType view_type = GetDimension() == ETextureDimension::TEX_CUBE && _layer_cnt == 1 ?
+VkImageView VulkanTexture::GetView(uint32 mip_level, uint32 mip_cnt, uint32 base_layer, uint32 layer_cnt) {
+    const VkImageViewType view_type = GetDimension() == ETextureDimension::TEX_CUBE && layer_cnt == 1 ?
                                           VK_IMAGE_VIEW_TYPE_2D :
                                           VulkanEnumTranslator::METoVKImageViewType(GetDimension());
-    return GetOrCreateView(m_views, view_type, _mip_level, _mip_cnt, _base_layer, _layer_cnt);
+    return GetOrCreateView(views, view_type, mip_level, mip_cnt, base_layer, layer_cnt);
 }
 
 VkImageView
-VulkanTexture::GetAttachmentView(uint32 _mip_level, uint32 _mip_cnt, uint32 _base_layer, uint32 _layer_cnt) {
-    const bool requires_attachment_view = _layer_cnt > 1 || GetDimension() == ETextureDimension::TEX_CUBE ||
+VulkanTexture::GetAttachmentView(uint32 mip_level, uint32 mip_cnt, uint32 base_layer, uint32 layer_cnt) {
+    const bool requires_attachment_view = layer_cnt > 1 || GetDimension() == ETextureDimension::TEX_CUBE ||
                                           GetDimension() == ETextureDimension::TEX_CUBE_ARRAY;
     if (!requires_attachment_view) {
-        return GetView(_mip_level, _mip_cnt, _base_layer, _layer_cnt);
+        return GetView(mip_level, mip_cnt, base_layer, layer_cnt);
     }
-    const VkImageViewType view_type = _layer_cnt == 1 ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-    return GetOrCreateView(m_attachment_views, view_type, _mip_level, _mip_cnt, _base_layer, _layer_cnt);
+    const VkImageViewType view_type = layer_cnt == 1 ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    return GetOrCreateView(attachment_views, view_type, mip_level, mip_cnt, base_layer, layer_cnt);
 }
 
 VkImageView VulkanTexture::GetOrCreateView(
@@ -293,7 +293,7 @@ VkImageView VulkanTexture::GetOrCreateView(
     uint32                             base_layer,
     uint32                             layer_count
 ) {
-    std::lock_guard<std::mutex> lock(m_views_mutex);
+    std::lock_guard<std::mutex> lock(views_mutex);
     const uint64                key = EncodeViewKey(mip_level, mip_count, base_layer, layer_count);
     const auto                  it  = cache.find(key);
     if (it != cache.end()) {
@@ -301,7 +301,7 @@ VkImageView VulkanTexture::GetOrCreateView(
     }
 
     VkImageViewCreateInfo view_info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    view_info.image      = m_alloc.image;
+    view_info.image      = allocation.image;
     view_info.viewType   = view_type;
     view_info.format     = VulkanEnumTranslator::METoVKFormat(GetFormat());
     view_info.components = {
@@ -319,7 +319,7 @@ VkImageView VulkanTexture::GetOrCreateView(
     };
 
     VkImageView    view   = VK_NULL_HANDLE;
-    const VkResult result = vkCreateImageView(m_device->GetDevice(), &view_info, nullptr, &view);
+    const VkResult result = vkCreateImageView(device->GetDevice(), &view_info, nullptr, &view);
     if (result != VK_SUCCESS) {
         throw std::runtime_error(
             std::format("failed to create Vulkan image view (VkResult {})", int(result))
@@ -328,16 +328,16 @@ VkImageView VulkanTexture::GetOrCreateView(
     try {
         cache.emplace(key, view);
     } catch (...) {
-        vkDestroyImageView(m_device->GetDevice(), view, nullptr);
+        vkDestroyImageView(device->GetDevice(), view, nullptr);
         throw;
     }
     return view;
 }
 
-uint32 VulkanTexture::GetMipByteSize(uint32 _mip_level) const {
-    uint32       mip_width  = std::max(1u, GetWidth() >> _mip_level);
-    uint32       mip_height = std::max(1u, GetHeight() >> _mip_level);
-    uint32       mip_depth  = std::max(1u, GetDepth() >> _mip_level);
+uint32 VulkanTexture::GetMipByteSize(uint32 mip_level) const {
+    uint32       mip_width  = std::max(1u, GetWidth() >> mip_level);
+    uint32       mip_height = std::max(1u, GetHeight() >> mip_level);
+    uint32       mip_depth  = std::max(1u, GetDepth() >> mip_level);
     const uint64 byte_size  = GetSizeFromPixelFormat(GetFormat(), uint3{mip_width, mip_height, mip_depth});
     MOER_ASSERT(
         byte_size <= std::numeric_limits<uint32>::max(), "Texture mip size exceeds uint: {}", byte_size
@@ -348,32 +348,32 @@ uint32 VulkanTexture::GetMipByteSize(uint32 _mip_level) const {
 VulkanTexture::~VulkanTexture() {
     //destroy image views
     {
-        std::lock_guard<std::mutex> lock(m_views_mutex);
-        for (auto& [key, view] : m_views) {
-            vkDestroyImageView(m_device->GetDevice(), view, VK_NULL_HANDLE);
+        std::lock_guard<std::mutex> lock(views_mutex);
+        for (auto& [key, view] : views) {
+            vkDestroyImageView(device->GetDevice(), view, VK_NULL_HANDLE);
         }
-        m_views.clear();
-        for (auto& [key, view] : m_attachment_views) {
-            vkDestroyImageView(m_device->GetDevice(), view, VK_NULL_HANDLE);
+        views.clear();
+        for (auto& [key, view] : attachment_views) {
+            vkDestroyImageView(device->GetDevice(), view, VK_NULL_HANDLE);
         }
-        m_attachment_views.clear();
+        attachment_views.clear();
     }
-    if (m_alloc.image != VK_NULL_HANDLE && m_alloc.alloc != VK_NULL_HANDLE) {
-        vmaDestroyImage(m_device->GetVmaAllocator(), m_alloc.image, m_alloc.alloc);
+    if (allocation.image != VK_NULL_HANDLE && allocation.alloc != VK_NULL_HANDLE) {
+        vmaDestroyImage(device->GetVmaAllocator(), allocation.image, allocation.alloc);
     }
     //free descriptors
-    for (auto& [key, desc] : m_descriptor_cache_slots) {
-        m_device->GetGlobalDescriptorHeap().FreeImageDescriptorSlot(desc);
+    for (auto& [key, desc] : descriptor_cache_slots) {
+        device->GetGlobalDescriptorHeap().FreeImageDescriptorSlot(desc);
     }
 }
 
 void VulkanTexture::Destroy() {
-    m_device->EnqueueDeferredRelease(this);
+    device->EnqueueDeferredRelease(this);
 }
 
-void VulkanTexture::SetName(const std::string_view _name) {
-    debug_name = _name;
-    m_device->SetResourceName(uint64(m_alloc.image), VK_OBJECT_TYPE_IMAGE, _name);
+void VulkanTexture::SetName(const std::string_view name) {
+    debug_name = name;
+    device->SetResourceName(uint64(allocation.image), VK_OBJECT_TYPE_IMAGE, name);
 }
 
 } // namespace Moer::Render

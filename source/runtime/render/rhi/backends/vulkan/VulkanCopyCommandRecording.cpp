@@ -14,40 +14,40 @@
 
 namespace Moer::Render {
 
-void VulkanCommandRecorder::RecordCopy(VulkanPendingSubmission& _pending) noexcept {
+void VulkanCommandRecorder::RecordCopy(VulkanPendingSubmission& pending) noexcept {
     assert(GetCurrentRHIThreadRole() == ERHIThreadRole::Translate);
     assert(queue_type == EQueueType::Copy);
-    assert(_pending.execution_lease.OwnsGate());
-    if (_pending.submission_outcome.has_value()) {
+    assert(pending.execution_lease.OwnsGate());
+    if (pending.submission_outcome.has_value()) {
         return;
     }
     try {
-        _pending.resource_state_program = VulkanResourceStateValidator::Compile(_pending.submit);
+        pending.resource_state_program = VulkanResourceStateValidator::Compile(pending.submit);
         if (device.IsFaulted()) {
             device.RecordRejectedSubmit();
-            _pending.submission_outcome = VulkanOperationResult{EVulkanOperationStatus::Rejected, device.GetFirstFaultResult()};
+            pending.submission_outcome = VulkanOperationResult{EVulkanOperationStatus::Rejected, device.GetFirstFaultResult()};
             return;
         }
 
-        auto reject_before_native_record = [&](const VulkanOperationResult& _outcome,
-                                               std::string_view             _reason) {
+        auto reject_before_native_record = [&](const VulkanOperationResult& outcome,
+                                               std::string_view             reason) {
             try {
                 LOG_ERROR(
                     "[RHIExecutor][Vulkan] Copy rejected before native "
                     "record: timeline={} reason={} VkResult={}",
-                    _pending.timeline,
-                    _reason,
-                    static_cast<int32>(_outcome.result)
+                    pending.timeline,
+                    reason,
+                    static_cast<int32>(outcome.result)
                 );
             } catch (...) {
             }
             device.RecordRejectedSubmit();
-            _pending.submission_outcome    = _outcome;
-            _pending.recoverable_rejection = _outcome.status == EVulkanOperationStatus::Rejected &&
-                                             !device.IsFaulted() && _outcome.result != VK_ERROR_DEVICE_LOST;
+            pending.submission_outcome    = outcome;
+            pending.recoverable_rejection = outcome.status == EVulkanOperationStatus::Rejected &&
+                                             !device.IsFaulted() && outcome.result != VK_ERROR_DEVICE_LOST;
         };
 
-        if (!SupportsCompiledCommands(_pending.submit, EQueueType::Copy)) {
+        if (!SupportsCompiledCommands(pending.submit, EQueueType::Copy)) {
             reject_before_native_record(
                 {EVulkanOperationStatus::Rejected, VK_ERROR_FEATURE_NOT_PRESENT},
                 "Copy submission requires compiled commands and explicit barriers"
@@ -58,7 +58,7 @@ void VulkanCommandRecorder::RecordCopy(VulkanPendingSubmission& _pending) noexce
         size_t               timestamp_query_slot_count = 0;
         Array<uint64>        open_timestamp_queries{};
         UnorderedSet<uint64> seen_timestamp_queries{};
-        for (const UniquePtr<Command>& command : _pending.submit.cmds) {
+        for (const UniquePtr<Command>& command : pending.submit.cmds) {
             if (!command || command->Type() != Command::EType::Query) {
                 continue;
             }
@@ -72,10 +72,10 @@ void VulkanCommandRecorder::RecordCopy(VulkanPendingSubmission& _pending) noexce
                 return;
             }
             const bool token_owned_by_submit = std::any_of(
-                _pending.submit.query_tokens.begin(),
-                _pending.submit.query_tokens.end(),
-                [&query](const QueryToken& _token) {
-                    return _token.Valid() && _token.Id() == query.Token().Id() && _token.Kind() == QueryKind::Timestamp;
+                pending.submit.query_tokens.begin(),
+                pending.submit.query_tokens.end(),
+                [&query](const QueryToken& token) {
+                    return token.Valid() && token.Id() == query.Token().Id() && token.Kind() == QueryKind::Timestamp;
                 }
             );
             if (!token_owned_by_submit) {
@@ -140,8 +140,8 @@ void VulkanCommandRecorder::RecordCopy(VulkanPendingSubmission& _pending) noexce
         const bool suppress_timestamp_queries =
             timestamp_query_slot_count != 0 && timestamp_reset_mode == EVulkanTimestampQueryResetMode::Unsupported;
 
-        _pending.command_context              = AcquireContext();
-        VulkanCommandContext& command_context = *_pending.command_context;
+        pending.command_context              = AcquireContext();
+        VulkanCommandContext& command_context = *pending.command_context;
         try {
             if (timestamp_query_slot_count != 0) {
                 command_context.ConfigureTimestampCapabilityForRecording(
@@ -178,13 +178,13 @@ void VulkanCommandRecorder::RecordCopy(VulkanPendingSubmission& _pending) noexce
             );
             return;
         }
-        RecordCopyCommands(command_context, _pending.submit, suppress_timestamp_queries);
-        _pending.has_native_commands = true;
+        RecordCopyCommands(command_context, pending.submit, suppress_timestamp_queries);
+        pending.has_native_commands = true;
         return;
     } catch (const VulkanCallError& error) {
         device.RecordRejectedSubmit();
-        device.TryLatchFirstFault(_pending.context, error.GetResult(), false);
-        _pending.submission_outcome = VulkanOperationResult{EVulkanOperationStatus::Faulted, error.GetResult()};
+        device.TryLatchFirstFault(pending.context, error.GetResult(), false);
+        pending.submission_outcome = VulkanOperationResult{EVulkanOperationStatus::Faulted, error.GetResult()};
     } catch (const std::exception& error) {
         try {
             LOG_ERROR("[RHIExecutor][Vulkan] Copy translation threw: {}", error.what());
@@ -197,9 +197,9 @@ void VulkanCommandRecorder::RecordCopy(VulkanPendingSubmission& _pending) noexce
         }
     }
 
-    if (!_pending.submission_outcome.has_value()) {
+    if (!pending.submission_outcome.has_value()) {
         device.RecordRejectedSubmit();
-        _pending.submission_outcome = VulkanOperationResult{EVulkanOperationStatus::Faulted, VK_ERROR_UNKNOWN};
+        pending.submission_outcome = VulkanOperationResult{EVulkanOperationStatus::Faulted, VK_ERROR_UNKNOWN};
     }
 }
 

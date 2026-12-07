@@ -10,10 +10,10 @@
 
 namespace Moer::Render::CommandListDetail {
 
-inline uint64 NextNonZeroId(std::atomic<uint64>& _counter) noexcept {
-    uint64 id = _counter.fetch_add(1, std::memory_order_relaxed);
+inline uint64 NextNonZeroId(std::atomic<uint64>& counter) noexcept {
+    uint64 id = counter.fetch_add(1, std::memory_order_relaxed);
     while (id == 0) {
-        id = _counter.fetch_add(1, std::memory_order_relaxed);
+        id = counter.fetch_add(1, std::memory_order_relaxed);
     }
     return id;
 }
@@ -23,8 +23,8 @@ inline uint64 NextGpuCompletionTokenId() noexcept {
     return NextNonZeroId(counter);
 }
 
-inline void InvokeCallbacksNoexcept(Array<std::function<void()>>& _callbacks) noexcept {
-    for (auto& callback : _callbacks) {
+inline void InvokeCallbacksNoexcept(Array<std::function<void()>>& callbacks) noexcept {
+    for (auto& callback : callbacks) {
         if (!callback) {
             continue;
         }
@@ -37,8 +37,8 @@ inline void InvokeCallbacksNoexcept(Array<std::function<void()>>& _callbacks) no
     }
 }
 
-inline void RejectDetachedSignalsNoexcept(Array<SignalEvent>& _signals) noexcept {
-    for (const SignalEvent& signal : _signals) {
+inline void RejectDetachedSignalsNoexcept(Array<SignalEvent>& signals) noexcept {
+    for (const SignalEvent& signal : signals) {
         auto* fence = reinterpret_cast<Fence*>(signal.timeline_handle);
         if (fence != nullptr) {
             try {
@@ -47,7 +47,7 @@ inline void RejectDetachedSignalsNoexcept(Array<SignalEvent>& _signals) noexcept
             }
         }
     }
-    _signals.clear();
+    signals.clear();
 }
 
 } // namespace Moer::Render::CommandListDetail

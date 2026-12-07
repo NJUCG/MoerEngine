@@ -386,28 +386,28 @@ struct RHIClearAttachment {
         }
     }
 
-    explicit RHIClearAttachment(float _depth, Moer::uint32 _stencil = 0) :
+    explicit RHIClearAttachment(float depth, Moer::uint32 stencil = 0) :
         attachment(EClearAttachment::DEPTH_STENCIL) {
-        value = ClearDepthStencilValue{_depth, _stencil};
+        value = ClearDepthStencilValue{depth, stencil};
     }
 
     bool operator==(const RHIClearAttachment&) const = default;
 
-    friend Moer::uint32 GetHash(const RHIClearAttachment& _value) {
-        Moer::uint32 hash = GetHash(_value.attachment);
+    friend Moer::uint32 GetHash(const RHIClearAttachment& value) {
+        Moer::uint32 hash = GetHash(value.attachment);
         std::visit(
-            [&hash](auto&& _arg) -> void {
-                if constexpr (std::is_same_v<std::decay_t<decltype(_arg)>, ClearColorValue>) {
-                    HashCombine(hash, GetHash(_arg.uint32[0]));
-                    HashCombine(hash, GetHash(_arg.uint32[1]));
-                    HashCombine(hash, GetHash(_arg.uint32[2]));
-                    HashCombine(hash, GetHash(_arg.uint32[3]));
+            [&hash](auto&& arg) -> void {
+                if constexpr (std::is_same_v<std::decay_t<decltype(arg)>, ClearColorValue>) {
+                    HashCombine(hash, GetHash(arg.uint32[0]));
+                    HashCombine(hash, GetHash(arg.uint32[1]));
+                    HashCombine(hash, GetHash(arg.uint32[2]));
+                    HashCombine(hash, GetHash(arg.uint32[3]));
                 } else {
-                    HashCombine(hash, GetHash(_arg.depth));
-                    HashCombine(hash, GetHash(_arg.stencil));
+                    HashCombine(hash, GetHash(arg.depth));
+                    HashCombine(hash, GetHash(arg.stencil));
                 }
             },
-            _value.value
+            value.value
         );
         return hash;
     }

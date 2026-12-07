@@ -91,39 +91,39 @@ struct CmdSubmit {
 
     // Lifecycle: move-only; replacement and destruction reject pending observers safely.
     RENDER_API CmdSubmit(
-        Array<UniquePtr<Command>>&&               _cmds,
-        Array<std::function<void(void)>>&&        _callbacks,
-        Array<std::function<void(void)>>&&        _success_callbacks,
-        TCachedArgArray&&                         _cached_args,
-        std::shared_ptr<const RHICommandLifetime> _lifetime = {}
+        Array<UniquePtr<Command>>&&               cmds,
+        Array<std::function<void(void)>>&&        callbacks,
+        Array<std::function<void(void)>>&&        success_callbacks,
+        TCachedArgArray&&                         cached_args,
+        std::shared_ptr<const RHICommandLifetime> lifetime = {}
     ) noexcept;
-    RENDER_API CmdSubmit(CmdSubmit&& _other) noexcept;
-    RENDER_API CmdSubmit& operator=(CmdSubmit&& _other) noexcept;
+    RENDER_API CmdSubmit(CmdSubmit&& other) noexcept;
+    RENDER_API CmdSubmit& operator=(CmdSubmit&& other) noexcept;
     RENDER_API ~CmdSubmit();
 
     // Fluent submission builders.
-    CmdSubmit&& Wait(Fence* _fence, uint64 _wait_value) {
-        wait_events.emplace_back(uint64(_fence), _wait_value);
+    CmdSubmit&& Wait(Fence* fence, uint64 wait_value) {
+        wait_events.emplace_back(uint64(fence), wait_value);
         return std::move(*this);
     }
 
-    CmdSubmit&& Wait(WaitEvent _event) {
-        wait_events.emplace_back(_event);
+    CmdSubmit&& Wait(WaitEvent event) {
+        wait_events.emplace_back(event);
         return std::move(*this);
     }
 
-    CmdSubmit&& Signal(Fence* _fence, uint64 _signal_value) {
-        signal_events.emplace_back(uint64(_fence), _signal_value);
+    CmdSubmit&& Signal(Fence* fence, uint64 signal_value) {
+        signal_events.emplace_back(uint64(fence), signal_value);
         return std::move(*this);
     }
 
-    CmdSubmit&& SetTranslateExecutionClass(ERHITranslateExecutionClass _execution_class) {
-        translate_execution_class = _execution_class;
+    CmdSubmit&& SetTranslateExecutionClass(ERHITranslateExecutionClass execution_class) {
+        translate_execution_class = execution_class;
         return std::move(*this);
     }
 
-    CmdSubmit&& SetResourceStateOwnership(ERHIResourceStateOwnership _ownership) {
-        resource_state_ownership = _ownership;
+    CmdSubmit&& SetResourceStateOwnership(ERHIResourceStateOwnership ownership) {
+        resource_state_ownership = ownership;
         return std::move(*this);
     }
 
@@ -142,9 +142,9 @@ struct CmdSubmit {
         return std::move(*this);
     }
 
-    CmdSubmit&& SetProfilingPhase(ERHIProfilingPhase _phase) {
-        profiling_phase  = _phase;
-        b_tick_profiling = _phase != ERHIProfilingPhase::Disabled;
+    CmdSubmit&& SetProfilingPhase(ERHIProfilingPhase phase) {
+        profiling_phase  = phase;
+        b_tick_profiling = phase != ERHIProfilingPhase::Disabled;
         return std::move(*this);
     }
 
@@ -171,34 +171,34 @@ struct CmdSubmit {
         return phase == ERHIProfilingPhase::Complete || phase == ERHIProfilingPhase::End;
     }
 
-    CmdSubmit&& DebugLabel(std::string_view _label, float4 _color = GpuMarkerPalette::Frame()) {
-        debug_label       = _label;
-        debug_label_color = _color;
+    CmdSubmit&& DebugLabel(std::string_view label, float4 color = GpuMarkerPalette::Frame()) {
+        debug_label       = label;
+        debug_label_color = color;
         return std::move(*this);
     }
 
     // Two-phase rejection and completion publication helpers.
     RENDER_API void RejectPendingSignals() noexcept;
     RENDER_API void PublishPendingGpuCompletionOutcome(
-        bool                      _gpu_success,
-        std::string_view          _failure_reason,
-        GpuCompletionPublishBatch _batch
+        bool                      gpu_success,
+        std::string_view          failure_reason,
+        GpuCompletionPublishBatch batch
     ) noexcept;
     RENDER_API void PublishPendingGpuCompletionErrors(
-        std::string_view          _reason,
-        GpuCompletionPublishBatch _batch
+        std::string_view          reason,
+        GpuCompletionPublishBatch batch
     ) noexcept;
-    RENDER_API void NotifyPendingGpuCompletions(GpuCompletionPublishBatch _batch) noexcept;
-    RENDER_API void RejectPendingGpuCompletions(std::string_view _reason) noexcept;
-    RENDER_API void PublishPendingQueryErrors(std::string_view _reason, QueryPublishBatch _batch) noexcept;
-    RENDER_API void NotifyPendingQueries(QueryPublishBatch _batch) noexcept;
-    RENDER_API void RejectPendingQueries(std::string_view _reason) noexcept;
+    RENDER_API void NotifyPendingGpuCompletions(GpuCompletionPublishBatch batch) noexcept;
+    RENDER_API void RejectPendingGpuCompletions(std::string_view reason) noexcept;
+    RENDER_API void PublishPendingQueryErrors(std::string_view reason, QueryPublishBatch batch) noexcept;
+    RENDER_API void NotifyPendingQueries(QueryPublishBatch batch) noexcept;
+    RENDER_API void RejectPendingQueries(std::string_view reason) noexcept;
 
     RENDER_API std::string ToString() const;
 
 private:
-    void MoveFrom(CmdSubmit&& _other, bool _clear_all_source) noexcept;
-    void RejectDetached(std::string_view _completion_reason, std::string_view _query_reason) noexcept;
+    void MoveFrom(CmdSubmit&& other, bool clear_all_source) noexcept;
+    void RejectDetached(std::string_view completion_reason, std::string_view query_reason) noexcept;
 };
 
 } // namespace Moer::Render

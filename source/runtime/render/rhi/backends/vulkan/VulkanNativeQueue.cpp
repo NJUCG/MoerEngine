@@ -29,7 +29,7 @@ VulkanNativeQueue::VulkanNativeQueue(EQueueType _type, VulkanDevice& _device) :
 
 VulkanOperationResult VulkanNativeQueue::SubmitEmpty(
     const VulkanOperationContext& _context,
-    VkFence                       _fence
+    VkFence                       fence
 ) {
     if (device.IsFaulted()) {
         wait_infos.clear();
@@ -53,7 +53,7 @@ VulkanOperationResult VulkanNativeQueue::SubmitEmpty(
     context.queue_type = type;
     context.queue      = queue;
     const VulkanOperationResult outcome =
-        device.SubmitOnQueue(queue, submit_info, _fence, context);
+        device.SubmitOnQueue(queue, submit_info, fence, context);
 #if MOER_VULKAN_TEST_SUPPORT
     NotifyVulkanNativeSubmission(type, queue, outcome, true);
 #endif
@@ -63,17 +63,17 @@ VulkanOperationResult VulkanNativeQueue::SubmitEmpty(
 }
 
 VulkanOperationResult
-VulkanNativeQueue::Submit(VulkanCommandList& _cmdlist, const VulkanOperationContext& _context, VkFence _fence) {
-    VulkanCommandList* command_lists[] = {&_cmdlist};
-    return Submit(std::span<VulkanCommandList* const>(command_lists), _context, _fence);
+VulkanNativeQueue::Submit(VulkanCommandList& cmdlist, const VulkanOperationContext& context, VkFence fence) {
+    VulkanCommandList* command_lists[] = {&cmdlist};
+    return Submit(std::span<VulkanCommandList* const>(command_lists), context, fence);
 }
 
 VulkanOperationResult VulkanNativeQueue::Submit(
-    std::span<VulkanCommandList* const> _cmdlists,
+    std::span<VulkanCommandList* const> cmdlists,
     const VulkanOperationContext&       _context,
-    VkFence                             _fence
+    VkFence                             fence
 ) {
-    assert(!_cmdlists.empty() && "ordered command-buffer submit must not be empty");
+    assert(!cmdlists.empty() && "ordered command-buffer submit must not be empty");
     if (device.IsFaulted()) {
         wait_infos.clear();
         signal_infos.clear();
@@ -99,8 +99,8 @@ VulkanOperationResult VulkanNativeQueue::Submit(
 
     VkSubmitInfo2 submit_info{};
     Array<VkCommandBufferSubmitInfo> cmd_infos;
-    cmd_infos.reserve(_cmdlists.size());
-    for (VulkanCommandList* cmd_list : _cmdlists) {
+    cmd_infos.reserve(cmdlists.size());
+    for (VulkanCommandList* cmd_list : cmdlists) {
         assert(cmd_list != nullptr && "ordered command-buffer submit contains null entry");
         cmd_infos.push_back(
             VkCommandBufferSubmitInfo{
@@ -124,7 +124,7 @@ VulkanOperationResult VulkanNativeQueue::Submit(
         context.operation = EVulkanFaultOperation::QueueSubmit;
     }
     const VulkanOperationResult outcome =
-        device.SubmitOnQueue(queue, submit_info, _fence, context);
+        device.SubmitOnQueue(queue, submit_info, fence, context);
 #if MOER_VULKAN_TEST_SUPPORT
     NotifyVulkanNativeSubmission(type, queue, outcome, false);
 #endif
@@ -133,63 +133,63 @@ VulkanOperationResult VulkanNativeQueue::Submit(
     return outcome;
 }
 
-void VulkanNativeQueue::Wait(VulkanTimeline* _fence, uint64 _fence_val, VkPipelineStageFlags2 _stage) {
-    VkSemaphore sem = _fence->GetSemaphore();
+void VulkanNativeQueue::Wait(VulkanTimeline* fence, uint64 fence_val, VkPipelineStageFlags2 stage) {
+    VkSemaphore sem = fence->GetSemaphore();
     wait_infos.push_back(
         VkSemaphoreSubmitInfo{
             .sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
             .pNext     = nullptr,
             .semaphore = sem,
-            .value     = _fence_val,
-            .stageMask = _stage
+            .value     = fence_val,
+            .stageMask = stage
         }
     );
 }
 
-void VulkanNativeQueue::Wait(VkSemaphore _sem, VkPipelineStageFlags2 _stage) {
+void VulkanNativeQueue::Wait(VkSemaphore sem, VkPipelineStageFlags2 stage) {
     wait_infos.push_back(
         VkSemaphoreSubmitInfo{
             .sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
             .pNext     = nullptr,
-            .semaphore = _sem,
+            .semaphore = sem,
             .value     = 0,
-            .stageMask = _stage
+            .stageMask = stage
         }
     );
 }
-void VulkanNativeQueue::Signal(VulkanTimeline* _fence, uint64 _fence_val, VkPipelineStageFlags2 _stage) {
-    VkSemaphore sem = _fence->GetSemaphore();
+void VulkanNativeQueue::Signal(VulkanTimeline* fence, uint64 fence_val, VkPipelineStageFlags2 stage) {
+    VkSemaphore sem = fence->GetSemaphore();
     signal_infos.push_back(
         VkSemaphoreSubmitInfo{
             .sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
             .pNext     = nullptr,
             .semaphore = sem,
-            .value     = _fence_val,
-            .stageMask = _stage
+            .value     = fence_val,
+            .stageMask = stage
         }
     );
 }
-void VulkanNativeQueue::Signal(VkSemaphore _sem, VkPipelineStageFlags2 _stage) {
+void VulkanNativeQueue::Signal(VkSemaphore sem, VkPipelineStageFlags2 stage) {
     signal_infos.push_back(
         VkSemaphoreSubmitInfo{
             .sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
             .pNext     = nullptr,
-            .semaphore = _sem,
+            .semaphore = sem,
             .value     = 0,
-            .stageMask = _stage
+            .stageMask = stage
         }
     );
 }
 
 
-void VulkanNativeQueue::BeginLabel(std::string_view _label, float4 _color) {
+void VulkanNativeQueue::BeginLabel(std::string_view _label, float4 color) {
     std::unique_lock<std::mutex> guard(submit_mutex);
     VkDebugUtilsLabelEXT label{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
     label.pLabelName = _label.data();
-    label.color[0]   = _color.x;
-    label.color[1]   = _color.y;
-    label.color[2]   = _color.z;
-    label.color[3]   = _color.w;
+    label.color[0]   = color.x;
+    label.color[1]   = color.y;
+    label.color[2]   = color.z;
+    label.color[3]   = color.w;
     vkQueueBeginDebugUtilsLabelEXT(queue, &label);
 }
 
@@ -198,14 +198,14 @@ void VulkanNativeQueue::EndLabel() {
     vkQueueEndDebugUtilsLabelEXT(queue);
 }
 
-void VulkanNativeQueue::InsertLabel(std::string_view _label, float4 _color) {
+void VulkanNativeQueue::InsertLabel(std::string_view _label, float4 color) {
     std::unique_lock<std::mutex> guard(submit_mutex);
     VkDebugUtilsLabelEXT label{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
     label.pLabelName = _label.data();
-    label.color[0]   = _color.x;
-    label.color[1]   = _color.y;
-    label.color[2]   = _color.z;
-    label.color[3]   = _color.w;
+    label.color[0]   = color.x;
+    label.color[1]   = color.y;
+    label.color[2]   = color.z;
+    label.color[3]   = color.w;
     vkQueueInsertDebugUtilsLabelEXT(queue, &label);
 }
 

@@ -149,7 +149,7 @@ VulkanSubmissionExecutor::~VulkanSubmissionExecutor() {
 }
 
 
-void VulkanSubmissionExecutor::Enqueue(RHISubmissionBatch&& _batch) {
+void VulkanSubmissionExecutor::Enqueue(RHISubmissionBatch&& batch) {
     static_assert(
         std::is_nothrow_move_assignable_v<RHISubmissionBatch>,
         "backend FIFO publication requires a nonthrowing batch handoff"
@@ -167,14 +167,14 @@ void VulkanSubmissionExecutor::Enqueue(RHISubmissionBatch&& _batch) {
             requests.emplace_back();
             WorkerRequest& request = requests.back();
             request.kind           = ERequestKind::Submit;
-            request.batch          = std::move(_batch);
+            request.batch          = std::move(batch);
         }
     }
     if (rejected) {
         // User completion callbacks must never run while the backend FIFO lock
         // is held: they may enqueue more RHI work or acquire unrelated locks.
         RejectBatch(
-            std::move(_batch),
+            std::move(batch),
             static_cast<int32>(VK_ERROR_UNKNOWN),
             "submission runtime is stopping or stopped",
             true
@@ -184,7 +184,7 @@ void VulkanSubmissionExecutor::Enqueue(RHISubmissionBatch&& _batch) {
     cv.notify_one();
 }
 
-void VulkanSubmissionExecutor::Sync(ERHISyncDepth _depth) {
+void VulkanSubmissionExecutor::Sync(ERHISyncDepth depth) {
     std::promise<void> reply;
     auto               completion = reply.get_future();
     {
@@ -195,7 +195,7 @@ void VulkanSubmissionExecutor::Sync(ERHISyncDepth _depth) {
         requests.emplace_back(
             WorkerRequest{
                 .kind       = ERequestKind::Sync,
-                .sync_depth = _depth,
+                .sync_depth = depth,
                 .reply      = std::move(reply),
             }
         );
@@ -344,18 +344,18 @@ void VulkanSubmissionExecutor::RunTranslateThread() {
                         &first_unconsumed_source
                     );
                 },
-                [&](const std::exception_ptr& _failure) {
+                [&](const std::exception_ptr& failure) {
                     // Stop must still release its waiter so ShutDown can join
                     // the owners. Sync reports failure for every requested depth.
                     CompleteRequest(
                         request.reply,
                         request.kind == ERequestKind::Sync ?
-                            _failure :
+                            failure :
                             std::exception_ptr{}
                     );
                 },
-                [&](VulkanSubmissionDetail::EWorkerRequestFailurePhase _phase,
-                    const std::exception_ptr&                          _exception) {
+                [&](VulkanSubmissionDetail::EWorkerRequestFailurePhase phase,
+                    const std::exception_ptr&                          exception) {
                     LatchHardFailure(
                         SubmissionPosition{
                             request.batch.sequence,
@@ -363,7 +363,7 @@ void VulkanSubmissionExecutor::RunTranslateThread() {
                         },
                         static_cast<int32>(VK_ERROR_UNKNOWN)
                     );
-                    ReportRequestFailure(request.kind, _phase, _exception);
+                    ReportRequestFailure(request.kind, phase, exception);
                 }
             );
         if (dispatch_result.stop) {
@@ -373,13 +373,13 @@ void VulkanSubmissionExecutor::RunTranslateThread() {
     StopSubmissionThread();
 }
 
-bool VulkanSubmissionExecutor::EnqueueSubmissionWork(SubmissionWork&& _work) {
+bool VulkanSubmissionExecutor::EnqueueSubmissionWork(SubmissionWork&& work) {
     {
         std::lock_guard lock(submission_mutex);
         if (!submission_accepting) {
             return false;
         }
-        submission_work.emplace_back(std::move(_work));
+        submission_work.emplace_back(std::move(work));
     }
     submission_cv.notify_one();
     return true;
@@ -450,32 +450,32 @@ void VulkanSubmissionExecutor::ResetStreamScope() noexcept {
 }
 
 void VulkanSubmissionExecutor::AppendFrontierWaits(
-    CmdSubmit&           _submit,
-    EQueueType           _queue,
-    const QueueFrontier& _frontier
+    CmdSubmit&           submit,
+    EQueueType           queue,
+    const QueueFrontier& frontier
 ) const {
     const auto topology = RenderDevice::Get().GetQueueTopology();
-    for (size_t index = 0; index < _frontier.size(); ++index) {
-        if (!_frontier[index] || SameNativeQueue(topology, static_cast<EQueueType>(index), _queue)) {
+    for (size_t index = 0; index < frontier.size(); ++index) {
+        if (!frontier[index] || SameNativeQueue(topology, static_cast<EQueueType>(index), queue)) {
             continue;
         }
-        const WaitEvent event  = *_frontier[index];
+        const WaitEvent event  = *frontier[index];
         const bool      exists = std::any_of(
-            _submit.wait_events.begin(), _submit.wait_events.end(), [&](const WaitEvent& candidate) {
+            submit.wait_events.begin(), submit.wait_events.end(), [&](const WaitEvent& candidate) {
                 return candidate.timeline_handle == event.timeline_handle && candidate.value == event.value;
             }
         );
         if (!exists) {
-            _submit.wait_events.emplace_back(event);
+            submit.wait_events.emplace_back(event);
         }
     }
 }
 
-bool VulkanSubmissionExecutor::HasForeignAliasedFrontier(EQueueType _queue) const {
+bool VulkanSubmissionExecutor::HasForeignAliasedFrontier(EQueueType queue) const {
     const auto topology = RenderDevice::Get().GetQueueTopology();
     for (size_t index = 0; index < gpu_frontier.size(); ++index) {
         const auto source_queue = static_cast<EQueueType>(index);
-        if (gpu_frontier[index] && source_queue != _queue && SameNativeQueue(topology, source_queue, _queue)) {
+        if (gpu_frontier[index] && source_queue != queue && SameNativeQueue(topology, source_queue, queue)) {
             return true;
         }
     }
@@ -483,24 +483,24 @@ bool VulkanSubmissionExecutor::HasForeignAliasedFrontier(EQueueType _queue) cons
 }
 
 void VulkanSubmissionExecutor::PrepareStreamSubmit(
-    CmdSubmit& _submit,
-    EQueueType _queue
+    CmdSubmit& submit,
+    EQueueType queue
 ) {
     const RHIQueueTopology queue_topology =
         RenderDevice::Get().GetQueueTopology();
     auto mark_scope_queue_seen = [&] {
         for (size_t index = 0; index < async_scope_seen_queues.size();
              ++index) {
-            if (SameNativeQueue(queue_topology, static_cast<EQueueType>(index), _queue)) {
+            if (SameNativeQueue(queue_topology, static_cast<EQueueType>(index), queue)) {
                 async_scope_seen_queues[index] = true;
             }
         }
     };
 
-    const uint64 async_scope = _submit.async_queue_scope;
+    const uint64 async_scope = submit.async_queue_scope;
     if (async_scope == 0) {
         ResetStreamScope();
-        AppendFrontierWaits(_submit, _queue, gpu_frontier);
+        AppendFrontierWaits(submit, queue, gpu_frontier);
         return;
     }
 
@@ -518,85 +518,85 @@ void VulkanSubmissionExecutor::PrepareStreamSubmit(
         }
     }
 
-    const size_t queue_index = static_cast<size_t>(_queue);
+    const size_t queue_index = static_cast<size_t>(queue);
     if (!async_scope_seen_queues[queue_index]) {
-        AppendFrontierWaits(_submit, _queue, async_scope_entry_frontier);
+        AppendFrontierWaits(submit, queue, async_scope_entry_frontier);
         mark_scope_queue_seen();
     }
 }
 
 void VulkanSubmissionExecutor::UpdateStreamFrontier(
-    EQueueType _queue,
-    WaitEvent  _completion,
-    bool       _collapse
+    EQueueType queue,
+    WaitEvent  completion,
+    bool       collapse
 ) {
     const RHIQueueTopology queue_topology =
         RenderDevice::Get().GetQueueTopology();
-    if (_collapse) {
+    if (collapse) {
         gpu_frontier.fill(std::nullopt);
     } else {
         for (size_t index = 0; index < gpu_frontier.size(); ++index) {
-            if (SameNativeQueue(queue_topology, static_cast<EQueueType>(index), _queue)) {
+            if (SameNativeQueue(queue_topology, static_cast<EQueueType>(index), queue)) {
                 gpu_frontier[index].reset();
             }
         }
     }
-    gpu_frontier[static_cast<size_t>(_queue)] = _completion;
+    gpu_frontier[static_cast<size_t>(queue)] = completion;
 }
 
 void VulkanSubmissionExecutor::LatchHardFailure(
-    SubmissionPosition _position,
-    int32              _result
+    SubmissionPosition position,
+    int32              result
 ) noexcept {
     std::lock_guard lock(hard_failure_mutex);
     const bool      earlier =
-        !hard_failure_position || _position < *hard_failure_position;
+        !hard_failure_position || position < *hard_failure_position;
     if (!earlier) {
         return;
     }
-    hard_failure_position = _position;
+    hard_failure_position = position;
     hard_failure_result =
-        _result == static_cast<int32>(VK_SUCCESS) ?
+        result == static_cast<int32>(VK_SUCCESS) ?
             static_cast<int32>(VK_ERROR_UNKNOWN) :
-            _result;
+            result;
 }
 
 bool VulkanSubmissionExecutor::IsHardFailureAtOrBefore(
-    SubmissionPosition _position,
-    int32*             _result
+    SubmissionPosition position,
+    int32*             result
 ) const noexcept {
     std::lock_guard lock(hard_failure_mutex);
     if (!hard_failure_position.has_value()) {
         return false;
     }
     const bool rejected =
-        *hard_failure_position <= _position;
-    if (rejected && _result != nullptr) {
-        *_result = hard_failure_result;
+        *hard_failure_position <= position;
+    if (rejected && result != nullptr) {
+        *result = hard_failure_result;
     }
     return rejected;
 }
 
 std::optional<VulkanPendingSubmission> VulkanSubmissionExecutor::TranslateSourceForRuntime(
     EQueueType  _queue,
-    CmdSubmit&& _submit
+    CmdSubmit&& submit
 ) noexcept {
     if (_queue == EQueueType::Copy) {
         auto& queue   = static_cast<VulkanCopyQueue&>(RenderDevice::Get().GetCopyQueue());
-        auto  pending = queue.ReserveSubmission(std::move(_submit));
+        auto  pending = queue.ReserveSubmission(std::move(submit));
         queue.device.GetCommandRecorder(_queue).Record(pending);
         return pending;
     }
     if (_queue == EQueueType::Graphics || _queue == EQueueType::Compute) {
         auto& queue   = static_cast<VulkanCommandQueue&>(RenderDevice::Get().GetCommandQueue(_queue));
-        auto  pending = queue.ReserveSubmission(std::move(_submit));
+        auto  pending = queue.ReserveSubmission(std::move(submit));
         queue.vk_device.GetCommandRecorder(_queue).Record(pending);
         return pending;
     }
 
     RejectSourceForRuntime(
         _queue,
-        std::move(_submit),
+        std::move(submit),
         VK_ERROR_UNKNOWN,
         false
     );
@@ -604,34 +604,34 @@ std::optional<VulkanPendingSubmission> VulkanSubmissionExecutor::TranslateSource
 }
 
 VulkanSubmissionResult VulkanSubmissionExecutor::SubmitRecordedSourceForRuntime(
-    VulkanPendingSubmission _packet,
-    BatchExecution*         _execution,
-    size_t                  _reject_from
+    VulkanPendingSubmission packet,
+    BatchExecution*         execution,
+    size_t                  reject_from
 ) noexcept {
     // Own the packet and execution lease through failure publication and the
     // transfer to Completion. No exception may unwind accepted GPU work.
-    auto submit_and_enqueue_completion = [&](auto& _queue) noexcept {
-        const VulkanSubmissionResult result = _queue.SubmitRecordedForRuntime(_packet);
-        if (!result.outcome.Succeeded() && !result.WasSubmitted() && _execution != nullptr) {
+    auto submit_and_enqueue_completion = [&](auto& queue) noexcept {
+        const VulkanSubmissionResult result = queue.SubmitRecordedForRuntime(packet);
+        if (!result.outcome.Succeeded() && !result.WasSubmitted() && execution != nullptr) {
             const int32 failure_result = result.outcome.result == VK_SUCCESS ?
                                              static_cast<int32>(VK_ERROR_UNKNOWN) :
                                              static_cast<int32>(result.outcome.result);
             const bool  recoverable    = result.IsRecoverableRejection();
-            _execution->PublishSuffixRejection(
-                _reject_from,
+            execution->PublishSuffixRejection(
+                reject_from,
                 failure_result,
                 recoverable,
                 recoverable ? "Vulkan submission suffix was rejected before Completion notification" :
                               "Vulkan submission suffix failed before Completion notification"
             );
         }
-        if (!_packet.completion_enqueued) {
-            _queue.CommitRuntimeSubmitCompletion(_packet, *_packet.submission_outcome);
+        if (!packet.completion_enqueued) {
+            queue.CommitRuntimeSubmitCompletion(packet, *packet.submission_outcome);
         }
         return result;
     };
 
-    const EQueueType queue_type = _packet.context.queue_type;
+    const EQueueType queue_type = packet.context.queue_type;
     if (queue_type == EQueueType::Copy) {
         auto& queue = static_cast<VulkanCopyQueue&>(RenderDevice::Get().GetCopyQueue());
         return submit_and_enqueue_completion(queue);
@@ -642,11 +642,11 @@ VulkanSubmissionResult VulkanSubmissionExecutor::SubmitRecordedSourceForRuntime(
 }
 
 
-void VulkanSubmissionExecutor::ProcessSync(ERHISyncDepth _depth) {
-    RunOnSubmissionThreadAndWait([this, _depth] {
+void VulkanSubmissionExecutor::ProcessSync(ERHISyncDepth depth) {
+    RunOnSubmissionThreadAndWait([this, depth] {
         LOG_INFO(
             "[RHIExecutor][Vulkan] sync begin depth={} copy_timeline={}",
-            static_cast<uint32>(_depth),
+            static_cast<uint32>(depth),
             last_copy_timeline
         );
         // Runtime-side rejections deliberately own no GPU timeline.  Drain
@@ -655,7 +655,7 @@ void VulkanSubmissionExecutor::ProcessSync(ERHISyncDepth _depth) {
         RenderDevice::Get().GetCommandQueue(EQueueType::Graphics).Sync();
         RenderDevice::Get().GetCommandQueue(EQueueType::Compute).Sync();
         RenderDevice::Get().GetCopyQueue().Sync(last_copy_timeline);
-        if (_depth == ERHISyncDepth::Present) {
+        if (depth == ERHISyncDepth::Present) {
             // Without per-Present fences, swapchain lifecycle boundaries
             // require a coarse idle wait after queue-local completion.
             RenderDevice::Get().WaitIdle();
@@ -664,7 +664,7 @@ void VulkanSubmissionExecutor::ProcessSync(ERHISyncDepth _depth) {
     gpu_frontier.fill(std::nullopt);
     ResetStreamScope();
     last_copy_timeline = 0;
-    LOG_INFO("[RHIExecutor][Vulkan] sync complete depth={}", static_cast<uint32>(_depth));
+    LOG_INFO("[RHIExecutor][Vulkan] sync complete depth={}", static_cast<uint32>(depth));
 }
 
 void VulkanSubmissionExecutor::CompleteRequest(std::optional<std::promise<void>>& completion, std::exception_ptr failure) {

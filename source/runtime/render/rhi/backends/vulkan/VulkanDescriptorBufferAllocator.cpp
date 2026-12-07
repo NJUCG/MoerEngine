@@ -9,13 +9,13 @@
 namespace Moer::Render {
 namespace {
 
-std::optional<uint64> AlignSize(uint64 _size, uint64 _alignment) {
-    const uint64 remainder = _size % _alignment;
-    const uint64 padding   = remainder == 0 ? 0 : _alignment - remainder;
-    if (_size > std::numeric_limits<uint64>::max() - padding) {
+std::optional<uint64> AlignSize(uint64 size, uint64 alignment) {
+    const uint64 remainder = size % alignment;
+    const uint64 padding   = remainder == 0 ? 0 : alignment - remainder;
+    if (size > std::numeric_limits<uint64>::max() - padding) {
         return std::nullopt;
     }
-    return _size + padding;
+    return size + padding;
 }
 
 } // namespace
@@ -46,25 +46,25 @@ VulkanDescriptorBufferAllocator::CreateLease() const {
     return lease;
 }
 
-void VulkanDescriptorBufferAllocator::ValidateLease(const LeaseState& _lease) const {
-    if (_lease.owner != this) {
+void VulkanDescriptorBufferAllocator::ValidateLease(const LeaseState& lease) const {
+    if (lease.owner != this) {
         throw std::logic_error("descriptor lease is retired or belongs to another allocator");
     }
 }
 
 std::optional<uint64>
-VulkanDescriptorBufferAllocator::ReserveRange(LeaseState& _lease, uint64 _byte_size) {
-    std::lock_guard lease_lock(_lease.mutex);
-    ValidateLease(_lease);
-    if (_byte_size == 0) {
+VulkanDescriptorBufferAllocator::ReserveRange(LeaseState& lease, uint64 byte_size) {
+    std::lock_guard lease_lock(lease.mutex);
+    ValidateLease(lease);
+    if (byte_size == 0) {
         return 0;
     }
-    const auto aligned_size = AlignSize(_byte_size, range_alignment);
+    const auto aligned_size = AlignSize(byte_size, range_alignment);
     if (!aligned_size || *aligned_size > capacity) {
         return std::nullopt;
     }
-    if (!_lease.blocks.empty()) {
-        auto& block = _lease.blocks.back();
+    if (!lease.blocks.empty()) {
+        auto& block = lease.blocks.back();
         if (*aligned_size <= block.range.byte_size - block.used_bytes) {
             const uint64 offset = block.range.byte_offset + block.used_bytes;
             block.used_bytes += *aligned_size;
@@ -77,20 +77,20 @@ VulkanDescriptorBufferAllocator::ReserveRange(LeaseState& _lease, uint64 _byte_s
         return std::nullopt;
     }
     // Prepare bookkeeping before removing space from the free list.
-    _lease.blocks.reserve(_lease.blocks.size() + 1);
+    lease.blocks.reserve(lease.blocks.size() + 1);
     std::lock_guard pool_lock(free_ranges_mutex);
     const auto      range = TakeRange(*reserved_size);
     if (!range) {
         return std::nullopt;
     }
-    _lease.blocks.push_back({*range, *aligned_size});
+    lease.blocks.push_back({*range, *aligned_size});
     return range->byte_offset;
 }
 
 std::optional<VulkanDescriptorBufferAllocator::Range>
-VulkanDescriptorBufferAllocator::TakeRange(uint64 _byte_size) {
+VulkanDescriptorBufferAllocator::TakeRange(uint64 byte_size) {
     const auto it = std::find_if(free_ranges.begin(), free_ranges.end(), [=](const Range& range) {
-        return range.byte_size >= _byte_size;
+        return range.byte_size >= byte_size;
     });
     if (it == free_ranges.end()) {
         return std::nullopt;
@@ -100,9 +100,9 @@ VulkanDescriptorBufferAllocator::TakeRange(uint64 _byte_size) {
     const size_t index = static_cast<size_t>(it - free_ranges.begin());
     free_ranges.reserve(free_ranges.size() + live_range_count + 2);
     auto range_it = free_ranges.begin() + index;
-    const Range result{range_it->byte_offset, _byte_size};
-    range_it->byte_offset += _byte_size;
-    range_it->byte_size -= _byte_size;
+    const Range result{range_it->byte_offset, byte_size};
+    range_it->byte_offset += byte_size;
+    range_it->byte_size -= byte_size;
     if (range_it->byte_size == 0) {
         free_ranges.erase(range_it);
     }
@@ -113,11 +113,11 @@ VulkanDescriptorBufferAllocator::TakeRange(uint64 _byte_size) {
 VulkanDescriptorBufferAllocator::Cursor::Cursor(const Recording& _recording) :
     ranges(_recording.ranges), alignment(_recording.alignment) {}
 
-std::optional<uint64> VulkanDescriptorBufferAllocator::Cursor::Allocate(uint64 _byte_size) {
-    if (_byte_size == 0) {
+std::optional<uint64> VulkanDescriptorBufferAllocator::Cursor::Allocate(uint64 byte_size) {
+    if (byte_size == 0) {
         return 0;
     }
-    const auto size = AlignSize(_byte_size, alignment);
+    const auto size = AlignSize(byte_size, alignment);
     if (!size) {
         return std::nullopt;
     }
@@ -135,11 +135,11 @@ std::optional<uint64> VulkanDescriptorBufferAllocator::Cursor::Allocate(uint64 _
 
 std::optional<std::vector<VulkanDescriptorBufferAllocator::Recording>>
 VulkanDescriptorBufferAllocator::PrepareRecordings(
-    LeaseState&                          _lease,
+    LeaseState&                          lease,
     std::span<const std::vector<uint64>> _requests
 ) {
-    std::lock_guard lease_lock(_lease.mutex);
-    ValidateLease(_lease);
+    std::lock_guard lease_lock(lease.mutex);
+    ValidateLease(lease);
     std::lock_guard pool_lock(free_ranges_mutex);
 
     // Work on a candidate free list. Each entry only loses a prefix, allowing
@@ -191,9 +191,9 @@ VulkanDescriptorBufferAllocator::PrepareRecordings(
     }
     std::erase_if(candidate, [](const Range& range) { return range.byte_size == 0; });
     candidate.reserve(candidate.size() + live_range_count + blocks.size() + 1);
-    _lease.blocks.reserve(_lease.blocks.size() + blocks.size());
+    lease.blocks.reserve(lease.blocks.size() + blocks.size());
     // Commit only after all potentially throwing allocations have succeeded.
-    _lease.blocks.insert(_lease.blocks.end(), blocks.begin(), blocks.end());
+    lease.blocks.insert(lease.blocks.end(), blocks.begin(), blocks.end());
     free_ranges.swap(candidate);
     live_range_count += blocks.size();
     return recordings;
@@ -224,11 +224,11 @@ void VulkanDescriptorBufferAllocator::ReturnRange(Range _range) {
 }
 
 VulkanDescriptorBufferAllocator::Usage
-VulkanDescriptorBufferAllocator::GetUsage(const LeaseState& _lease) const {
-    std::lock_guard lock(_lease.mutex);
-    ValidateLease(_lease);
+VulkanDescriptorBufferAllocator::GetUsage(const LeaseState& lease) const {
+    std::lock_guard lock(lease.mutex);
+    ValidateLease(lease);
     Usage usage;
-    for (const auto& block : _lease.blocks) {
+    for (const auto& block : lease.blocks) {
         usage.used_bytes += block.used_bytes;
         usage.reserved_bytes += block.range.byte_size;
     }
@@ -236,12 +236,12 @@ VulkanDescriptorBufferAllocator::GetUsage(const LeaseState& _lease) const {
 }
 
 std::vector<VulkanDescriptorBufferAllocator::Range>
-VulkanDescriptorBufferAllocator::GetWrittenRanges(const LeaseState& _lease) const {
-    std::lock_guard lock(_lease.mutex);
-    ValidateLease(_lease);
+VulkanDescriptorBufferAllocator::GetWrittenRanges(const LeaseState& lease) const {
+    std::lock_guard lock(lease.mutex);
+    ValidateLease(lease);
     std::vector<Range> ranges;
-    ranges.reserve(_lease.blocks.size());
-    for (const auto& block : _lease.blocks) {
+    ranges.reserve(lease.blocks.size());
+    for (const auto& block : lease.blocks) {
         if (block.used_bytes != 0) {
             ranges.push_back({block.range.byte_offset, block.used_bytes});
         }
@@ -249,15 +249,15 @@ VulkanDescriptorBufferAllocator::GetWrittenRanges(const LeaseState& _lease) cons
     return ranges;
 }
 
-void VulkanDescriptorBufferAllocator::Release(LeaseState& _lease) {
-    std::lock_guard lease_lock(_lease.mutex);
-    ValidateLease(_lease);
+void VulkanDescriptorBufferAllocator::Release(LeaseState& lease) {
+    std::lock_guard lease_lock(lease.mutex);
+    ValidateLease(lease);
     std::lock_guard pool_lock(free_ranges_mutex);
-    for (const auto& block : _lease.blocks) {
+    for (const auto& block : lease.blocks) {
         ReturnRange(block.range);
     }
-    _lease.blocks.clear();
-    _lease.owner = nullptr;
+    lease.blocks.clear();
+    lease.owner = nullptr;
 }
 
 } // namespace Moer::Render

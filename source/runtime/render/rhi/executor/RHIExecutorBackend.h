@@ -13,8 +13,8 @@ enum class ERHIExecSubmitFlags : uint8 {
     FlushGPU = 1 << 0,
 };
 
-constexpr bool HasRHIExecSubmitFlag(ERHIExecSubmitFlags _flags, ERHIExecSubmitFlags _flag) noexcept {
-    return (static_cast<uint8>(_flags) & static_cast<uint8>(_flag)) != 0;
+constexpr bool HasRHIExecSubmitFlag(ERHIExecSubmitFlags flags, ERHIExecSubmitFlags flag) noexcept {
+    return (static_cast<uint8>(flags) & static_cast<uint8>(flag)) != 0;
 }
 
 enum class ERHISyncDepth : uint8 {
@@ -32,21 +32,21 @@ struct RHIPresentRequest {
     RHIPresentRequest(const RHIPresentRequest&)            = default;
     RHIPresentRequest& operator=(const RHIPresentRequest&) = default;
 
-    RHIPresentRequest(RHIPresentRequest&& _other) noexcept : source(_other.source) {
-        swapchain.Swap(_other.swapchain);
-        source_texture.Swap(_other.source_texture);
-        receipt.swap(_other.receipt);
-        _other.source = {};
+    RHIPresentRequest(RHIPresentRequest&& other) noexcept : source(other.source) {
+        swapchain.Swap(other.swapchain);
+        source_texture.Swap(other.source_texture);
+        receipt.swap(other.receipt);
+        other.source = {};
     }
 
-    RHIPresentRequest& operator=(RHIPresentRequest&& _other) noexcept {
-        if (this == &_other) {
+    RHIPresentRequest& operator=(RHIPresentRequest&& other) noexcept {
+        if (this == &other) {
             return *this;
         }
-        swapchain.Swap(_other.swapchain);
-        source_texture.Swap(_other.source_texture);
-        receipt.swap(_other.receipt);
-        std::swap(source, _other.source);
+        swapchain.Swap(other.swapchain);
+        source_texture.Swap(other.source_texture);
+        receipt.swap(other.receipt);
+        std::swap(source, other.source);
         return *this;
     }
 
@@ -98,13 +98,13 @@ public:
     // including rejection, to the backend; it does not imply GPU acceptance.
     // If Enqueue throws, only the unconsumed suffix remains in _batch for the
     // caller to reject. The backend remains responsible for the consumed prefix.
-    virtual void Enqueue(RHISubmissionBatch&& _batch) = 0;
+    virtual void Enqueue(RHISubmissionBatch&& batch) = 0;
 
     // Blocking host boundary for preceding backend work at the requested depth.
     // Return only after the boundary completes, including CPU retirement;
     // rejected submissions may still satisfy it. Throw if Sync itself cannot
     // complete. Failure does not imply resources are safe to release.
-    virtual void Sync(ERHISyncDepth _depth = ERHISyncDepth::RHI) = 0;
+    virtual void Sync(ERHISyncDepth depth = ERHISyncDepth::RHI) = 0;
 
     // Non-blocking request for progress; does not guarantee native GPU
     // submission or completion.

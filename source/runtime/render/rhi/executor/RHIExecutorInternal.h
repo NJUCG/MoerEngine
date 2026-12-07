@@ -9,18 +9,18 @@
 // Implementation details shared by request preparation, publication and rejection.
 namespace Moer::Render::RHIExecutorDetail {
 
-inline bool IsSubmissionQueue(EQueueType _queue) {
-    return _queue == EQueueType::Graphics || _queue == EQueueType::Compute || _queue == EQueueType::Copy;
+inline bool IsSubmissionQueue(EQueueType queue) {
+    return queue == EQueueType::Graphics || queue == EQueueType::Compute || queue == EQueueType::Copy;
 }
 
-inline bool SubmitHasWork(const CmdSubmit& _submit) {
-    return _submit.lifetime || !_submit.cmds.empty() || !_submit.callbacks.empty() ||
-           !_submit.success_callbacks.empty() ||
-           !_submit.gpu_completion_tokens.empty() ||
-           !_submit.query_tokens.empty() ||
-           !_submit.wait_events.empty() ||
-           !_submit.signal_events.empty() || _submit.b_sync ||
-           _submit.b_tick_profiling || _submit.b_delete_resources;
+inline bool SubmitHasWork(const CmdSubmit& submit) {
+    return submit.lifetime || !submit.cmds.empty() || !submit.callbacks.empty() ||
+           !submit.success_callbacks.empty() ||
+           !submit.gpu_completion_tokens.empty() ||
+           !submit.query_tokens.empty() ||
+           !submit.wait_events.empty() ||
+           !submit.signal_events.empty() || submit.b_sync ||
+           submit.b_tick_profiling || submit.b_delete_resources;
 }
 
 struct PreparedCommandListRejection {
@@ -36,50 +36,50 @@ enum class ERecordingRejectionState : uint8 {
 };
 
 void ReportExecutorFailure(
-    std::string_view          _operation,
-    std::string_view          _stage,
-    const std::exception_ptr& _failure
+    std::string_view          operation,
+    std::string_view          stage,
+    const std::exception_ptr& failure
 ) noexcept;
 
-std::shared_ptr<RHIBackendExecutor> CreateBackendExecutor(uint32 _submission_batch_window);
+std::shared_ptr<RHIBackendExecutor> CreateBackendExecutor(uint32 submission_batch_window);
 
 void FinalizeRejectedSubmissions(
-    Array<RHISubmissionRequest>&& _submits,
-    std::string_view              _reason,
-    RHIPresentRequest*            _present = nullptr
+    Array<RHISubmissionRequest>&& submits,
+    std::string_view              reason,
+    RHIPresentRequest*            present = nullptr
 ) noexcept;
 
 void FinalizeRejectedCommandListGroup(
-    Array<CommandList>&                                _command_lists,
-    const Array<GpuCompletionCancellationView>&        _completion_cancellations,
-    const Array<QueryCancellationView>&                _query_cancellations,
-    Array<CommandList::RecordingRejectionPreparation>& _rejection_preparations,
-    Array<PreparedCommandListRejection>&               _prepared,
-    const Array<size_t>&                               _materialized_source_indices,
-    Array<RHISubmissionRequest>&&                      _submits,
-    RHIPresentRequest*                                 _present,
-    std::string_view                                   _reason
+    Array<CommandList>&                                command_lists,
+    const Array<GpuCompletionCancellationView>&        completion_cancellations,
+    const Array<QueryCancellationView>&                query_cancellations,
+    Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
+    Array<PreparedCommandListRejection>&               prepared,
+    const Array<size_t>&                               materialized_source_indices,
+    Array<RHISubmissionRequest>&&                      submits,
+    RHIPresentRequest*                                 present,
+    std::string_view                                   reason
 ) noexcept;
 
 void FinalizeCancelledRecordingSources(
-    Array<RHIRecordingSource>&& _sources,
-    std::string_view            _reason,
+    Array<RHIRecordingSource>&& sources,
+    std::string_view            reason,
     Array<CommandList::RecordingRejectionPreparation>&
-                                         _rejection_preparations,
-    Array<PreparedCommandListRejection>& _prepared,
-    Array<ERecordingRejectionState>&     _rejection_states
+                                         rejection_preparations,
+    Array<PreparedCommandListRejection>& prepared,
+    Array<ERecordingRejectionState>&     rejection_states
 ) noexcept;
 
 void FinalizeFailedRecordingSources(
-    Array<RHIRecordingSource>&&                        _sources,
-    std::string_view                                   _reason,
-    Array<CommandList::RecordingRejectionPreparation>& _rejection_preparations,
-    Array<PreparedCommandListRejection>&               _prepared,
-    Array<ERecordingRejectionState>&                   _rejection_states,
-    Array<RHISubmissionRequest>                        _materialized_submits              = {},
-    std::span<const size_t>                            _metadata_signal_transfer_prefixes = {}
+    Array<RHIRecordingSource>&&                        sources,
+    std::string_view                                   reason,
+    Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
+    Array<PreparedCommandListRejection>&               prepared,
+    Array<ERecordingRejectionState>&                   rejection_states,
+    Array<RHISubmissionRequest>                        materialized_submits              = {},
+    std::span<const size_t>                            metadata_signal_transfer_prefixes = {}
 ) noexcept;
 
-void FinalizeRejectedBackendBatch(RHISubmissionBatch&& _batch, std::string_view _reason) noexcept;
+void FinalizeRejectedBackendBatch(RHISubmissionBatch&& batch, std::string_view reason) noexcept;
 
 } // namespace Moer::Render::RHIExecutorDetail

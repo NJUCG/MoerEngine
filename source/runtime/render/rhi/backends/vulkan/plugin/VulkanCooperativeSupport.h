@@ -15,13 +15,13 @@ namespace Moer::Render {
 
 // 输出 cooperative 扩展、枚举结果和前置能力的摘要日志。
 void LogCooperativeSupportSummary(
-    const VulkanDeviceCapabilities& _optional_extensions,
-    const VulkanOptionalDeviceProperties& _optional_properties
+    const VulkanDeviceCapabilities& optional_extensions,
+    const VulkanOptionalDeviceProperties& optional_properties
 );
 
 CooperativeExtensionInfo BuildCooperativeExtensionInfo(
-    const VulkanDeviceCapabilities& _optional_extensions,
-    const VulkanOptionalDeviceProperties& _optional_properties
+    const VulkanDeviceCapabilities& optional_extensions,
+    const VulkanOptionalDeviceProperties& optional_properties
 );
 
 } // namespace Moer::Render

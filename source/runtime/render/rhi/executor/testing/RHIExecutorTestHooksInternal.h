@@ -22,7 +22,7 @@ struct RHIDirectCommandListMaterializationOverrideForTesting {
 // means an invalid override, an existing installation, or removal in progress;
 // it gives no callback-completion or storage-lifetime guarantee.
 [[nodiscard]] RENDER_API bool TryInstallRHIDirectCommandListMaterializationOverrideForTesting(
-    const RHIDirectCommandListMaterializationOverrideForTesting* _override
+    const RHIDirectCommandListMaterializationOverrideForTesting* override
 ) noexcept;
 
 // Removal returns true only when this call removes the matching override and
@@ -31,10 +31,10 @@ struct RHIDirectCommandListMaterializationOverrideForTesting {
 // removal already in progress; it does not guarantee that callbacks have ended
 // or that either caller-owned object can be destroyed.
 [[nodiscard]] RENDER_API bool RemoveRHIDirectCommandListMaterializationOverrideForTesting(
-    const RHIDirectCommandListMaterializationOverrideForTesting* _override
+    const RHIDirectCommandListMaterializationOverrideForTesting* override
 ) noexcept;
 
 // Runtime call site; the installed override is optional.
-void InvokeDirectCommandListMaterializationOverrideForTesting(size_t _source_index);
+void InvokeDirectCommandListMaterializationOverrideForTesting(size_t source_index);
 
 } // namespace Moer::Render

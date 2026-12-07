@@ -17,16 +17,16 @@ uint64 ValidateUpdateCommandToken(const Array<BindlessArray::UpdateCmd>& updates
     uint64 command_token    = 0;
     for (const BindlessArray::UpdateCmd& update : updates) {
         std::visit(
-            [&](const auto& _cmd) {
-                using TCmd = std::decay_t<decltype(_cmd)>;
+            [&](const auto& cmd) {
+                using TCmd = std::decay_t<decltype(cmd)>;
                 if constexpr (std::is_same_v<TCmd, TextureUpdateInfo> ||
                               std::is_same_v<TCmd, BufferUpdateInfo>) {
-                    if (_cmd.command_token == 0) {
+                    if (cmd.command_token == 0) {
                         throw std::runtime_error("bindless update command has no lifecycle token");
                     }
                     if (command_token == 0) {
-                        command_token = _cmd.command_token;
-                    } else if (command_token != _cmd.command_token) {
+                        command_token = cmd.command_token;
+                    } else if (command_token != cmd.command_token) {
                         throw std::runtime_error("bindless update command mixes lifecycle tokens");
                     }
                 }
@@ -41,11 +41,11 @@ template<typename TCmd>
 constexpr bool k_is_texture_update = std::is_same_v<TCmd, BindlessArray::TextureUpdateInfo>;
 
 template<typename TCmd>
-RHIResource* GetUpdateResource(const TCmd& _cmd) noexcept {
+RHIResource* GetUpdateResource(const TCmd& cmd) noexcept {
     if constexpr (k_is_texture_update<TCmd>) {
-        return _cmd.texture.Get();
+        return cmd.texture.Get();
     } else {
-        return _cmd.buffer.Get();
+        return cmd.buffer.Get();
     }
 }
 
@@ -61,14 +61,14 @@ struct SlotMutationTracker {
     std::string_view     context;
 
     template<typename TCmd>
-    void ReserveMutation(const TCmd& _cmd) {
-        if (!global_slots.emplace(_cmd.array_idx).second) {
+    void ReserveMutation(const TCmd& cmd) {
+        if (!global_slots.emplace(cmd.array_idx).second) {
             throw std::runtime_error(
                 "duplicate " + std::string(context) + " bindless global-slot mutation"
             );
         }
         auto& slots = k_is_texture_update<TCmd> ? texture_slots : buffer_slots;
-        if (!slots.emplace(_cmd.slot).second) {
+        if (!slots.emplace(cmd.slot).second) {
             throw std::runtime_error(
                 "duplicate " + std::string(context) + " bindless " +
                 std::string(GetUpdateKindName<TCmd>()) + "-slot mutation"
@@ -93,61 +93,61 @@ struct VulkanBindlessArray::UpdateCompletionPlan {
 
     template<typename TCmd>
     void ReserveClaim(
-        const TCmd&          _cmd,
-        const Array<uint64>& _array_generations,
-        const Array<uint64>& _slot_generations,
-        std::string_view     _context
+        const TCmd&          cmd,
+        const Array<uint64>& array_generations,
+        const Array<uint64>& slot_generations,
+        std::string_view     context
     ) {
-        if (_array_generations[_cmd.array_idx] == std::numeric_limits<uint64>::max()) {
+        if (array_generations[cmd.array_idx] == std::numeric_limits<uint64>::max()) {
             throw std::runtime_error(
-                std::string(_context) + "bindless global-slot generation exhausted"
+                std::string(context) + "bindless global-slot generation exhausted"
             );
         }
-        if (!global_claims.emplace(_cmd.array_idx).second) {
+        if (!global_claims.emplace(cmd.array_idx).second) {
             throw std::runtime_error(
-                "duplicate " + std::string(_context) + "bindless global-slot claim"
+                "duplicate " + std::string(context) + "bindless global-slot claim"
             );
         }
-        if (_slot_generations[_cmd.slot] == std::numeric_limits<uint64>::max()) {
+        if (slot_generations[cmd.slot] == std::numeric_limits<uint64>::max()) {
             throw std::runtime_error(
-                std::string(_context) + "bindless " + std::string(GetUpdateKindName<TCmd>()) +
+                std::string(context) + "bindless " + std::string(GetUpdateKindName<TCmd>()) +
                 "-slot generation exhausted"
             );
         }
         auto& claims = k_is_texture_update<TCmd> ? texture_claims : buffer_claims;
-        if (!claims.emplace(_cmd.slot).second) {
+        if (!claims.emplace(cmd.slot).second) {
             throw std::runtime_error(
-                "duplicate " + std::string(_context) + "bindless " +
+                "duplicate " + std::string(context) + "bindless " +
                 std::string(GetUpdateKindName<TCmd>()) + "-slot claim"
             );
         }
     }
 };
 
-bool VulkanBindlessArray::BeginUpdateCommand(const Array<BindlessArray::UpdateCmd>& _updates) {
-    std::unique_lock<std::mutex> lk(mtx);
+bool VulkanBindlessArray::BeginUpdateCommand(const Array<BindlessArray::UpdateCmd>& updates) {
+    std::unique_lock<std::mutex> lk(slot_mutex);
 
-    const uint64 command_token = ValidateUpdateCommandToken(_updates);
+    const uint64 command_token = ValidateUpdateCommandToken(updates);
 
-    auto generation_matches = [&](const auto& _cmd) {
-        using TCmd = std::decay_t<decltype(_cmd)>;
+    auto generation_matches = [&](const auto& cmd) {
+        using TCmd = std::decay_t<decltype(cmd)>;
         if constexpr (std::is_same_v<TCmd, TextureUpdateInfo> ||
                       std::is_same_v<TCmd, BufferUpdateInfo>) {
             const auto& slot_gens =
                 k_is_texture_update<TCmd> ? texture_slot_generations : buffer_slot_generations;
             const auto& slot_claims =
                 k_is_texture_update<TCmd> ? texture_slot_claim_tokens : buffer_slot_claim_tokens;
-            return GetUpdateResource(_cmd) != nullptr && _cmd.array_idx != 0 &&
-                   _cmd.array_idx < array_slot_generations.size() && _cmd.slot != 0 &&
-                   _cmd.slot < slot_gens.size() &&
+            return GetUpdateResource(cmd) != nullptr && cmd.array_idx != 0 &&
+                   cmd.array_idx < array_slot_generations.size() && cmd.slot != 0 &&
+                   cmd.slot < slot_gens.size() &&
                    ClassifyBindlessUpdateSlot(
-                       array_slot_generations[_cmd.array_idx],
-                       slot_gens[_cmd.slot],
-                       array_slot_claim_tokens[_cmd.array_idx],
-                       slot_claims[_cmd.slot],
-                       _cmd.array_generation,
-                       _cmd.slot_generation,
-                       _cmd.command_token
+                       array_slot_generations[cmd.array_idx],
+                       slot_gens[cmd.slot],
+                       array_slot_claim_tokens[cmd.array_idx],
+                       slot_claims[cmd.slot],
+                       cmd.array_generation,
+                       cmd.slot_generation,
+                       cmd.command_token
                    ) == BindlessUpdateSlotState::Original;
         } else {
             return true;
@@ -155,41 +155,41 @@ bool VulkanBindlessArray::BeginUpdateCommand(const Array<BindlessArray::UpdateCm
     };
 
     bool all_current = true;
-    for (const BindlessArray::UpdateCmd& update : _updates) {
-        std::visit([&](const auto& _cmd) { all_current &= generation_matches(_cmd); }, update);
+    for (const BindlessArray::UpdateCmd& update : updates) {
+        std::visit([&](const auto& cmd) { all_current &= generation_matches(cmd); }, update);
     }
 
     UnorderedSet<uint32> global_claims;
     UnorderedSet<uint32> texture_claims;
     UnorderedSet<uint32> buffer_claims;
-    for (const BindlessArray::UpdateCmd& update : _updates) {
+    for (const BindlessArray::UpdateCmd& update : updates) {
         std::visit(
-            [&](const auto& _cmd) {
-                using TCmd = std::decay_t<decltype(_cmd)>;
+            [&](const auto& cmd) {
+                using TCmd = std::decay_t<decltype(cmd)>;
                 if constexpr (std::is_same_v<TCmd, TextureUpdateInfo> ||
                               std::is_same_v<TCmd, BufferUpdateInfo>) {
                     constexpr bool texture = k_is_texture_update<TCmd>;
-                    if (!generation_matches(_cmd) || (!_cmd.free && all_current)) {
+                    if (!generation_matches(cmd) || (!cmd.free && all_current)) {
                         return;
                     }
                     const auto& generations = texture ? texture_slot_generations : buffer_slot_generations;
                     const auto& claim_tokens =
                         texture ? texture_slot_claim_tokens : buffer_slot_claim_tokens;
                     auto& claims = texture ? texture_claims : buffer_claims;
-                    if (array_slot_generations[_cmd.array_idx] == std::numeric_limits<uint64>::max() ||
-                        generations[_cmd.slot] == std::numeric_limits<uint64>::max()) {
+                    if (array_slot_generations[cmd.array_idx] == std::numeric_limits<uint64>::max() ||
+                        generations[cmd.slot] == std::numeric_limits<uint64>::max()) {
                         throw std::runtime_error(
                             texture ? "bindless texture update generation exhausted" :
                                       "bindless buffer update generation exhausted"
                         );
                     }
-                    if (array_slot_claim_tokens[_cmd.array_idx] != 0 || claim_tokens[_cmd.slot] != 0) {
+                    if (array_slot_claim_tokens[cmd.array_idx] != 0 || claim_tokens[cmd.slot] != 0) {
                         throw std::runtime_error(
                             texture ? "bindless texture slot already has a lifecycle claim" :
                                       "bindless buffer slot already has a lifecycle claim"
                         );
                     }
-                    if (!global_claims.emplace(_cmd.array_idx).second || !claims.emplace(_cmd.slot).second) {
+                    if (!global_claims.emplace(cmd.array_idx).second || !claims.emplace(cmd.slot).second) {
                         throw std::runtime_error(
                             texture ? "duplicate bindless texture update generation claim" :
                                       "duplicate bindless buffer update generation claim"
@@ -205,26 +205,26 @@ bool VulkanBindlessArray::BeginUpdateCommand(const Array<BindlessArray::UpdateCm
 }
 
 void VulkanBindlessArray::FinalizeUpdateCommand(
-    const Array<UpdateCmd>& _updates,
-    bool                    _gpu_update_succeeded
+    const Array<UpdateCmd>& updates,
+    bool                    gpu_update_succeeded
 ) {
-    std::unique_lock<std::mutex> lock(mtx);
-    const uint64                 command_token = ValidateUpdateCommandToken(_updates);
+    std::unique_lock<std::mutex> lock(slot_mutex);
+    const uint64                 command_token = ValidateUpdateCommandToken(updates);
     if (command_token == 0) {
         return;
     }
-    const UpdateCompletionPlan plan = BuildFinalizationPlan(_updates, _gpu_update_succeeded);
+    const UpdateCompletionPlan plan = BuildFinalizationPlan(updates, gpu_update_succeeded);
     ValidateReferenceDecrements(plan);
     ApplyCompletionPlan(plan, command_token);
 }
 
-void VulkanBindlessArray::DiscardUpdateCommand(const Array<UpdateCmd>& _updates) {
-    std::unique_lock<std::mutex> lock(mtx);
-    const uint64                 command_token = ValidateUpdateCommandToken(_updates);
+void VulkanBindlessArray::DiscardUpdateCommand(const Array<UpdateCmd>& updates) {
+    std::unique_lock<std::mutex> lock(slot_mutex);
+    const uint64                 command_token = ValidateUpdateCommandToken(updates);
     if (command_token == 0) {
         return;
     }
-    const UpdateCompletionPlan plan = BuildDiscardPlan(_updates);
+    const UpdateCompletionPlan plan = BuildDiscardPlan(updates);
     ValidateReferenceDecrements(plan);
     ApplyCompletionPlan(plan, command_token);
 }
@@ -234,38 +234,38 @@ VulkanBindlessArray::BuildFinalizationPlan(const Array<UpdateCmd>& updates, bool
     UpdateCompletionPlan plan;
     SlotMutationTracker  tracker{.context = "pending"};
 
-    auto plan_entry = [&](const auto& _cmd) {
-        using TCmd             = std::decay_t<decltype(_cmd)>;
+    auto plan_entry = [&](const auto& cmd) {
+        using TCmd             = std::decay_t<decltype(cmd)>;
         constexpr bool texture = k_is_texture_update<TCmd>;
         constexpr auto expected_type = texture ? EResourceType::Texture : EResourceType::Buffer;
         const auto&    slot_gens     = texture ? texture_slot_generations : buffer_slot_generations;
         const auto&    slot_claims   = texture ? texture_slot_claim_tokens : buffer_slot_claim_tokens;
-        RHIResource*   resource      = GetUpdateResource(_cmd);
+        RHIResource*   resource      = GetUpdateResource(cmd);
         const std::string kind(GetUpdateKindName<TCmd>());
 
-        if (resource == nullptr || _cmd.array_idx == 0 || _cmd.array_idx >= bindings.size() ||
-            _cmd.slot == 0 || _cmd.slot >= slot_gens.size()) {
+        if (resource == nullptr || cmd.array_idx == 0 || cmd.array_idx >= bindings.size() ||
+            cmd.slot == 0 || cmd.slot >= slot_gens.size()) {
             throw std::runtime_error("invalid pending bindless " + kind + " retirement");
         }
         const BindlessUpdateSlotState state = ClassifyBindlessUpdateSlot(
-            array_slot_generations[_cmd.array_idx],
-            slot_gens[_cmd.slot],
-            array_slot_claim_tokens[_cmd.array_idx],
-            slot_claims[_cmd.slot],
-            _cmd.array_generation,
-            _cmd.slot_generation,
-            _cmd.command_token
+            array_slot_generations[cmd.array_idx],
+            slot_gens[cmd.slot],
+            array_slot_claim_tokens[cmd.array_idx],
+            slot_claims[cmd.slot],
+            cmd.array_generation,
+            cmd.slot_generation,
+            cmd.command_token
         );
         const BindlessUpdateFinalizationAction action =
-            GetBindlessUpdateFinalizationAction(state, _cmd.free, gpu_update_succeeded);
+            GetBindlessUpdateFinalizationAction(state, cmd.free, gpu_update_succeeded);
         if (action == BindlessUpdateFinalizationAction::Ignore) {
             return;
         }
 
-        const BindingRecord& binding = bindings[_cmd.array_idx];
+        const BindingRecord& binding = bindings[cmd.array_idx];
         const bool           binding_mismatch =
             binding.resource != nullptr &&
-            (binding.resource != resource || binding.descriptor_slot != _cmd.slot ||
+            (binding.resource != resource || binding.descriptor_slot != cmd.slot ||
              binding.type != expected_type);
 
         if (action == BindlessUpdateFinalizationAction::Restore) {
@@ -277,8 +277,8 @@ VulkanBindlessArray::BuildFinalizationPlan(const Array<UpdateCmd>& updates, bool
                 throw std::runtime_error("rejected bindless " + kind + " release lost resource ownership");
             }
             if constexpr (texture) {
-                const auto& key = texture_view_infos[_cmd.array_idx];
-                if (key.texture != ResourceCast(_cmd.texture.Get())) {
+                const auto& key = texture_view_infos[cmd.array_idx];
+                if (key.texture != ResourceCast(cmd.texture.Get())) {
                     throw std::runtime_error("rejected bindless texture release lost its view");
                 }
                 const auto tex_entry = texture_view_ref_counts.find(uint64(key.texture));
@@ -290,20 +290,20 @@ VulkanBindlessArray::BuildFinalizationPlan(const Array<UpdateCmd>& updates, bool
                     throw std::runtime_error("rejected bindless texture release has no view ownership");
                 }
             }
-            tracker.ReserveMutation(_cmd);
+            tracker.ReserveMutation(cmd);
             if constexpr (texture) {
                 plan.texture_restores.emplace_back(
-                    &_cmd, state == BindlessUpdateSlotState::ClaimedByCommand
+                    &cmd, state == BindlessUpdateSlotState::ClaimedByCommand
                 );
             } else {
                 plan.buffer_restores.emplace_back(
-                    &_cmd, state == BindlessUpdateSlotState::ClaimedByCommand
+                    &cmd, state == BindlessUpdateSlotState::ClaimedByCommand
                 );
             }
             return;
         }
 
-        if (_cmd.free) {
+        if (cmd.free) {
             if (binding.resource != nullptr) {
                 throw std::runtime_error("pending bindless " + kind + " release slot is not empty");
             }
@@ -312,19 +312,19 @@ VulkanBindlessArray::BuildFinalizationPlan(const Array<UpdateCmd>& updates, bool
         }
 
         if (state == BindlessUpdateSlotState::Original) {
-            plan.ReserveClaim(_cmd, array_slot_generations, slot_gens, "pending ");
+            plan.ReserveClaim(cmd, array_slot_generations, slot_gens, "pending ");
         }
-        tracker.ReserveMutation(_cmd);
+        tracker.ReserveMutation(cmd);
         ++plan.resource_decrements[uint64(resource)];
         if constexpr (texture) {
-            const auto& key = texture_view_infos[_cmd.array_idx];
-            if (key.texture != ResourceCast(_cmd.texture.Get())) {
+            const auto& key = texture_view_infos[cmd.array_idx];
+            if (key.texture != ResourceCast(cmd.texture.Get())) {
                 throw std::runtime_error("pending bindless texture release lost its view");
             }
             ++plan.view_decrements[key];
-            plan.texture_retirements.push_back(&_cmd);
+            plan.texture_retirements.push_back(&cmd);
         } else {
-            plan.buffer_retirements.push_back(&_cmd);
+            plan.buffer_retirements.push_back(&cmd);
         }
     };
 
@@ -332,11 +332,11 @@ VulkanBindlessArray::BuildFinalizationPlan(const Array<UpdateCmd>& updates, bool
     // or exposing any slot to another producer.
     for (const BindlessArray::UpdateCmd& update : updates) {
         std::visit(
-            [&](const auto& _cmd) {
-                using TCmd = std::decay_t<decltype(_cmd)>;
+            [&](const auto& cmd) {
+                using TCmd = std::decay_t<decltype(cmd)>;
                 if constexpr (std::is_same_v<TCmd, TextureUpdateInfo> ||
                               std::is_same_v<TCmd, BufferUpdateInfo>) {
-                    plan_entry(_cmd);
+                    plan_entry(cmd);
                 }
             },
             update
@@ -351,50 +351,50 @@ VulkanBindlessArray::BuildDiscardPlan(const Array<UpdateCmd>& updates) const {
     UpdateCompletionPlan plan;
     SlotMutationTracker  tracker{.context = "discarded"};
 
-    auto plan_entry = [&](const auto& _cmd) {
-        using TCmd             = std::decay_t<decltype(_cmd)>;
+    auto plan_entry = [&](const auto& cmd) {
+        using TCmd             = std::decay_t<decltype(cmd)>;
         constexpr bool texture = k_is_texture_update<TCmd>;
         constexpr auto expected_type = texture ? EResourceType::Texture : EResourceType::Buffer;
         const auto&    slot_gens     = texture ? texture_slot_generations : buffer_slot_generations;
         const auto&    slot_claims   = texture ? texture_slot_claim_tokens : buffer_slot_claim_tokens;
-        RHIResource*   resource      = GetUpdateResource(_cmd);
+        RHIResource*   resource      = GetUpdateResource(cmd);
         const std::string kind(GetUpdateKindName<TCmd>());
 
-        if (resource == nullptr || _cmd.array_idx == 0 || _cmd.array_idx >= bindings.size() ||
-            _cmd.slot == 0 || _cmd.slot >= slot_gens.size()) {
+        if (resource == nullptr || cmd.array_idx == 0 || cmd.array_idx >= bindings.size() ||
+            cmd.slot == 0 || cmd.slot >= slot_gens.size()) {
             throw std::runtime_error("invalid discarded bindless " + kind + " update");
         }
         const BindlessUpdateSlotState state = ClassifyBindlessUpdateSlot(
-            array_slot_generations[_cmd.array_idx],
-            slot_gens[_cmd.slot],
-            array_slot_claim_tokens[_cmd.array_idx],
-            slot_claims[_cmd.slot],
-            _cmd.array_generation,
-            _cmd.slot_generation,
-            _cmd.command_token
+            array_slot_generations[cmd.array_idx],
+            slot_gens[cmd.slot],
+            array_slot_claim_tokens[cmd.array_idx],
+            slot_claims[cmd.slot],
+            cmd.array_generation,
+            cmd.slot_generation,
+            cmd.command_token
         );
         if (state == BindlessUpdateSlotState::Stale) {
             return;
         }
 
-        const BindingRecord& binding = bindings[_cmd.array_idx];
+        const BindingRecord& binding = bindings[cmd.array_idx];
         const bool           binding_mismatch =
             binding.resource != nullptr &&
-            (binding.resource != resource || binding.descriptor_slot != _cmd.slot ||
+            (binding.resource != resource || binding.descriptor_slot != cmd.slot ||
              binding.type != expected_type);
 
-        if (_cmd.free) {
+        if (cmd.free) {
             if (state != BindlessUpdateSlotState::Original) {
                 return;
             }
             if (binding_mismatch) {
                 throw std::runtime_error("discarded bindless " + kind + " release lost slot ownership");
             }
-            tracker.ReserveMutation(_cmd);
+            tracker.ReserveMutation(cmd);
             if constexpr (texture) {
-                plan.texture_restores.emplace_back(&_cmd, false);
+                plan.texture_restores.emplace_back(&cmd, false);
             } else {
-                plan.buffer_restores.emplace_back(&_cmd, false);
+                plan.buffer_restores.emplace_back(&cmd, false);
             }
             return;
         }
@@ -402,30 +402,30 @@ VulkanBindlessArray::BuildDiscardPlan(const Array<UpdateCmd>& updates) const {
         if (binding_mismatch) {
             throw std::runtime_error("discarded bindless " + kind + " allocation lost slot ownership");
         }
-        tracker.ReserveMutation(_cmd);
+        tracker.ReserveMutation(cmd);
         if (state == BindlessUpdateSlotState::Original) {
-            plan.ReserveClaim(_cmd, array_slot_generations, slot_gens, "discarded ");
+            plan.ReserveClaim(cmd, array_slot_generations, slot_gens, "discarded ");
         }
         ++plan.resource_decrements[uint64(resource)];
         if constexpr (texture) {
-            const auto& key = texture_view_infos[_cmd.array_idx];
-            if (key.texture != ResourceCast(_cmd.texture.Get())) {
+            const auto& key = texture_view_infos[cmd.array_idx];
+            if (key.texture != ResourceCast(cmd.texture.Get())) {
                 throw std::runtime_error("discarded bindless texture allocation lost its view");
             }
             ++plan.view_decrements[key];
-            plan.texture_retirements.push_back(&_cmd);
+            plan.texture_retirements.push_back(&cmd);
         } else {
-            plan.buffer_retirements.push_back(&_cmd);
+            plan.buffer_retirements.push_back(&cmd);
         }
     };
 
     for (const BindlessArray::UpdateCmd& update : updates) {
         std::visit(
-            [&](const auto& _cmd) {
-                using TCmd = std::decay_t<decltype(_cmd)>;
+            [&](const auto& cmd) {
+                using TCmd = std::decay_t<decltype(cmd)>;
                 if constexpr (std::is_same_v<TCmd, TextureUpdateInfo> ||
                               std::is_same_v<TCmd, BufferUpdateInfo>) {
-                    plan_entry(_cmd);
+                    plan_entry(cmd);
                 }
             },
             update
@@ -475,7 +475,7 @@ void VulkanBindlessArray::ApplySlotClaims(
 }
 
 void VulkanBindlessArray::ApplyCompletionPlan(const UpdateCompletionPlan& plan, uint64 command_token) {
-    // All entries and reference decrements have been validated under mtx.
+    // All entries and reference decrements have been validated under slot_mutex.
     ApplySlotClaims(plan.global_claims, plan.texture_claims, plan.buffer_claims, command_token);
 
     // A rejected free never reached a GPU ordering point. Roll it back to

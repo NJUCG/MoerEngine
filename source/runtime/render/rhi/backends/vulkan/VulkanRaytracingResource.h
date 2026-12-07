@@ -20,13 +20,13 @@ struct VulkanAccelerationStructure : public RaytracingTlas {
 
 private:
     friend class VulkanDescriptorHeap;
-    int m_descriptor_cache_slot = -1;
+    int descriptor_cache_slot = -1;
 };
 
 using VulkanAccelRef = CountableRef<VulkanAccelerationStructure>;
 class VulkanRaytracingGeometry final : public RaytracingGeometry {
 public:
-    VulkanRaytracingGeometry(const RaytracingGeometryInfo& _info, VulkanDevice* _device);
+    VulkanRaytracingGeometry(const RaytracingGeometryInfo& info, VulkanDevice* device);
     virtual ~VulkanRaytracingGeometry();
 
     inline VkAccelerationStructureKHR GetHandle() const {
@@ -44,19 +44,19 @@ public:
     uint64 blas_address = 0;
 
 private:
-    VulkanDevice*              m_device;
+    VulkanDevice*              device;
     VkAccelerationStructureKHR acc = VK_NULL_HANDLE;
     VulkanBufferRef            underlying_buffer;
 };
 
 class VulkanRaytracingScene final : public RaytracingScene {
 public:
-    VulkanRaytracingScene(VulkanDevice* _device);
+    VulkanRaytracingScene(VulkanDevice* device);
     ~VulkanRaytracingScene() override = default;
     RaytracingInstance& AddInstance() override;
 
-    void MarkModified(uint32 _array_idx) override;
-    void FreeInstance(uint32 _array_idx) override;
+    void MarkModified(uint32 array_idx) override;
+    void FreeInstance(uint32 array_idx) override;
 
     RaytracingTlasRef GetTlas() const override;
     RaytracingTlasRef GetPrevTlas() const override;
@@ -65,7 +65,7 @@ public:
     void               AdvanceFrame() override;
 
 private:
-    VulkanDevice* m_device;
+    VulkanDevice* device;
 
     VulkanBufferRef     CreateInstanceBuffer(uint32 capacity);
     void GrowInstanceBuffer();

@@ -1,4 +1,4 @@
-#include "VulkanSwapChain.h"
+#include "VulkanSwapchain.h"
 #include "VulkanEnumTranslator.h"
 
 #include "PixelFormat.h"
@@ -75,31 +75,31 @@ VkCompositeAlphaFlagBitsKHR ChooseCompositeAlpha(const VkSurfaceCapabilitiesKHR&
 }
 
 VkSurfaceFormatKHR ChooseSwapSurfaceFormat(
-    const Moer::Array<VkSurfaceFormatKHR>& _available_formats,
+    const Moer::Array<VkSurfaceFormatKHR>& available_formats,
     EPixelFormat                           _preferred_format
 ) {
     VkFormat preferred_format = VulkanEnumTranslator::METoVKFormat(_preferred_format);
 
-    if (_available_formats.size() == 1 && _available_formats[0].format == VK_FORMAT_UNDEFINED) {
+    if (available_formats.size() == 1 && available_formats[0].format == VK_FORMAT_UNDEFINED) {
         return {
             .format     = preferred_format,
-            .colorSpace = _available_formats[0].colorSpace,
+            .colorSpace = available_formats[0].colorSpace,
         };
     }
-    for (const auto& format : _available_formats) {
+    for (const auto& format : available_formats) {
         if (format.format == preferred_format && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
             return format;
         }
     }
     // fallback
-    return _available_formats[0];
+    return available_formats[0];
 }
 
 VkPresentModeKHR
-ChooseSwapPresentMode(const Moer::Array<VkPresentModeKHR>& _available_present_modes, bool vsync) {
+ChooseSwapPresentMode(const Moer::Array<VkPresentModeKHR>& available_present_modes, bool vsync) {
     VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR;
     if (!vsync) {
-        for (auto mode : _available_present_modes) {
+        for (auto mode : available_present_modes) {
             if (mode == VK_PRESENT_MODE_MAILBOX_KHR) {
                 present_mode = mode;
                 break;
@@ -112,15 +112,15 @@ ChooseSwapPresentMode(const Moer::Array<VkPresentModeKHR>& _available_present_mo
     return present_mode;
 }
 
-VkExtent2D ChooseSwapExtent(VkExtent2D _requested_extent, const VkSurfaceCapabilitiesKHR& _capabilities) {
-    if (_capabilities.currentExtent.width != UINT32_MAX) {
-        return _capabilities.currentExtent;
+VkExtent2D ChooseSwapExtent(VkExtent2D requested_extent, const VkSurfaceCapabilitiesKHR& capabilities) {
+    if (capabilities.currentExtent.width != UINT32_MAX) {
+        return capabilities.currentExtent;
     }
-    VkExtent2D extent = _requested_extent;
+    VkExtent2D extent = requested_extent;
     extent.width =
-        std::clamp(extent.width, _capabilities.minImageExtent.width, _capabilities.maxImageExtent.width);
+        std::clamp(extent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
     extent.height =
-        std::clamp(extent.height, _capabilities.minImageExtent.height, _capabilities.maxImageExtent.height);
+        std::clamp(extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
 
     return extent;
 }
@@ -169,24 +169,24 @@ VkSwapchainCreateInfoKHR MakeSwapchainCreateInfo(
 
 } // namespace
 
-VkSwapchain::VkSwapchain(VulkanDevice& _device, const SwapchainCreateInfo& _info) :
+VulkanSwapchain::VulkanSwapchain(VulkanDevice& _device, const SwapchainCreateInfo& _info) :
     Swapchain(),
     device(_device) {
     static_cast<void>(CreateOrRecreate(_info));
 }
 
-bool VkSwapchain::Recreate(const SwapchainCreateInfo& _info) {
-    return CreateOrRecreate(_info, _info.force_surface_recreate);
+bool VulkanSwapchain::Recreate(const SwapchainCreateInfo& info) {
+    return CreateOrRecreate(info, info.force_surface_recreate);
 }
-bool VkSwapchain::CreateOrRecreate(const SwapchainCreateInfo& _info, bool _force_recreate) {
+bool VulkanSwapchain::CreateOrRecreate(const SwapchainCreateInfo& info, bool force_recreate) {
     if (device.IsFaulted()) {
         return false;
     }
     native_surface_recreate_pending_ =
-        native_surface_recreate_pending_ || _force_recreate;
+        native_surface_recreate_pending_ || force_recreate;
     const bool effective_force_surface_recreate =
         native_surface_recreate_pending_;
-    if (_info.size.x == 0 || _info.size.y == 0) {
+    if (info.size.x == 0 || info.size.y == 0) {
         LOG_WARNING("Swapchain recreate skipped due to zero window size.");
         return false;
     }
@@ -198,7 +198,7 @@ bool VkSwapchain::CreateOrRecreate(const SwapchainCreateInfo& _info, bool _force
     };
 
     ESwapchainSurfaceTransition surface_transition =
-        ClassifySwapchainSurfaceTransition(surface_info, surface != VK_NULL_HANDLE, _info.surface);
+        ClassifySwapchainSurfaceTransition(surface_info, surface != VK_NULL_HANDLE, info.surface);
     if (effective_force_surface_recreate &&
         surface_transition == ESwapchainSurfaceTransition::Reuse) {
         // Surface loss invalidates the native VkSurfaceKHR without changing
@@ -260,7 +260,7 @@ bool VkSwapchain::CreateOrRecreate(const SwapchainCreateInfo& _info, bool _force
     });
     if (candidate_owns_surface) {
         candidate_surface                      = VK_NULL_HANDLE;
-        const WindowNativeHandle native_window = _info.surface.source->GetNativeWindow();
+        const WindowNativeHandle native_window = info.surface.source->GetNativeWindow();
         VkResult                 native_result = CreateWindowSurface(device.GetInstance(), native_window, candidate_surface);
         if (native_result != VK_SUCCESS || candidate_surface == VK_NULL_HANDLE) {
             if (native_result == VK_SUCCESS) {
@@ -332,7 +332,7 @@ bool VkSwapchain::CreateOrRecreate(const SwapchainCreateInfo& _info, bool _force
         queue_families.graphics.value(), queue_families.present.value()
     };
     const auto create_info = MakeSwapchainCreateInfo(
-        support_query.details, _info, candidate_surface, surface_transition == ESwapchainSurfaceTransition::Reuse ? handle : VK_NULL_HANDLE, queue_family_indices
+        support_query.details, info, candidate_surface, surface_transition == ESwapchainSurfaceTransition::Reuse ? handle : VK_NULL_HANDLE, queue_family_indices
     );
     if (create_info.imageExtent.width == 0 || create_info.imageExtent.height == 0) {
         LOG_WARNING("Swapchain recreate skipped due to zero swapchain extent.");
@@ -365,22 +365,22 @@ bool VkSwapchain::CreateOrRecreate(const SwapchainCreateInfo& _info, bool _force
             handle = VK_NULL_HANDLE;
         }
     };
-    auto check_device_result = [&](VkResult _result, EVulkanFaultOperation _operation) {
-        observe_setup_result(_result);
-        if (_result == VK_SUCCESS && !device.IsFaulted()) {
+    auto check_device_result = [&](VkResult result, EVulkanFaultOperation operation) {
+        observe_setup_result(result);
+        if (result == VK_SUCCESS && !device.IsFaulted()) {
             return true;
         }
         if (fault_admission.owns_lock()) {
             fault_admission.unlock();
         }
-        if (_result != VK_SUCCESS) {
+        if (result != VK_SUCCESS) {
             if (ShouldLatchSwapchainFailure(
                     effective_force_surface_recreate,
-                    _operation,
-                    _result
+                    operation,
+                    result
                 )) {
                 device.TryLatchFirstFault(
-                    VulkanOperationContext{.operation = _operation}, _result, false, false, true
+                    VulkanOperationContext{.operation = operation}, result, false, false, true
                 );
             }
         }
@@ -421,7 +421,7 @@ bool VkSwapchain::CreateOrRecreate(const SwapchainCreateInfo& _info, bool _force
             vkDestroySurfaceKHR(device.GetInstance(), old_surface, VK_NULL_HANDLE);
         }
     }
-    surface_info = _info.surface;
+    surface_info = info.surface;
     handle       = new_sc;
     new_sc       = VK_NULL_HANDLE;
     size         = {create_info.imageExtent.width, create_info.imageExtent.height};
@@ -434,7 +434,7 @@ bool VkSwapchain::CreateOrRecreate(const SwapchainCreateInfo& _info, bool _force
     }
     return presentation_ready;
 }
-VkResult VkSwapchain::EnumerateImages(VkSwapchainKHR swapchain, Array<VkImage>& images) const {
+VkResult VulkanSwapchain::EnumerateImages(VkSwapchainKHR swapchain, Array<VkImage>& images) const {
     for (uint32 attempt = 0; attempt < 4; ++attempt) {
         uint32   count  = 0;
         VkResult result = vkGetSwapchainImagesKHR(device.GetDevice(), swapchain, &count, nullptr);
@@ -462,7 +462,7 @@ VkResult VkSwapchain::EnumerateImages(VkSwapchainKHR swapchain, Array<VkImage>& 
     return VK_ERROR_INITIALIZATION_FAILED;
 }
 
-VkResult VkSwapchain::CreateImageResources(
+VkResult VulkanSwapchain::CreateImageResources(
     std::span<const VkImage> images,
     EPixelFormat             image_format,
     VkExtent2D               extent,
@@ -498,7 +498,7 @@ VkResult VkSwapchain::CreateImageResources(
     return VK_SUCCESS;
 }
 
-VkSwapchain::~VkSwapchain() {
+VulkanSwapchain::~VulkanSwapchain() {
     DestroyImages(swapchain_images);
     if (handle != VK_NULL_HANDLE) {
         vkDestroySwapchainKHR(device.GetDevice(), handle, VK_NULL_HANDLE);
@@ -509,8 +509,8 @@ VkSwapchain::~VkSwapchain() {
         surface = VK_NULL_HANDLE;
     }
 }
-void VkSwapchain::DestroyImages(Array<SwapchainImage>& _images) {
-    for (const SwapchainImage& image : _images) {
+void VulkanSwapchain::DestroyImages(Array<SwapchainImage>& images) {
+    for (const SwapchainImage& image : images) {
         if (image.texture != nullptr) {
             MoerDelete(image.texture);
         }
@@ -518,22 +518,22 @@ void VkSwapchain::DestroyImages(Array<SwapchainImage>& _images) {
             vkDestroySemaphore(device.GetDevice(), image.render_finished_semaphore, VK_NULL_HANDLE);
         }
     }
-    _images.clear();
+    images.clear();
 }
 
-VkSemaphore VkSwapchain::GetRenderFinishedSemaphore(uint32 _image_index) const {
-    return swapchain_images[_image_index % swapchain_images.size()].render_finished_semaphore;
+VkSemaphore VulkanSwapchain::GetRenderFinishedSemaphore(uint32 image_index) const {
+    return swapchain_images[image_index % swapchain_images.size()].render_finished_semaphore;
 }
-TextureView VkSwapchain::GetSwapchainImage(uint32 _index) const {
-    return swapchain_images[_index % swapchain_images.size()].view;
+TextureView VulkanSwapchain::GetSwapchainImage(uint32 index) const {
+    return swapchain_images[index % swapchain_images.size()].view;
 }
-VkSwapchain::AcquireResult VkSwapchain::AcquireNextImage(VkSemaphore _ready_semaphore, uint64 _timeout) {
-    assert(_ready_semaphore != VK_NULL_HANDLE);
+VulkanSwapchain::AcquireResult VulkanSwapchain::AcquireNextImage(VkSemaphore ready_semaphore, uint64 timeout) {
+    assert(ready_semaphore != VK_NULL_HANDLE);
     uint32                      image_index = UINT32_MAX;
     const VulkanOperationResult outcome     = device.AcquireNextImage(
         handle,
-        _timeout,
-        _ready_semaphore,
+        timeout,
+        ready_semaphore,
         VK_NULL_HANDLE,
         &image_index,
         VulkanOperationContext{
@@ -544,36 +544,36 @@ VkSwapchain::AcquireResult VkSwapchain::AcquireNextImage(VkSemaphore _ready_sema
         }
     );
     if ((outcome.result == VK_SUCCESS || outcome.result == VK_SUBOPTIMAL_KHR) && image_index != UINT32_MAX) {
-        return {outcome, _ready_semaphore, image_index};
+        return {outcome, ready_semaphore, image_index};
     }
     return {outcome, VK_NULL_HANDLE, UINT32_MAX};
 }
 
-VkSwapchain::PresentResult
-VkSwapchain::Present(VkQueue _queue, uint32 _index, uint64 _timeline, uint64 _work_serial) {
+VulkanSwapchain::PresentResult
+VulkanSwapchain::Present(VkQueue queue, uint32 index, uint64 timeline, uint64 work_serial) {
     PresentResult present_result{};
-    if (_index == UINT32_MAX) {
+    if (index == UINT32_MAX) {
         present_result.outcome = {
             EVulkanOperationStatus::Retry, VK_NOT_READY
         };
         return present_result;
     }
-    VkSemaphore      finished_semaphores[] = {GetRenderFinishedSemaphore(_index)};
+    VkSemaphore      finished_semaphores[] = {GetRenderFinishedSemaphore(index)};
     VkPresentInfoKHR present_info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present_info.waitSemaphoreCount = 1;
     present_info.pWaitSemaphores    = finished_semaphores;
     present_info.swapchainCount     = 1;
     present_info.pSwapchains        = &handle;
-    present_info.pImageIndices      = &_index;
+    present_info.pImageIndices      = &index;
     present_result.outcome          = device.PresentOnQueue(
-        _queue,
+        queue,
         present_info,
         VulkanOperationContext{
                      .operation   = EVulkanFaultOperation::QueuePresent,
                      .queue_type  = EQueueType::Graphics,
-                     .queue       = _queue,
-                     .timeline    = _timeline,
-                     .work_serial = _work_serial,
+                     .queue       = queue,
+                     .timeline    = timeline,
+                     .work_serial = work_serial,
         }
     );
     present_result.accepted =

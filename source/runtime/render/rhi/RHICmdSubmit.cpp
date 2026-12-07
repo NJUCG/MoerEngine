@@ -15,60 +15,60 @@ CmdSubmit::CmdSubmit(
     callbacks(std::move(_callbacks)),
     success_callbacks(std::move(_success_callbacks)) {}
 
-void CmdSubmit::MoveFrom(CmdSubmit&& _other, bool _clear_all_source) noexcept {
-    lifetime                     = std::move(_other.lifetime);
-    cmds                         = std::move(_other.cmds);
-    cached_args                  = std::move(_other.cached_args);
-    segments                     = std::move(_other.segments);
-    callbacks                    = std::move(_other.callbacks);
-    success_callbacks            = std::move(_other.success_callbacks);
-    gpu_completion_tokens        = std::move(_other.gpu_completion_tokens);
-    gpu_completion_publish_batch = _other.gpu_completion_publish_batch;
-    query_tokens                 = std::move(_other.query_tokens);
-    query_publish_batch          = _other.query_publish_batch;
-    wait_events                  = std::move(_other.wait_events);
-    signal_events                = std::move(_other.signal_events);
-    signal_rejection_keepalives  = std::move(_other.signal_rejection_keepalives);
-    b_sync                       = _other.b_sync;
-    b_tick_profiling             = _other.b_tick_profiling;
-    profiling_phase              = _other.profiling_phase;
-    b_delete_resources           = _other.b_delete_resources;
-    resource_state_ownership     = _other.resource_state_ownership;
-    translate_execution_class    = _other.translate_execution_class;
-    async_queue_scope            = _other.async_queue_scope;
-    debug_label                  = std::move(_other.debug_label);
-    debug_label_color            = _other.debug_label_color;
+void CmdSubmit::MoveFrom(CmdSubmit&& other, bool clear_all_source) noexcept {
+    lifetime                     = std::move(other.lifetime);
+    cmds                         = std::move(other.cmds);
+    cached_args                  = std::move(other.cached_args);
+    segments                     = std::move(other.segments);
+    callbacks                    = std::move(other.callbacks);
+    success_callbacks            = std::move(other.success_callbacks);
+    gpu_completion_tokens        = std::move(other.gpu_completion_tokens);
+    gpu_completion_publish_batch = other.gpu_completion_publish_batch;
+    query_tokens                 = std::move(other.query_tokens);
+    query_publish_batch          = other.query_publish_batch;
+    wait_events                  = std::move(other.wait_events);
+    signal_events                = std::move(other.signal_events);
+    signal_rejection_keepalives  = std::move(other.signal_rejection_keepalives);
+    b_sync                       = other.b_sync;
+    b_tick_profiling             = other.b_tick_profiling;
+    profiling_phase              = other.profiling_phase;
+    b_delete_resources           = other.b_delete_resources;
+    resource_state_ownership     = other.resource_state_ownership;
+    translate_execution_class    = other.translate_execution_class;
+    async_queue_scope            = other.async_queue_scope;
+    debug_label                  = std::move(other.debug_label);
+    debug_label_color            = other.debug_label_color;
 
-    _other.gpu_completion_tokens.clear();
-    _other.gpu_completion_publish_batch = {};
-    _other.query_tokens.clear();
-    _other.query_publish_batch = {};
-    _other.signal_events.clear();
-    _other.signal_rejection_keepalives.clear();
+    other.gpu_completion_tokens.clear();
+    other.gpu_completion_publish_batch = {};
+    other.query_tokens.clear();
+    other.query_publish_batch = {};
+    other.signal_events.clear();
+    other.signal_rejection_keepalives.clear();
 
-    if (_clear_all_source) {
-        _other.cmds.clear();
-        _other.callbacks.clear();
-        _other.success_callbacks.clear();
-        _other.cached_args.clear();
-        _other.segments.clear();
-        _other.wait_events.clear();
-        _other.debug_label.clear();
+    if (clear_all_source) {
+        other.cmds.clear();
+        other.callbacks.clear();
+        other.success_callbacks.clear();
+        other.cached_args.clear();
+        other.segments.clear();
+        other.wait_events.clear();
+        other.debug_label.clear();
     }
 }
 
 void CmdSubmit::RejectDetached(
-    std::string_view _completion_reason,
-    std::string_view _query_reason
+    std::string_view completion_reason,
+    std::string_view query_reason
 ) noexcept {
     const GpuCompletionPublishBatch completion_batch =
         gpu_completion_publish_batch.Valid() ? gpu_completion_publish_batch :
                                                GpuCompletionBackendAccess::BeginPublishBatch();
-    PublishPendingGpuCompletionErrors(_completion_reason, completion_batch);
+    PublishPendingGpuCompletionErrors(completion_reason, completion_batch);
 
     const QueryPublishBatch query_batch =
         query_publish_batch.Valid() ? query_publish_batch : QueryBackendAccess::BeginPublishBatch();
-    PublishPendingQueryErrors(_query_reason, query_batch);
+    PublishPendingQueryErrors(query_reason, query_batch);
 
     // Publication wakes Wait/Get but does not release callbacks. Publish first
     // so a synchronous Fence::Reject hook can safely wait on either host
@@ -78,17 +78,17 @@ void CmdSubmit::RejectDetached(
     NotifyPendingQueries(query_batch);
 }
 
-CmdSubmit::CmdSubmit(CmdSubmit&& _other) noexcept {
-    MoveFrom(std::move(_other), false);
+CmdSubmit::CmdSubmit(CmdSubmit&& other) noexcept {
+    MoveFrom(std::move(other), false);
 }
 
-CmdSubmit& CmdSubmit::operator=(CmdSubmit&& _other) noexcept {
-    if (this == &_other) {
+CmdSubmit& CmdSubmit::operator=(CmdSubmit&& other) noexcept {
+    if (this == &other) {
         return *this;
     }
 
     CmdSubmit replaced(std::move(*this));
-    MoveFrom(std::move(_other), true);
+    MoveFrom(std::move(other), true);
 
     // The replacement is fully installed before any Fence rejection,
     // waiter wake-up, or callback can re-enter this object.
@@ -174,58 +174,58 @@ void CmdSubmit::RejectPendingSignals() noexcept {
 }
 
 void CmdSubmit::PublishPendingGpuCompletionOutcome(
-    bool                      _gpu_success,
-    std::string_view          _failure_reason,
-    GpuCompletionPublishBatch _batch
+    bool                      gpu_success,
+    std::string_view          failure_reason,
+    GpuCompletionPublishBatch batch
 ) noexcept {
     const GpuCompletionPublishBatch effective_batch =
-        gpu_completion_publish_batch.Valid() ? gpu_completion_publish_batch : _batch;
+        gpu_completion_publish_batch.Valid() ? gpu_completion_publish_batch : batch;
     gpu_completion_publish_batch = effective_batch;
     GpuCompletionBackendAccess::PublishOutcome(
-        gpu_completion_tokens, _gpu_success, _failure_reason, effective_batch
+        gpu_completion_tokens, gpu_success, failure_reason, effective_batch
     );
 }
 
 void CmdSubmit::PublishPendingGpuCompletionErrors(
-    std::string_view          _reason,
-    GpuCompletionPublishBatch _batch
+    std::string_view          reason,
+    GpuCompletionPublishBatch batch
 ) noexcept {
-    PublishPendingGpuCompletionOutcome(false, _reason, _batch);
+    PublishPendingGpuCompletionOutcome(false, reason, batch);
 }
 
-void CmdSubmit::NotifyPendingGpuCompletions(GpuCompletionPublishBatch _batch) noexcept {
+void CmdSubmit::NotifyPendingGpuCompletions(GpuCompletionPublishBatch batch) noexcept {
     Array<GpuCompletionToken>       tokens = std::move(gpu_completion_tokens);
     const GpuCompletionPublishBatch effective_batch =
-        gpu_completion_publish_batch.Valid() ? gpu_completion_publish_batch : _batch;
+        gpu_completion_publish_batch.Valid() ? gpu_completion_publish_batch : batch;
     gpu_completion_publish_batch = {};
     GpuCompletionBackendAccess::NotifyTerminals(tokens, effective_batch);
 }
 
-void CmdSubmit::RejectPendingGpuCompletions(std::string_view _reason) noexcept {
+void CmdSubmit::RejectPendingGpuCompletions(std::string_view reason) noexcept {
     const GpuCompletionPublishBatch batch =
         gpu_completion_publish_batch.Valid() ? gpu_completion_publish_batch :
                                                GpuCompletionBackendAccess::BeginPublishBatch();
-    PublishPendingGpuCompletionErrors(_reason, batch);
+    PublishPendingGpuCompletionErrors(reason, batch);
     NotifyPendingGpuCompletions(batch);
 }
 
-void CmdSubmit::PublishPendingQueryErrors(std::string_view _reason, QueryPublishBatch _batch) noexcept {
+void CmdSubmit::PublishPendingQueryErrors(std::string_view reason, QueryPublishBatch batch) noexcept {
     const QueryPublishBatch effective_batch =
-        query_publish_batch.Valid() ? query_publish_batch : _batch;
+        query_publish_batch.Valid() ? query_publish_batch : batch;
     query_publish_batch = effective_batch;
-    QueryBackendAccess::PublishErrorsIfPending(query_tokens, _reason, effective_batch);
+    QueryBackendAccess::PublishErrorsIfPending(query_tokens, reason, effective_batch);
 }
 
-void CmdSubmit::NotifyPendingQueries(QueryPublishBatch _batch) noexcept {
+void CmdSubmit::NotifyPendingQueries(QueryPublishBatch batch) noexcept {
     Array<QueryToken> tokens = std::move(query_tokens);
     query_publish_batch      = {};
-    QueryBackendAccess::NotifyTerminals(tokens, _batch);
+    QueryBackendAccess::NotifyTerminals(tokens, batch);
 }
 
-void CmdSubmit::RejectPendingQueries(std::string_view _reason) noexcept {
+void CmdSubmit::RejectPendingQueries(std::string_view reason) noexcept {
     const QueryPublishBatch batch =
         query_publish_batch.Valid() ? query_publish_batch : QueryBackendAccess::BeginPublishBatch();
-    PublishPendingQueryErrors(_reason, batch);
+    PublishPendingQueryErrors(reason, batch);
     NotifyPendingQueries(batch);
 }
 

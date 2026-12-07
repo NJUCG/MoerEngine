@@ -1,7 +1,7 @@
 #include "misc/Types.h"
 #include "rhi/RHICommand.h"
 #include "rhi/RHICompletion.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIThreadOwnership.h"
 
 #include <atomic>

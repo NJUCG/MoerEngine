@@ -44,79 +44,79 @@ public:
 public:
     virtual FenceRef  CreateFence() = 0;
     virtual BufferRef CreateBuffer(
-        std::string_view  _name,
-        uint32            _element_cnt,
-        uint32            _byte_stride,
-        EBufferUsageFlags _usage,
-        EPixelFormat      _format
+        std::string_view  name,
+        uint32            element_cnt,
+        uint32            byte_stride,
+        EBufferUsageFlags usage,
+        EPixelFormat      format
     ) = 0;
 
     TextureRef CreateTexture(
-        std::string_view   _name,
-        ETextureDimension  _dimension,
-        Extent3D           _size,
-        EPixelFormat       _format,
-        ETextureUsageFlags _usage,
-        uint32             _mip_cnt    = 1,
-        uint32             _array_size = 1
+        std::string_view   name,
+        ETextureDimension  dimension,
+        Extent3D           size,
+        EPixelFormat       format,
+        ETextureUsageFlags usage,
+        uint32             mip_cnt    = 1,
+        uint32             array_size = 1
     ) {
         const bool b_depth =
-            uint32(ETextureUsageFlags::DEPTH_STENCIL_ATTACHMENT & _usage) != 0;
+            uint32(ETextureUsageFlags::DEPTH_STENCIL_ATTACHMENT & usage) != 0;
         TextureInfo info{
-            _dimension,
-            _usage,
-            _format,
+            dimension,
+            usage,
+            format,
             b_depth ? EClearAttachment::DEPTH_STENCIL :
                       EClearAttachment::COLOR,
-            _size,
-            uint8(_mip_cnt),
-            uint8((_dimension == ETextureDimension::TEX_CUBE ? 6 : 1) * _array_size),
+            size,
+            uint8(mip_cnt),
+            uint8((dimension == ETextureDimension::TEX_CUBE ? 6 : 1) * array_size),
             1
         };
         info.aspect_flags =
             b_depth ? ETextureAspectFlags::DEPTH_SLICE :
                       ETextureAspectFlags::COLOR;
-        info.debug_name = std::string(_name);
-        return CreateTexture(_name, info);
+        info.debug_name = std::string(name);
+        return CreateTexture(name, info);
     }
 
     virtual TextureRef
-    CreateTexture(std::string_view _name, const TextureInfo& _info) = 0;
+    CreateTexture(std::string_view name, const TextureInfo& info) = 0;
 
     DepthBufferRef CreateDepthBuffer(
-        std::string_view   _name,
-        Extent2D           _size,
-        EPixelFormat       _format,
-        uint32             _array_size = 1,
-        ETextureUsageFlags _usage      = ETextureUsageFlags::DEPTH_STENCIL_ATTACHMENT
+        std::string_view   name,
+        Extent2D           size,
+        EPixelFormat       format,
+        uint32             array_size = 1,
+        ETextureUsageFlags usage      = ETextureUsageFlags::DEPTH_STENCIL_ATTACHMENT
     ) {
         const ETextureDimension dimension =
-            _array_size > 1 ? ETextureDimension::TEX_2D_ARRAY : ETextureDimension::TEX_2D;
+            array_size > 1 ? ETextureDimension::TEX_2D_ARRAY : ETextureDimension::TEX_2D;
         return DepthBufferRef(MoerNew(DepthBuffer)(
-            CreateTexture(_name, dimension, _size, _format, _usage, 1, _array_size)
+            CreateTexture(name, dimension, size, format, usage, 1, array_size)
         ));
     }
 
-    virtual BindlessArrayRef CreateBindlessArray(uint32 _max_size) = 0;
+    virtual BindlessArrayRef CreateBindlessArray(uint32 max_size) = 0;
 
     /// Raytracing
-    virtual RaytracingGeometryRef CreateRaytracingGeometry(const RaytracingGeometryInfo& _init) = 0;
+    virtual RaytracingGeometryRef CreateRaytracingGeometry(const RaytracingGeometryInfo& init) = 0;
 
     virtual RaytracingSceneRef CreateRaytracingScene() = 0;
 
-    virtual CommandQueue& GetCommandQueue(EQueueType _type) = 0;
+    virtual CommandQueue& GetCommandQueue(EQueueType type) = 0;
 
     virtual CopyQueue& GetCopyQueue() = 0;
 
     virtual RHIQueueTopology GetQueueTopology() const = 0;
 
-    virtual SwapchainRef CreateSwapchain(const SwapchainCreateInfo& _info) = 0;
+    virtual SwapchainRef CreateSwapchain(const SwapchainCreateInfo& info) = 0;
 
     virtual PipelineHandle
-    CreatePipeline(GfxPsoCreateInfo&& _pso_info, PipelineShaderInfo&& _shaders) = 0; //gfx
-    virtual PipelineHandle CreatePipeline(PipelineShaderInfo&& _shaders)        = 0; //compute
+    CreatePipeline(GfxPsoCreateInfo&& pso_info, PipelineShaderInfo&& shaders) = 0; //gfx
+    virtual PipelineHandle CreatePipeline(PipelineShaderInfo&& shaders)        = 0; //compute
 
-    virtual RuntimePlugin* LoadPlugin(std::string_view _name) {
+    virtual RuntimePlugin* LoadPlugin(std::string_view name) {
         return nullptr;
     }
 

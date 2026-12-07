@@ -147,16 +147,16 @@ public:
         context(_context),
         feedback_mailbox(std::move(_feedback_mailbox)) {}
 
-    void Resolve(bool _submitted, bool _recreate_swapchain = false) {
+    void Resolve(bool submitted, bool recreate_swapchain = false) {
         Resolve(
-            _submitted,
-            _recreate_swapchain ? (_submitted ? EPresentStatus::Suboptimal : EPresentStatus::OutOfDate) :
-                                  (_submitted ? EPresentStatus::Success : EPresentStatus::Rejected),
+            submitted,
+            recreate_swapchain ? (submitted ? EPresentStatus::Suboptimal : EPresentStatus::OutOfDate) :
+                                  (submitted ? EPresentStatus::Success : EPresentStatus::Rejected),
             EPresentStage::None
         );
     }
 
-    void Resolve(bool _submitted, EPresentStatus _status, EPresentStage _stage) {
+    void Resolve(bool submitted, EPresentStatus status, EPresentStage stage) {
         {
             std::unique_lock<std::mutex> lock(mutex);
             ++resolution_attempts;
@@ -164,10 +164,10 @@ public:
                 return;
             }
             result.resolved           = true;
-            result.submitted          = _submitted;
-            result.recreate_swapchain = PresentStatusRequiresRefresh(_status);
-            result.status             = _status;
-            result.stage              = _stage;
+            result.submitted          = submitted;
+            result.recreate_swapchain = PresentStatusRequiresRefresh(status);
+            result.status             = status;
+            result.stage              = stage;
             result.context            = context;
             if (feedback_mailbox) {
                 feedback_mailbox->Publish(result);
@@ -178,10 +178,10 @@ public:
     }
 
     [[nodiscard]] PresentReceiptResult WaitForSubmission(
-        std::chrono::milliseconds _timeout = std::chrono::seconds(10)
+        std::chrono::milliseconds timeout = std::chrono::seconds(10)
     ) {
         std::unique_lock<std::mutex> lock(mutex);
-        if (!cv.wait_for(lock, _timeout, [this]() { return resolved; })) {
+        if (!cv.wait_for(lock, timeout, [this]() { return resolved; })) {
             return {};
         }
         return result;

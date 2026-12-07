@@ -11,8 +11,8 @@
 
 namespace Moer::Render {
 
-std::string_view VulkanFaultOperationName(EVulkanFaultOperation _operation) {
-    switch (_operation) {
+std::string_view VulkanFaultOperationName(EVulkanFaultOperation operation) {
+    switch (operation) {
         case EVulkanFaultOperation::QueueSubmit:
             return "QueueSubmit";
         case EVulkanFaultOperation::QueueSubmitEmpty:
@@ -54,8 +54,8 @@ std::string_view VulkanFaultOperationName(EVulkanFaultOperation _operation) {
     }
 }
 
-std::string_view VulkanQueueName(EQueueType _type) {
-    switch (_type) {
+std::string_view VulkanQueueName(EQueueType type) {
+    switch (type) {
         case EQueueType::Graphics:
             return "Graphics";
         case EQueueType::Compute:
@@ -67,36 +67,36 @@ std::string_view VulkanQueueName(EQueueType _type) {
     }
 }
 
-std::string_view VulkanResultName(VkResult _result) {
-    return string_VkResult(_result);
+std::string_view VulkanResultName(VkResult result) {
+    return string_VkResult(result);
 }
 
 
-std::mutex& VulkanDevice::GetQueueHostMutex(VkQueue _queue) {
-    assert(_queue != VK_NULL_HANDLE);
-    if (_queue == m_graphics_queue_handle) {
-        return m_graphics_queue_mutex;
+std::mutex& VulkanDevice::GetQueueHostMutex(VkQueue queue) {
+    assert(queue != VK_NULL_HANDLE);
+    if (queue == graphics_queue_handle) {
+        return graphics_queue_mutex;
     }
-    if (_queue == m_present_queue_handle) {
-        return m_present_queue_mutex;
+    if (queue == present_queue_handle) {
+        return present_queue_mutex;
     }
-    if (_queue == m_compute_queue_handle) {
-        return m_compute_queue_mutex;
+    if (queue == compute_queue_handle) {
+        return compute_queue_mutex;
     }
-    if (_queue == m_transfer_queue_handle) {
-        return m_transfer_queue_mutex;
+    if (queue == transfer_queue_handle) {
+        return transfer_queue_mutex;
     }
     assert(false && "Unknown VkQueue handle");
-    return m_graphics_queue_mutex;
+    return graphics_queue_mutex;
 }
 
 Array<std::mutex*> VulkanDevice::GetUniqueQueueHostMutexes() {
     Array<std::mutex*> mutexes;
     const VkQueue queues[] = {
-        m_graphics_queue_handle,
-        m_present_queue_handle,
-        m_compute_queue_handle,
-        m_transfer_queue_handle,
+        graphics_queue_handle,
+        present_queue_handle,
+        compute_queue_handle,
+        transfer_queue_handle,
     };
     for (VkQueue queue : queues) {
         if (queue == VK_NULL_HANDLE) {
@@ -111,14 +111,14 @@ Array<std::mutex*> VulkanDevice::GetUniqueQueueHostMutexes() {
 }
 
 VulkanOperationResult VulkanDevice::SubmitOnQueue(
-    VkQueue                       _queue,
-    const VkSubmitInfo2&          _submit_info,
-    VkFence                       _fence,
-    const VulkanOperationContext& _context
+    VkQueue                       queue,
+    const VkSubmitInfo2&          submit_info,
+    VkFence                       fence,
+    const VulkanOperationContext& context
 ) {
     MOER_PROFILE_SCOPE("Vulkan.SubmitOnQueue");
     std::shared_lock<std::shared_mutex> gate(native_queue_gate);
-    std::unique_lock<std::mutex>        queue_lock(GetQueueHostMutex(_queue));
+    std::unique_lock<std::mutex>        queue_lock(GetQueueHostMutex(queue));
     if (IsFaulted()) {
         queue_lock.unlock();
         gate.unlock();
@@ -127,7 +127,7 @@ VulkanOperationResult VulkanDevice::SubmitOnQueue(
     }
 
     native_submit_call_count.fetch_add(1, std::memory_order_relaxed);
-    const VkResult result = vkQueueSubmit2(_queue, 1, &_submit_info, _fence);
+    const VkResult result = vkQueueSubmit2(queue, 1, &submit_info, fence);
     if (result == VK_SUCCESS) {
         return {};
     }
@@ -137,19 +137,19 @@ VulkanOperationResult VulkanDevice::SubmitOnQueue(
     gate.unlock();
     if (publish_fault) {
         std::unique_lock<std::shared_mutex> publish_gate(native_queue_gate);
-        PublishFirstFaultLocked(_context, result, false, false);
+        PublishFirstFaultLocked(context, result, false, false);
     }
     return {EVulkanOperationStatus::Faulted, result};
 }
 
 VulkanOperationResult VulkanDevice::PresentOnQueue(
-    VkQueue                       _queue,
-    const VkPresentInfoKHR&       _present_info,
-    const VulkanOperationContext& _context
+    VkQueue                       queue,
+    const VkPresentInfoKHR&       present_info,
+    const VulkanOperationContext& context
 ) {
     MOER_PROFILE_SCOPE("Vulkan.PresentOnQueue");
     std::shared_lock<std::shared_mutex> gate(native_queue_gate);
-    std::unique_lock<std::mutex>        queue_lock(GetQueueHostMutex(_queue));
+    std::unique_lock<std::mutex>        queue_lock(GetQueueHostMutex(queue));
     if (IsFaulted()) {
         queue_lock.unlock();
         gate.unlock();
@@ -158,7 +158,7 @@ VulkanOperationResult VulkanDevice::PresentOnQueue(
     }
 
     native_present_call_count.fetch_add(1, std::memory_order_relaxed);
-    const VkResult result = vkQueuePresentKHR(_queue, &_present_info);
+    const VkResult result = vkQueuePresentKHR(queue, &present_info);
     if (result == VK_SUCCESS) {
         return {};
     }
@@ -175,18 +175,18 @@ VulkanOperationResult VulkanDevice::PresentOnQueue(
     gate.unlock();
     if (publish_fault) {
         std::unique_lock<std::shared_mutex> publish_gate(native_queue_gate);
-        PublishFirstFaultLocked(_context, result, false, false);
+        PublishFirstFaultLocked(context, result, false, false);
     }
     return {EVulkanOperationStatus::Faulted, result};
 }
 
 VulkanOperationResult VulkanDevice::AcquireNextImage(
-    VkSwapchainKHR                _swapchain,
-    uint64                        _timeout,
-    VkSemaphore                   _semaphore,
-    VkFence                       _fence,
-    uint32*                       _image_index,
-    const VulkanOperationContext& _context
+    VkSwapchainKHR                swapchain,
+    uint64                        timeout,
+    VkSemaphore                   semaphore,
+    VkFence                       fence,
+    uint32*                       image_index,
+    const VulkanOperationContext& context
 ) {
     std::shared_lock<std::shared_mutex> gate(native_queue_gate);
     if (IsFaulted()) {
@@ -196,7 +196,7 @@ VulkanOperationResult VulkanDevice::AcquireNextImage(
     }
 
     const VkResult result =
-        vkAcquireNextImageKHR(m_device, _swapchain, _timeout, _semaphore, _fence, _image_index);
+        vkAcquireNextImageKHR(device, swapchain, timeout, semaphore, fence, image_index);
     if (result == VK_SUCCESS) {
         return {};
     }
@@ -212,13 +212,13 @@ VulkanOperationResult VulkanDevice::AcquireNextImage(
     gate.unlock();
     if (publish_fault) {
         std::unique_lock<std::shared_mutex> publish_gate(native_queue_gate);
-        PublishFirstFaultLocked(_context, result, false, false);
+        PublishFirstFaultLocked(context, result, false, false);
     }
     return {EVulkanOperationStatus::Faulted, result};
 }
 
 VkResult VulkanDevice::ResetCommandPool(
-    VkCommandPool _pool, const VulkanOperationContext& _context
+    VkCommandPool pool, const VulkanOperationContext& context
 ) {
     std::shared_lock<std::shared_mutex> gate(native_queue_gate);
     if (IsFaulted()) {
@@ -226,7 +226,7 @@ VkResult VulkanDevice::ResetCommandPool(
         return GetFirstFaultResult();
     }
 
-    const VkResult result = vkResetCommandPool(m_device, _pool, 0);
+    const VkResult result = vkResetCommandPool(device, pool, 0);
     if (result == VK_SUCCESS) {
         return result;
     }
@@ -235,13 +235,13 @@ VkResult VulkanDevice::ResetCommandPool(
     gate.unlock();
     if (publish_fault) {
         std::unique_lock<std::shared_mutex> publish_gate(native_queue_gate);
-        PublishFirstFaultLocked(_context, result, false, false);
+        PublishFirstFaultLocked(context, result, false, false);
     }
     return result;
 }
 
-bool VulkanDevice::TryBeginFirstFault(VkResult _result) {
-    if (_result == VK_ERROR_DEVICE_LOST) {
+bool VulkanDevice::TryBeginFirstFault(VkResult result) {
+    if (result == VK_ERROR_DEVICE_LOST) {
         device_lost_observed.store(true, std::memory_order_release);
     }
     EVulkanFaultPublishState expected = EVulkanFaultPublishState::Healthy;
@@ -254,21 +254,21 @@ bool VulkanDevice::TryBeginFirstFault(VkResult _result) {
 }
 
 void VulkanDevice::PublishFirstFaultLocked(
-    const VulkanOperationContext& _context,
-    VkResult                      _result,
-    bool                          _injected,
-    bool                          _predrained
+    const VulkanOperationContext& context,
+    VkResult                      result,
+    bool                          injected,
+    bool                          predrained
 ) {
     first_fault = VulkanFaultRecord{
-        .operation     = _context.operation,
-        .result        = _result,
-        .queue_type    = _context.queue_type,
-        .queue_handle  = uint64(_context.queue),
-        .timeline      = _context.timeline,
-        .work_serial   = _context.work_serial,
+        .operation     = context.operation,
+        .result        = result,
+        .queue_type    = context.queue_type,
+        .queue_handle  = uint64(context.queue),
+        .timeline      = context.timeline,
+        .work_serial   = context.work_serial,
         .thread_id     = Platform::GetCurrentThreadID(),
-        .injected      = _injected,
-        .predrained    = _predrained,
+        .injected      = injected,
+        .predrained    = predrained,
     };
     first_fault_count.store(1, std::memory_order_relaxed);
     fault_submit_call_snapshot.store(
@@ -296,29 +296,29 @@ void VulkanDevice::PublishFirstFaultLocked(
 }
 
 bool VulkanDevice::TryLatchFirstFault(
-    const VulkanOperationContext& _context,
-    VkResult                      _result,
-    bool                          _injected,
-    bool                          _predrained,
-    bool                          _force_terminal
+    const VulkanOperationContext& context,
+    VkResult                      result,
+    bool                          injected,
+    bool                          predrained,
+    bool                          force_terminal
 ) {
-    if (_result == VK_SUCCESS) {
+    if (result == VK_SUCCESS) {
         return false;
     }
-    if (_result == VK_ERROR_SURFACE_LOST_KHR) {
+    if (result == VK_ERROR_SURFACE_LOST_KHR) {
         return false;
     }
-    if (!_force_terminal &&
-        (_result == VK_NOT_READY || _result == VK_TIMEOUT || _result == VK_SUBOPTIMAL_KHR ||
-         _result == VK_ERROR_OUT_OF_DATE_KHR || _result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT)) {
+    if (!force_terminal &&
+        (result == VK_NOT_READY || result == VK_TIMEOUT || result == VK_SUBOPTIMAL_KHR ||
+         result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT)) {
         return false;
     }
-    if (!TryBeginFirstFault(_result)) {
+    if (!TryBeginFirstFault(result)) {
         return false;
     }
 
     std::unique_lock<std::shared_mutex> gate(native_queue_gate);
-    PublishFirstFaultLocked(_context, _result, _injected, _predrained);
+    PublishFirstFaultLocked(context, result, injected, predrained);
     return true;
 }
 
@@ -332,7 +332,7 @@ bool VulkanDevice::IsDeviceLost() const {
 }
 
 [[noreturn]] void VulkanDevice::EmergencyExitWithoutVulkanCleanup(
-    const VulkanOperationContext& _context, VkResult _result
+    const VulkanOperationContext& context, VkResult result
 ) {
     bool expected = false;
     if (emergency_exit_started.compare_exchange_strong(
@@ -342,13 +342,13 @@ bool VulkanDevice::IsDeviceLost() const {
             "[VulkanFault][CompletionUnknownFatal] operation={} result={} result_code={} "
             "queue={} queue_handle={:#x} timeline={} work_serial={} thread={} "
             "action=exit-without-vulkan-cleanup",
-            VulkanFaultOperationName(_context.operation),
-            VulkanResultName(_result),
-            int(_result),
-            VulkanQueueName(_context.queue_type),
-            uint64(_context.queue),
-            _context.timeline,
-            _context.work_serial,
+            VulkanFaultOperationName(context.operation),
+            VulkanResultName(result),
+            int(result),
+            VulkanQueueName(context.queue_type),
+            uint64(context.queue),
+            context.timeline,
+            context.work_serial,
             Platform::GetCurrentThreadID()
         );
         if (auto logger = spdlog::default_logger()) {

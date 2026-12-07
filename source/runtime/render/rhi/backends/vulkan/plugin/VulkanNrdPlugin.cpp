@@ -18,10 +18,10 @@ class VkNRDInterface final : public NRDInterface {
 
 public:
     VkNRDInterface(
-        VulkanDevice* _device,
-        uint8         _max_frame_in_flight,
-        uint16        _frame_width,
-        uint16        _frame_height
+        VulkanDevice* device,
+        uint8         max_frame_in_flight,
+        uint16        frame_width,
+        uint16        frame_height
     ) {
         //=======================================================================================================
         // INITIALIZATION - INITIALIZE NRI, WRAP NATIVE DEVICE
@@ -31,22 +31,22 @@ public:
         {
             nri::DeviceCreationVKDesc device_desc{};
 
-            device_desc.vkInstance       = _device->GetInstance();
-            device_desc.vkDevice         = _device->GetDevice();
-            device_desc.vkPhysicalDevice = _device->GetGpu();
+            device_desc.vkInstance       = device->GetInstance();
+            device_desc.vkDevice         = device->GetDevice();
+            device_desc.vkPhysicalDevice = device->GetGpu();
 
             std::array queue_family_indices = {
-                _device->GetQueueFamilyIndices().graphics.value(),
-                _device->GetQueueFamilyIndices().present.value(),
-                _device->GetQueueFamilyIndices().compute.value(),
-                _device->GetQueueFamilyIndices().transfer.value(),
+                device->GetQueueFamilyIndices().graphics.value(),
+                device->GetQueueFamilyIndices().present.value(),
+                device->GetQueueFamilyIndices().compute.value(),
+                device->GetQueueFamilyIndices().transfer.value(),
             };
 
             std::ranges::sort(queue_family_indices);
             const auto unique_end = std::unique(queue_family_indices.begin(), queue_family_indices.end());
             device_desc.queueFamilyIndices = queue_family_indices.data();
             device_desc.queueFamilyIndexNum = static_cast<uint32>(unique_end - queue_family_indices.begin());
-            device_desc.minorVersion = VK_VERSION_MINOR(_device->GetCoreProperties().core_1_0.apiVersion);
+            device_desc.minorVersion = VK_VERSION_MINOR(device->GetCoreProperties().core_1_0.apiVersion);
             device_desc.enableNRIValidation = false;
 
             CHECK_ASSERT(
@@ -88,15 +88,15 @@ public:
         // INITIALIZATION - INITIALIZE NRD && RESOURCES && SETTINGS
         //=======================================================================================================
         {
-            nrd.frame_width         = _frame_width;
-            nrd.frame_height        = _frame_height;
-            nrd.max_frame_in_flight = _max_frame_in_flight;
+            nrd.frame_width         = frame_width;
+            nrd.frame_height        = frame_height;
+            nrd.max_frame_in_flight = max_frame_in_flight;
 
             nrd::IntegrationCreationDesc integration_desc = {};
             integration_desc.name                         = "NRD Integration for MoerEngine VkBackend";
-            integration_desc.resourceWidth                = _frame_width;
-            integration_desc.resourceHeight               = _frame_height;
-            integration_desc.bufferedFramesNum            = _max_frame_in_flight;
+            integration_desc.resourceWidth                = frame_width;
+            integration_desc.resourceHeight               = frame_height;
+            integration_desc.bufferedFramesNum            = max_frame_in_flight;
 
 #define NRD_ID(x) nrd::Identifier(nrd::Denoiser::x)
             // Denoisers
@@ -146,7 +146,7 @@ public:
         }
 
         {
-            SetDefaultCommonSettings(_frame_width, _frame_height);
+            SetDefaultCommonSettings(frame_width, frame_height);
             SetDefaultDenoiserSettings(NRD_ID(REBLUR_DIFFUSE_SPECULAR));
             SetDefaultDenoiserSettings(NRD_ID(REBLUR_DIFFUSE));
             SetDefaultDenoiserSettings(NRD_ID(REBLUR_SPECULAR));
@@ -160,9 +160,9 @@ public:
     }
 
     void Denoise(
-        CommandList&     _cmd_list,
-        PreparedFrameRef _frame,
-        std::string_view _name
+        CommandList&     cmd_list,
+        PreparedFrameRef frame,
+        std::string_view name
     ) override;
 
 private:
@@ -221,8 +221,8 @@ private:
     }
 
 private:
-    constexpr nrd::ResourceType ResourceSlot(const EResourceSlot _index) {
-        switch (_index) {
+    constexpr nrd::ResourceType ResourceSlot(const EResourceSlot index) {
+        switch (index) {
             case EResourceSlot::MOTION_VECTOR:
                 return nrd::ResourceType::IN_MV;
             case EResourceSlot::NORMAL_ROUGHNESS:
@@ -252,19 +252,19 @@ private:
 };
 
 SharedPtr<NRDInterface>
-VkNRDPlugin::CreateInterface(uint8 _max_frame_in_flight, uint16 _frame_width, uint16 _frame_height) {
+VulkanNrdPlugin::CreateInterface(uint8 max_frame_in_flight, uint16 frame_width, uint16 frame_height) {
     return MakeShared<VkNRDInterface>(
-        m_device,
-        _max_frame_in_flight,
-        _frame_width,
-        _frame_height
+        device,
+        max_frame_in_flight,
+        frame_width,
+        frame_height
     );
 }
 
-SharedPtr<NRDInterface> VkNRDPlugin::RecreateInterface(
+SharedPtr<NRDInterface> VulkanNrdPlugin::RecreateInterface(
     SharedPtr<NRDInterface> _interface,
-    uint16                  _frame_width,
-    uint16                  _frame_height
+    uint16                  frame_width,
+    uint16                  frame_height
 ) {
     const uint8 max_frame_in_flight =
         _interface ? _interface->GetMaxFrameInFlight() : 0;
@@ -273,12 +273,12 @@ SharedPtr<NRDInterface> VkNRDPlugin::RecreateInterface(
     // of mutating Integration/resources that may still be translating.
     return CreateInterface(
         max_frame_in_flight,
-        _frame_width,
-        _frame_height
+        frame_width,
+        frame_height
     );
 }
 
-class VkNrdDenoiseCmd final : public VkCustomDispatchCmd {
+class VkNrdDenoiseCmd final : public VulkanCustomDispatchCmd {
 private:
     std::span<const ResourceUsage> GetResourceUsages() const override {
         return resource_usages;
@@ -341,7 +341,7 @@ public:
         return EQueueType::Graphics;
     }
 
-    void Execute(const VkDispatchContext& _context) const override {
+    void Execute(const VulkanDispatchContext& context) const override {
         auto& nrd_integration = nrd_interface->nrd.integration;
         auto& nri             = nrd_interface->nrd.nri;
         nrd::UserPool user_pool{};
@@ -389,20 +389,20 @@ public:
         // RENDER - DENOISE
         //=======================================================================================================
         // Wrap a command buffer
-        if (nrd_interface->cmd_lists_on_use.contains(uint64(_context.cmd_list))) {
+        if (nrd_interface->cmd_lists_on_use.contains(uint64(context.cmd_list))) {
             nri.cmd_list =
-                nrd_interface->cmd_lists_on_use[uint64(_context.cmd_list)];
+                nrd_interface->cmd_lists_on_use[uint64(context.cmd_list)];
         } else {
             nri::CommandBufferVKDesc cmd_buffer_desc = {};
             cmd_buffer_desc.commandQueueType         = nri::CommandQueueType::GRAPHICS;
-            cmd_buffer_desc.vkCommandBuffer          = _context.cmd_list;
+            cmd_buffer_desc.vkCommandBuffer          = context.cmd_list;
             CHECK_ASSERT(
                 nri.rhi.CreateCommandBufferVK(
                     *nri.device, cmd_buffer_desc, nri.cmd_list
                 ) == nri::Result::SUCCESS,
                 "Failed to wrap the Vulkan command buffer for NRD"
             );
-            nrd_interface->cmd_lists_on_use[uint64(_context.cmd_list)] =
+            nrd_interface->cmd_lists_on_use[uint64(context.cmd_list)] =
                 nri.cmd_list;
         }
 
@@ -443,16 +443,16 @@ public:
 };
 
 void VkNRDInterface::Denoise(
-    CommandList&     _cmd_list,
-    PreparedFrameRef _frame,
-    std::string_view _name
+    CommandList&     cmd_list,
+    PreparedFrameRef frame,
+    std::string_view name
 ) {
-    if (!_frame || !_frame->IsValid()) {
+    if (!frame || !frame->IsValid()) {
         throw std::invalid_argument(
             "NRD denoise requires a valid immutable prepared frame"
         );
     }
-    if (!OwnsPreparedFrame(_frame)) {
+    if (!OwnsPreparedFrame(frame)) {
         throw std::invalid_argument(
             "NRD denoise prepared frame belongs to another interface generation"
         );
@@ -461,18 +461,18 @@ void VkNRDInterface::Denoise(
     // command-buffer wrapper caches. Make SerialControl a backend invariant
     // for every caller; the graph policy is
     // retained as a declarative compiler contract.
-    _cmd_list.SetTranslateExecutionClass(
+    cmd_list.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::SerialControl
     );
     auto owner = std::static_pointer_cast<VkNRDInterface>(
         shared_from_this()
     );
-    _cmd_list.AddCustomCommand(
+    cmd_list.AddCustomCommand(
         MakeUnique<VkNrdDenoiseCmd>(
             std::move(owner),
-            std::move(_frame)
+            std::move(frame)
         ),
-        _name
+        name
     );
 }
 

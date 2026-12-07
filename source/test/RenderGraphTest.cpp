@@ -2,7 +2,7 @@
 #include "rendergraph/RenderGraphLowering.h"
 #include "renderer/common/UiFrameGraphPass.h"
 #include "rhi/RHIGpuScope.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIQuery.h"
 #include "rhi/plugin/NrdPlugin.h"
 #include "taskgraph/TaskGraph.h"

@@ -267,8 +267,8 @@ const VulkanPixelFormatInfo& VulkanEnumTranslator::GetPixelFormatInfo(EPixelForm
     return g_platform_pixel_formats[static_cast<uint32>(format)];
 }
 
-VkIndexType VulkanEnumTranslator::METoVKIndexType(EIndexElementType _type) {
-    switch (_type) {
+VkIndexType VulkanEnumTranslator::METoVKIndexType(EIndexElementType type) {
+    switch (type) {
         case IET_NONE:
             return VK_INDEX_TYPE_NONE_KHR;
         case IET_UINT8:
@@ -278,36 +278,36 @@ VkIndexType VulkanEnumTranslator::METoVKIndexType(EIndexElementType _type) {
         case IET_UINT32:
             return VK_INDEX_TYPE_UINT32;
         default:
-            LOG_CRITICAL("Unsupported index element type: {}", static_cast<uint32>(_type));
+            LOG_CRITICAL("Unsupported index element type: {}", static_cast<uint32>(type));
             return VK_INDEX_TYPE_MAX_ENUM;
     }
 }
 
-VkFormat VulkanEnumTranslator::METoVKFormat(EPixelFormat _format) {
-    const uint32 format_index = static_cast<uint32>(_format);
+VkFormat VulkanEnumTranslator::METoVKFormat(EPixelFormat format) {
+    const uint32 format_index = static_cast<uint32>(format);
     if (format_index >= static_cast<uint32>(PF_Num)) {
-        LOG_CRITICAL("Unsupported pixel format: {}", static_cast<uint32>(_format));
+        LOG_CRITICAL("Unsupported pixel format: {}", static_cast<uint32>(format));
         return VK_FORMAT_MAX_ENUM;
     }
 
     const VkFormat vk_format = g_platform_pixel_formats[format_index].format;
-    if (vk_format == VK_FORMAT_UNDEFINED && _format != PF_UNDEFINED) {
+    if (vk_format == VK_FORMAT_UNDEFINED && format != PF_UNDEFINED) {
         LOG_CRITICAL("Pixel format {} has no Vulkan mapping", format_index);
         return VK_FORMAT_MAX_ENUM;
     }
     return vk_format;
 }
 
-VkImageCreateFlags VulkanEnumTranslator::METoVKImageCreateFlags(ETextureDimension _dim) {
+VkImageCreateFlags VulkanEnumTranslator::METoVKImageCreateFlags(ETextureDimension dim) {
     VkImageCreateFlags flags = 0;
-    if (_dim == ETextureDimension::TEX_CUBE || _dim == ETextureDimension::TEX_CUBE_ARRAY) {
+    if (dim == ETextureDimension::TEX_CUBE || dim == ETextureDimension::TEX_CUBE_ARRAY) {
         flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     }
     return flags;
 }
 
-VkImageType VulkanEnumTranslator::METoVKImageType(ETextureDimension _dim) {
-    switch (_dim) {
+VkImageType VulkanEnumTranslator::METoVKImageType(ETextureDimension dim) {
+    switch (dim) {
         case ETextureDimension::TEX_2D:
         case ETextureDimension::TEX_2D_ARRAY:
         case ETextureDimension::TEX_CUBE:
@@ -316,23 +316,23 @@ VkImageType VulkanEnumTranslator::METoVKImageType(ETextureDimension _dim) {
         case ETextureDimension::TEX_3D:
             return VK_IMAGE_TYPE_3D;
         default:
-            LOG_CRITICAL("Unsupported texture dimension: {}", static_cast<uint32>(_dim));
+            LOG_CRITICAL("Unsupported texture dimension: {}", static_cast<uint32>(dim));
             return VK_IMAGE_TYPE_MAX_ENUM;
     }
 }
 
-VkImageUsageFlags VulkanEnumTranslator::METoVKImageUsageFlags(ETextureUsageFlags _me_flags) {
+VkImageUsageFlags VulkanEnumTranslator::METoVKImageUsageFlags(ETextureUsageFlags me_flags) {
     // Always include TRANSFER_SRC since hardware vendors confirmed it wouldn't have any performance cost and we need it for some debug functionalities.
     VkImageUsageFlags vk_flags = 0;
 
     // NOLINTNEXTLINE
-    auto TranslateFlag = [&vk_flags, &_me_flags](
-                             ETextureUsageFlags _search_me_flags,
-                             VkImageUsageFlags  _added_if_found,
-                             VkImageUsageFlags  _added_if_not_found = 0
+    auto TranslateFlag = [&vk_flags, &me_flags](
+                             ETextureUsageFlags search_me_flags,
+                             VkImageUsageFlags  added_if_found,
+                             VkImageUsageFlags  added_if_not_found = 0
                          ) {
-        const bool has_flag = (_me_flags & _search_me_flags) == _search_me_flags;
-        vk_flags |= has_flag ? _added_if_found : _added_if_not_found;
+        const bool has_flag = (me_flags & search_me_flags) == search_me_flags;
+        vk_flags |= has_flag ? added_if_found : added_if_not_found;
     };
 
     TranslateFlag(ETextureUsageFlags::TRANSFER_SRC, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -367,27 +367,27 @@ VkImageUsageFlags VulkanEnumTranslator::METoVKImageUsageFlags(ETextureUsageFlags
     return vk_flags;
 }
 
-EPixelFormat VulkanEnumTranslator::VKToMEFormat(VkFormat _format) {
+EPixelFormat VulkanEnumTranslator::VKToMEFormat(VkFormat format) {
     for (uint32 format_index = 0; format_index < static_cast<uint32>(PF_Num); ++format_index) {
-        if (g_platform_pixel_formats[format_index].format == _format) {
+        if (g_platform_pixel_formats[format_index].format == format) {
             return static_cast<EPixelFormat>(format_index);
         }
     }
     return PF_UNDEFINED;
 }
 
-VkBufferUsageFlags VulkanEnumTranslator::METoVKBufferUsageFlags(EBufferUsageFlags _me_flags) {
+VkBufferUsageFlags VulkanEnumTranslator::METoVKBufferUsageFlags(EBufferUsageFlags me_flags) {
     // Always include TRANSFER_SRC since hardware vendors confirmed it wouldn't have any performance cost and we need it for some debug functionalities.
     VkBufferUsageFlags vk_flags = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
     // NOLINTNEXTLINE
-    auto TranslateFlag = [&vk_flags, &_me_flags](
-                             EBufferUsageFlags  _search_me_flags,
-                             VkBufferUsageFlags _added_if_found,
-                             VkBufferUsageFlags _added_if_not_found = 0
+    auto TranslateFlag = [&vk_flags, &me_flags](
+                             EBufferUsageFlags  search_me_flags,
+                             VkBufferUsageFlags added_if_found,
+                             VkBufferUsageFlags added_if_not_found = 0
                          ) {
-        const bool has_flag = (_me_flags & _search_me_flags) == _search_me_flags;
-        vk_flags |= has_flag ? _added_if_found : _added_if_not_found;
+        const bool has_flag = (me_flags & search_me_flags) == search_me_flags;
+        vk_flags |= has_flag ? added_if_found : added_if_not_found;
     };
 
     TranslateFlag(
@@ -429,8 +429,8 @@ VkBufferUsageFlags VulkanEnumTranslator::METoVKBufferUsageFlags(EBufferUsageFlag
     return vk_flags;
 }
 
-VkSampleCountFlagBits VulkanEnumTranslator::METoVKSampleCountFlagBits(uint32 _me_count) {
-    switch (_me_count) {
+VkSampleCountFlagBits VulkanEnumTranslator::METoVKSampleCountFlagBits(uint32 me_count) {
+    switch (me_count) {
         case 1:
             return VK_SAMPLE_COUNT_1_BIT;
         case 2:
@@ -446,17 +446,17 @@ VkSampleCountFlagBits VulkanEnumTranslator::METoVKSampleCountFlagBits(uint32 _me
         case 64:
             return VK_SAMPLE_COUNT_64_BIT;
         default:
-            LOG_CRITICAL("Unsupported multisample count: {}", static_cast<uint32>(_me_count));
+            LOG_CRITICAL("Unsupported multisample count: {}", static_cast<uint32>(me_count));
             return VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM;
     }
 }
 
-VkImageAspectFlags VulkanEnumTranslator::METoVKImageAspectFlags(ETextureAspectFlags _flags) {
-    return VkImageAspectFlags(_flags);
+VkImageAspectFlags VulkanEnumTranslator::METoVKImageAspectFlags(ETextureAspectFlags flags) {
+    return VkImageAspectFlags(flags);
 }
 
-VkImageViewType VulkanEnumTranslator::METoVKImageViewType(ETextureDimension _dim) {
-    switch (_dim) {
+VkImageViewType VulkanEnumTranslator::METoVKImageViewType(ETextureDimension dim) {
+    switch (dim) {
         case ETextureDimension::TEX_2D:
             return VK_IMAGE_VIEW_TYPE_2D;
         case ETextureDimension::TEX_2D_ARRAY:
@@ -468,13 +468,13 @@ VkImageViewType VulkanEnumTranslator::METoVKImageViewType(ETextureDimension _dim
         case ETextureDimension::TEX_CUBE_ARRAY:
             return VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
         default:
-            LOG_CRITICAL("Unsupported SRV dimension type: {}", static_cast<uint32>(_dim));
+            LOG_CRITICAL("Unsupported SRV dimension type: {}", static_cast<uint32>(dim));
             return VK_IMAGE_VIEW_TYPE_MAX_ENUM;
     }
 }
 
-VkImageLayout VulkanEnumTranslator::METoVKImageLayout(ETextureLayout _layout) {
-    switch (_layout) {
+VkImageLayout VulkanEnumTranslator::METoVKImageLayout(ETextureLayout layout) {
+    switch (layout) {
         case ETextureLayout::TEXTURE_LAYOUT_UNDEFINED:
             return VK_IMAGE_LAYOUT_UNDEFINED;
         case ETextureLayout::TEXTURE_LAYOUT_COMMON:
@@ -530,13 +530,13 @@ VkImageLayout VulkanEnumTranslator::METoVKImageLayout(ETextureLayout _layout) {
         //        case ETextureLayout::TEXTURE_LAYOUT_QUEUE_TYPE_COMPUTE:
         //            return VK_IMAGE_LAYOUT_GENERAL;
         default:
-            LOG_CRITICAL("Unsupported texture layout: {}", static_cast<uint32>(_layout));
+            LOG_CRITICAL("Unsupported texture layout: {}", static_cast<uint32>(layout));
             return VK_IMAGE_LAYOUT_MAX_ENUM;
     }
 }
 
-VkAttachmentLoadOp VulkanEnumTranslator::METoVKAttachmentLoadOp(EAttachmentLoadOp _load_op) {
-    switch (_load_op) {
+VkAttachmentLoadOp VulkanEnumTranslator::METoVKAttachmentLoadOp(EAttachmentLoadOp load_op) {
+    switch (load_op) {
         case EAttachmentLoadOp::LOAD:
             return VK_ATTACHMENT_LOAD_OP_LOAD;
         case EAttachmentLoadOp::CLEAR:
@@ -544,13 +544,13 @@ VkAttachmentLoadOp VulkanEnumTranslator::METoVKAttachmentLoadOp(EAttachmentLoadO
         case EAttachmentLoadOp::NONE:
             return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         default:
-            LOG_CRITICAL("Unsupported EAttachmentLoadOp: {}", static_cast<uint32>(_load_op));
+            LOG_CRITICAL("Unsupported EAttachmentLoadOp: {}", static_cast<uint32>(load_op));
             return VK_ATTACHMENT_LOAD_OP_MAX_ENUM;
     }
 }
 
-VkAttachmentStoreOp VulkanEnumTranslator::METoVKAttachmentStoreOp(EAttachmentStoreOp _store_op) {
-    switch (_store_op) {
+VkAttachmentStoreOp VulkanEnumTranslator::METoVKAttachmentStoreOp(EAttachmentStoreOp store_op) {
+    switch (store_op) {
         case EAttachmentStoreOp::STORE:
             return VK_ATTACHMENT_STORE_OP_STORE;
         case EAttachmentStoreOp::NONE:
@@ -558,13 +558,13 @@ VkAttachmentStoreOp VulkanEnumTranslator::METoVKAttachmentStoreOp(EAttachmentSto
         case EAttachmentStoreOp::MULTISAMPLE_RESOLVE:
             return VK_ATTACHMENT_STORE_OP_STORE;
         default:
-            LOG_CRITICAL("Unsupported EAttachmentStoreOp: {}", static_cast<uint32>(_store_op));
+            LOG_CRITICAL("Unsupported EAttachmentStoreOp: {}", static_cast<uint32>(store_op));
             return VK_ATTACHMENT_STORE_OP_MAX_ENUM;
     }
 }
 
-VkFilter VulkanEnumTranslator::METoVKImageFilter(ESamplerFilter _filter) {
-    switch (_filter) {
+VkFilter VulkanEnumTranslator::METoVKImageFilter(ESamplerFilter filter) {
+    switch (filter) {
         case SF_NEAREST:
             return VK_FILTER_NEAREST;
         case SF_LINEAR:
@@ -574,21 +574,21 @@ VkFilter VulkanEnumTranslator::METoVKImageFilter(ESamplerFilter _filter) {
         case SF_ANISOTROPIC_LINEAR:
             return VK_FILTER_LINEAR;
         default:
-            LOG_CRITICAL("Unsupported ESamplerFilter {}", static_cast<uint8>(_filter));
+            LOG_CRITICAL("Unsupported ESamplerFilter {}", static_cast<uint8>(filter));
             return VK_FILTER_MAX_ENUM;
     }
 }
 
-VkPipelineStageFlags2 VulkanEnumTranslator::METoVkPipelineStageFlags2(ERHIPipelineStageFlags _flags) {
+VkPipelineStageFlags2 VulkanEnumTranslator::METoVkPipelineStageFlags2(ERHIPipelineStageFlags flags) {
     VkPipelineStageFlags2 vk_flags = VK_PIPELINE_STAGE_2_NONE;
 
-    auto translate_flag = [&vk_flags, &_flags](
-                              ERHIPipelineStageFlags _search_me_flags,
-                              VkPipelineStageFlags2  _added_if_found,
-                              VkPipelineStageFlags2  _added_if_not_found = 0
+    auto translate_flag = [&vk_flags, &flags](
+                              ERHIPipelineStageFlags search_me_flags,
+                              VkPipelineStageFlags2  added_if_found,
+                              VkPipelineStageFlags2  added_if_not_found = 0
                           ) {
-        const bool has_flag = (_flags & _search_me_flags) == _search_me_flags;
-        vk_flags |= has_flag ? _added_if_found : _added_if_not_found;
+        const bool has_flag = (flags & search_me_flags) == search_me_flags;
+        vk_flags |= has_flag ? added_if_found : added_if_not_found;
     };
 
     using enum ERHIPipelineStageFlags;
@@ -619,16 +619,16 @@ VkPipelineStageFlags2 VulkanEnumTranslator::METoVkPipelineStageFlags2(ERHIPipeli
     return vk_flags;
 }
 
-VkAccessFlags2 VulkanEnumTranslator::METoVkAccessFlags2(ERHIAccessFlags _flags) {
+VkAccessFlags2 VulkanEnumTranslator::METoVkAccessFlags2(ERHIAccessFlags flags) {
 
     VkAccessFlags2 vk_flags       = VK_ACCESS_2_NONE;
-    auto           translate_flag = [&vk_flags, &_flags](
-                              ERHIAccessFlags _search_me_flags,
-                              VkAccessFlags2  _added_if_found,
-                              VkAccessFlags2  _added_if_not_found = 0
+    auto           translate_flag = [&vk_flags, &flags](
+                              ERHIAccessFlags search_me_flags,
+                              VkAccessFlags2  added_if_found,
+                              VkAccessFlags2  added_if_not_found = 0
                           ) {
-        const bool has_flag = (_flags & _search_me_flags) == _search_me_flags;
-        vk_flags |= has_flag ? _added_if_found : _added_if_not_found;
+        const bool has_flag = (flags & search_me_flags) == search_me_flags;
+        vk_flags |= has_flag ? added_if_found : added_if_not_found;
     };
     translate_flag(ERHIAccessFlags::INDIRECT_COMMAND_READ, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
     translate_flag(ERHIAccessFlags::INDEX_READ, VK_ACCESS_2_INDEX_READ_BIT);
@@ -689,8 +689,8 @@ VkAccessFlags2 VulkanEnumTranslator::METoVkAccessFlags2(ERHIAccessFlags _flags) 
     return vk_flags;
 }
 
-VkCullModeFlags VulkanEnumTranslator::METoVKCullModeFlags(ERasterizerCullMode _cull_mode) {
-    switch (_cull_mode) {
+VkCullModeFlags VulkanEnumTranslator::METoVKCullModeFlags(ERasterizerCullMode cull_mode) {
+    switch (cull_mode) {
         case ERasterizerCullMode::RCM_NONE:
             return VK_CULL_MODE_NONE;
         case ERasterizerCullMode::RCM_FRONT:
@@ -700,13 +700,13 @@ VkCullModeFlags VulkanEnumTranslator::METoVKCullModeFlags(ERasterizerCullMode _c
         case ERasterizerCullMode::RCM_FRONT_AND_BACK:
             return VK_CULL_MODE_FRONT_AND_BACK;
         default:
-            LOG_CRITICAL("Unsupported rasterizer cull mode: {}", static_cast<uint32>(_cull_mode));
+            LOG_CRITICAL("Unsupported rasterizer cull mode: {}", static_cast<uint32>(cull_mode));
             return VK_CULL_MODE_FLAG_BITS_MAX_ENUM;
     }
 }
 
-VkPrimitiveTopology VulkanEnumTranslator::METoVKPrimitiveTopology(EPrimitiveTopology _primitive_type) {
-    switch (_primitive_type) {
+VkPrimitiveTopology VulkanEnumTranslator::METoVKPrimitiveTopology(EPrimitiveTopology primitive_type) {
+    switch (primitive_type) {
         case EPrimitiveTopology::POINT_LIST:
             return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
         case EPrimitiveTopology::LINE_LIST:
@@ -724,13 +724,13 @@ VkPrimitiveTopology VulkanEnumTranslator::METoVKPrimitiveTopology(EPrimitiveTopo
         case EPrimitiveTopology::PATCH_LIST:
             return VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
         default:
-            LOG_CRITICAL("Unsupported primitive topology: {}", static_cast<uint32>(_primitive_type));
+            LOG_CRITICAL("Unsupported primitive topology: {}", static_cast<uint32>(primitive_type));
             return VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
     }
 }
 
-VkPolygonMode VulkanEnumTranslator::METoVKPolygonMode(ERasterizerFillMode _fill_mode) {
-    switch (_fill_mode) {
+VkPolygonMode VulkanEnumTranslator::METoVKPolygonMode(ERasterizerFillMode fill_mode) {
+    switch (fill_mode) {
         case ERasterizerFillMode::FM_FILL:
             return VK_POLYGON_MODE_FILL;
         case ERasterizerFillMode::FM_LINE:
@@ -740,13 +740,13 @@ VkPolygonMode VulkanEnumTranslator::METoVKPolygonMode(ERasterizerFillMode _fill_
         case ERasterizerFillMode::FM_FILL_RECTANGLE_NV:
             return VK_POLYGON_MODE_FILL_RECTANGLE_NV;
         default:
-            LOG_CRITICAL("Unsupported rasterizer fill mode: {}", static_cast<uint32>(_fill_mode));
+            LOG_CRITICAL("Unsupported rasterizer fill mode: {}", static_cast<uint32>(fill_mode));
             return VK_POLYGON_MODE_MAX_ENUM;
     }
 }
 
-VkBlendOp VulkanEnumTranslator::METoVKBlendOp(EBlendOperation _blend_op) {
-    switch (_blend_op) {
+VkBlendOp VulkanEnumTranslator::METoVKBlendOp(EBlendOperation blend_op) {
+    switch (blend_op) {
         case BO_ADD:
             return VK_BLEND_OP_ADD;
         case BO_SUBTRACT:
@@ -758,13 +758,13 @@ VkBlendOp VulkanEnumTranslator::METoVKBlendOp(EBlendOperation _blend_op) {
         case BO_MAX:
             return VK_BLEND_OP_MAX;
         default:
-            LOG_CRITICAL("Unsupported color blend operation: {}", static_cast<uint32>(_blend_op));
+            LOG_CRITICAL("Unsupported color blend operation: {}", static_cast<uint32>(blend_op));
             return VK_BLEND_OP_MAX_ENUM;
     }
 }
 
-VkBlendFactor VulkanEnumTranslator::METoVKBlendFactor(EBlendFactor _blend_factor) {
-    switch (_blend_factor) {
+VkBlendFactor VulkanEnumTranslator::METoVKBlendFactor(EBlendFactor blend_factor) {
+    switch (blend_factor) {
         case BF_ZERO:
             return VK_BLEND_FACTOR_ZERO;
         case BF_ONE:
@@ -798,13 +798,13 @@ VkBlendFactor VulkanEnumTranslator::METoVKBlendFactor(EBlendFactor _blend_factor
         case BF_ONE_MINUS_SRC1_ALPHA:
             return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
         default:
-            LOG_CRITICAL("Unsupported color blend factor: {}", static_cast<uint32>(_blend_factor));
+            LOG_CRITICAL("Unsupported color blend factor: {}", static_cast<uint32>(blend_factor));
             return VK_BLEND_FACTOR_MAX_ENUM;
     }
 }
 
-VkShaderStageFlags VulkanEnumTranslator::METoVKShaderStageFlags(EShaderType _type) {
-    switch (_type) {
+VkShaderStageFlags VulkanEnumTranslator::METoVKShaderStageFlags(EShaderType type) {
+    switch (type) {
         case EShaderType::ST_VERTEX:
             return VK_SHADER_STAGE_VERTEX_BIT;
         case EShaderType::ST_FRAGMENT:
@@ -834,17 +834,17 @@ VkShaderStageFlags VulkanEnumTranslator::METoVKShaderStageFlags(EShaderType _typ
         case EShaderType::ST_RAY_ANYHIT:
             return VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
         default:
-            LOG_CRITICAL("Unsupported EShaderType: {}", static_cast<uint32>(_type));
+            LOG_CRITICAL("Unsupported EShaderType: {}", static_cast<uint32>(type));
             return VK_SHADER_STAGE_FLAG_BITS_MAX_ENUM;
     }
 }
 
-VkFilter VulkanEnumTranslator::METoVKMinMagFilterMode(ESamplerFilter _filter) {
-    return VulkanEnumTranslator::METoVKImageFilter(_filter);
+VkFilter VulkanEnumTranslator::METoVKMinMagFilterMode(ESamplerFilter filter) {
+    return VulkanEnumTranslator::METoVKImageFilter(filter);
 }
 
-VkSamplerAddressMode VulkanEnumTranslator::METoVKWrapMode(ESamplerAddressMode _address_mode) {
-    switch (_address_mode) {
+VkSamplerAddressMode VulkanEnumTranslator::METoVKWrapMode(ESamplerAddressMode address_mode) {
+    switch (address_mode) {
         case SAM_REPEAT:
             return VK_SAMPLER_ADDRESS_MODE_REPEAT;
         case SAM_MIRRORED_REPEAT:
@@ -854,25 +854,25 @@ VkSamplerAddressMode VulkanEnumTranslator::METoVKWrapMode(ESamplerAddressMode _a
         case SAM_CLAMP_TO_BORDER:
             return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
         default:
-            LOG_CRITICAL("Unknown ESamplerAddressMode {:d}", static_cast<uint8>(_address_mode));
+            LOG_CRITICAL("Unknown ESamplerAddressMode {:d}", static_cast<uint8>(address_mode));
             return VK_SAMPLER_ADDRESS_MODE_MAX_ENUM;
     }
 }
 
-VkVertexInputRate VulkanEnumTranslator::METoVKVertexInputRate(EVertexInputRate _me_rate) {
-    switch (_me_rate) {
+VkVertexInputRate VulkanEnumTranslator::METoVKVertexInputRate(EVertexInputRate me_rate) {
+    switch (me_rate) {
         case EVertexInputRate::VIR_VERTEX:
             return VK_VERTEX_INPUT_RATE_VERTEX;
         case EVertexInputRate::VIR_INSTANCE:
             return VK_VERTEX_INPUT_RATE_INSTANCE;
         default:
-            LOG_CRITICAL("Unsupported vertex input rate: {}", static_cast<uint32>(_me_rate));
+            LOG_CRITICAL("Unsupported vertex input rate: {}", static_cast<uint32>(me_rate));
             return VK_VERTEX_INPUT_RATE_MAX_ENUM;
     }
 }
 
-VkCompareOp VulkanEnumTranslator::METoVKCompareOp(ECompareOption _compare_op) {
-    switch (_compare_op) {
+VkCompareOp VulkanEnumTranslator::METoVKCompareOp(ECompareOption compare_op) {
+    switch (compare_op) {
         case ECompareOption::CO_NEVER:
             return VK_COMPARE_OP_NEVER;
         case ECompareOption::CO_LESS:
@@ -890,13 +890,13 @@ VkCompareOp VulkanEnumTranslator::METoVKCompareOp(ECompareOption _compare_op) {
         case ECompareOption::CO_ALWAYS:
             return VK_COMPARE_OP_ALWAYS;
         default:
-            LOG_CRITICAL("Unsupported depth stencil compare option: {}", static_cast<uint32>(_compare_op));
+            LOG_CRITICAL("Unsupported depth stencil compare option: {}", static_cast<uint32>(compare_op));
             return VK_COMPARE_OP_MAX_ENUM;
     }
 }
 
-VkStencilOp VulkanEnumTranslator::METoVKStencilOp(EStencilOp _stencil_op) {
-    switch (_stencil_op) {
+VkStencilOp VulkanEnumTranslator::METoVKStencilOp(EStencilOp stencil_op) {
+    switch (stencil_op) {
         case SO_KEEP:
             return VK_STENCIL_OP_KEEP;
         case SO_ZERO:
@@ -914,21 +914,21 @@ VkStencilOp VulkanEnumTranslator::METoVKStencilOp(EStencilOp _stencil_op) {
         case SO_DECREMENT_AND_WRAP:
             return VK_STENCIL_OP_DECREMENT_AND_WRAP;
         default:
-            LOG_CRITICAL("Unsupported depth stencil operation: {}", static_cast<uint32>(_stencil_op));
+            LOG_CRITICAL("Unsupported depth stencil operation: {}", static_cast<uint32>(stencil_op));
             return VK_STENCIL_OP_MAX_ENUM;
     };
 }
 
-VkGeometryFlagsKHR VulkanEnumTranslator::METoVKGeometryFlags(ERayTracingGeometryFlags _flags) {
+VkGeometryFlagsKHR VulkanEnumTranslator::METoVKGeometryFlags(ERayTracingGeometryFlags flags) {
     VkGeometryFlagsKHR vk_flags = 0;
 
-    auto translate_flag = [&vk_flags, &_flags](
-                              ERayTracingGeometryFlags _search_me_flags,
-                              VkGeometryFlagsKHR       _added_if_found,
-                              VkGeometryFlagsKHR       _added_if_not_found = 0
+    auto translate_flag = [&vk_flags, &flags](
+                              ERayTracingGeometryFlags search_me_flags,
+                              VkGeometryFlagsKHR       added_if_found,
+                              VkGeometryFlagsKHR       added_if_not_found = 0
                           ) {
-        const bool has_flag = (_flags & _search_me_flags) == _search_me_flags;
-        vk_flags |= has_flag ? _added_if_found : _added_if_not_found;
+        const bool has_flag = (flags & search_me_flags) == search_me_flags;
+        vk_flags |= has_flag ? added_if_found : added_if_not_found;
     };
 
     translate_flag(ERayTracingGeometryFlags::GEOMETRY_OPAQUE, VK_GEOMETRY_OPAQUE_BIT_KHR);
@@ -939,30 +939,30 @@ VkGeometryFlagsKHR VulkanEnumTranslator::METoVKGeometryFlags(ERayTracingGeometry
     return vk_flags;
 }
 
-VkGeometryTypeKHR VulkanEnumTranslator::METoVKGeometryType(ERayTracingGeometryType _type) {
-    switch (_type) {
+VkGeometryTypeKHR VulkanEnumTranslator::METoVKGeometryType(ERayTracingGeometryType type) {
+    switch (type) {
         case RTGT_TRIANGLES:
             return VK_GEOMETRY_TYPE_TRIANGLES_KHR;
         case RTGT_AABBS:
             return VK_GEOMETRY_TYPE_AABBS_KHR;
         default:
-            LOG_CRITICAL("Unsupported ray tracing geometry type: {}", static_cast<uint32>(_type));
+            LOG_CRITICAL("Unsupported ray tracing geometry type: {}", static_cast<uint32>(type));
             return VK_GEOMETRY_TYPE_MAX_ENUM_KHR;
     }
 }
 
 VkBuildAccelerationStructureFlagsKHR VulkanEnumTranslator::METoVKAccelerationStructureBuildType(
-    ERayTracingAccelerationStructureBuildFlags _flags
+    ERayTracingAccelerationStructureBuildFlags flags
 ) {
     VkBuildAccelerationStructureFlagsKHR vk_flags = 0;
 
-    auto translate_flag = [&vk_flags, &_flags](
-                              ERayTracingAccelerationStructureBuildFlags _search_me_flags,
-                              VkBuildAccelerationStructureFlagsKHR       _added_if_found,
-                              VkBuildAccelerationStructureFlagsKHR       _added_if_not_found = 0
+    auto translate_flag = [&vk_flags, &flags](
+                              ERayTracingAccelerationStructureBuildFlags search_me_flags,
+                              VkBuildAccelerationStructureFlagsKHR       added_if_found,
+                              VkBuildAccelerationStructureFlagsKHR       added_if_not_found = 0
                           ) {
-        const bool has_flag = (_flags & _search_me_flags) == _search_me_flags;
-        vk_flags |= has_flag ? _added_if_found : _added_if_not_found;
+        const bool has_flag = (flags & search_me_flags) == search_me_flags;
+        vk_flags |= has_flag ? added_if_found : added_if_not_found;
     };
 
     translate_flag(
@@ -989,8 +989,8 @@ VkBuildAccelerationStructureFlagsKHR VulkanEnumTranslator::METoVKAccelerationStr
 }
 
 VkBuildAccelerationStructureModeKHR
-VulkanEnumTranslator::METoVKBuildAccelerationStructureMode(ERaytracingBuildMode _mode) {
-    switch (_mode) {
+VulkanEnumTranslator::METoVKBuildAccelerationStructureMode(ERaytracingBuildMode mode) {
+    switch (mode) {
         case ERaytracingBuildMode::BUILD:
             return VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
         case ERaytracingBuildMode::UPDATE:

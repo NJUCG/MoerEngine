@@ -6,7 +6,7 @@
 #include <stdexcept>
 
 namespace Moer::Render {
-void VulkanBarrierBatch::Record(VulkanCommandList& _cmd_list) const {
+void VulkanBarrierBatch::Record(VulkanCommandList& cmd_list) const {
     if (!Empty()) {
         VkDependencyInfoKHR dependency_info{};
         dependency_info.sType                    = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
@@ -17,31 +17,31 @@ void VulkanBarrierBatch::Record(VulkanCommandList& _cmd_list) const {
         dependency_info.pImageMemoryBarriers     = texture_barriers.data();
         dependency_info.memoryBarrierCount       = static_cast<uint32>(memory_barriers.size());
         dependency_info.pMemoryBarriers          = memory_barriers.data();
-        vkCmdPipelineBarrier2(_cmd_list.GetHandle(), &dependency_info);
+        vkCmdPipelineBarrier2(cmd_list.GetHandle(), &dependency_info);
     }
 }
 
 void VulkanBarrierRecorder::Append(
-    VulkanBuffer*              _buffer,
-    uint64                     _offset,
-    uint64                     _byte_size,
-    EBarrierQueueTransferPhase _phase,
-    uint32                     _src_queue_family,
-    uint32                     _dst_queue_family,
-    VkPipelineStageFlags2      _src_stage,
-    VkAccessFlags2             _src_access,
-    VkPipelineStageFlags2      _dst_stage,
-    VkAccessFlags2             _dst_access
+    VulkanBuffer*              buffer,
+    uint64                     offset,
+    uint64                     byte_size,
+    EBarrierQueueTransferPhase phase,
+    uint32                     src_queue_family,
+    uint32                     dst_queue_family,
+    VkPipelineStageFlags2      src_stage,
+    VkAccessFlags2             src_access,
+    VkPipelineStageFlags2      dst_stage,
+    VkAccessFlags2             dst_access
 ) {
-    if (_buffer == nullptr || _byte_size == 0 || _offset > _buffer->GetByteSize() ||
-        _byte_size > _buffer->GetByteSize() - _offset) {
-        LOG_CRITICAL("Invalid explicit buffer barrier range: offset={} size={}", _offset, _byte_size);
+    if (buffer == nullptr || byte_size == 0 || offset > buffer->GetByteSize() ||
+        byte_size > buffer->GetByteSize() - offset) {
+        LOG_CRITICAL("Invalid explicit buffer barrier range: offset={} size={}", offset, byte_size);
         throw std::out_of_range("invalid explicit buffer barrier range");
     }
     const BufferByteRangeT<VulkanBuffer> transfer_range{
-        .buffer    = _buffer,
-        .offset    = _offset,
-        .byte_size = _byte_size,
+        .buffer    = buffer,
+        .offset    = offset,
+        .byte_size = byte_size,
     };
     for (const auto& released_range : explicit_released_buffer_ranges) {
         if (BufferByteRangesOverlap(released_range, transfer_range)) {
@@ -51,27 +51,27 @@ void VulkanBarrierRecorder::Append(
             );
         }
     }
-    if (_phase != EBarrierQueueTransferPhase::None && _phase != EBarrierQueueTransferPhase::Release &&
-        _phase != EBarrierQueueTransferPhase::Acquire) {
+    if (phase != EBarrierQueueTransferPhase::None && phase != EBarrierQueueTransferPhase::Release &&
+        phase != EBarrierQueueTransferPhase::Acquire) {
         throw std::invalid_argument("explicit buffer barrier carries an unknown transfer phase");
     }
-    const bool ownership = _phase != EBarrierQueueTransferPhase::None;
+    const bool ownership = phase != EBarrierQueueTransferPhase::None;
     if ((ownership &&
-         (_src_queue_family == VK_QUEUE_FAMILY_IGNORED || _dst_queue_family == VK_QUEUE_FAMILY_IGNORED ||
-          _src_queue_family == _dst_queue_family)) ||
+         (src_queue_family == VK_QUEUE_FAMILY_IGNORED || dst_queue_family == VK_QUEUE_FAMILY_IGNORED ||
+          src_queue_family == dst_queue_family)) ||
         (!ownership &&
-         (_src_queue_family != VK_QUEUE_FAMILY_IGNORED || _dst_queue_family != VK_QUEUE_FAMILY_IGNORED))) {
+         (src_queue_family != VK_QUEUE_FAMILY_IGNORED || dst_queue_family != VK_QUEUE_FAMILY_IGNORED))) {
         throw std::invalid_argument("explicit buffer barrier carries an invalid queue-family pair");
     }
 
     const VkPipelineStageFlags2 native_src_stage =
-        _phase == EBarrierQueueTransferPhase::Acquire ? VK_PIPELINE_STAGE_2_NONE : _src_stage;
+        phase == EBarrierQueueTransferPhase::Acquire ? VK_PIPELINE_STAGE_2_NONE : src_stage;
     const VkAccessFlags2 native_src_access =
-        _phase == EBarrierQueueTransferPhase::Acquire ? VK_ACCESS_2_NONE : _src_access;
+        phase == EBarrierQueueTransferPhase::Acquire ? VK_ACCESS_2_NONE : src_access;
     const VkPipelineStageFlags2 native_dst_stage =
-        _phase == EBarrierQueueTransferPhase::Release ? VK_PIPELINE_STAGE_2_NONE : _dst_stage;
+        phase == EBarrierQueueTransferPhase::Release ? VK_PIPELINE_STAGE_2_NONE : dst_stage;
     const VkAccessFlags2 native_dst_access =
-        _phase == EBarrierQueueTransferPhase::Release ? VK_ACCESS_2_NONE : _dst_access;
+        phase == EBarrierQueueTransferPhase::Release ? VK_ACCESS_2_NONE : dst_access;
 
     pending.buffer_barriers.emplace_back(
         VkBufferMemoryBarrier2{
@@ -81,72 +81,72 @@ void VulkanBarrierRecorder::Append(
             .srcAccessMask       = native_src_access,
             .dstStageMask        = native_dst_stage,
             .dstAccessMask       = native_dst_access,
-            .srcQueueFamilyIndex = _src_queue_family,
-            .dstQueueFamilyIndex = _dst_queue_family,
-            .buffer              = _buffer->GetHandle(),
-            .offset              = _offset,
-            .size                = _byte_size,
+            .srcQueueFamilyIndex = src_queue_family,
+            .dstQueueFamilyIndex = dst_queue_family,
+            .buffer              = buffer->GetHandle(),
+            .offset              = offset,
+            .size                = byte_size,
         }
     );
 
-    if (_phase == EBarrierQueueTransferPhase::Release) {
+    if (phase == EBarrierQueueTransferPhase::Release) {
         explicit_released_buffer_ranges.emplace_back(transfer_range);
         return;
     }
 }
 
 void VulkanBarrierRecorder::Append(
-    VulkanTexture*             _texture,
-    VkImageAspectFlags         _aspects,
-    uint8                      _mip_level,
-    uint8                      _mip_count,
-    uint8                      _array_layer,
-    uint8                      _array_count,
-    EBarrierQueueTransferPhase _phase,
-    uint32                     _src_queue_family,
-    uint32                     _dst_queue_family,
-    VkPipelineStageFlags2      _src_stage,
-    VkAccessFlags2             _src_access,
-    VkImageLayout              _src_layout,
-    VkPipelineStageFlags2      _dst_stage,
-    VkAccessFlags2             _dst_access,
-    VkImageLayout              _dst_layout
+    VulkanTexture*             texture,
+    VkImageAspectFlags         aspects,
+    uint8                      mip_level,
+    uint8                      mip_count,
+    uint8                      array_layer,
+    uint8                      array_count,
+    EBarrierQueueTransferPhase phase,
+    uint32                     src_queue_family,
+    uint32                     dst_queue_family,
+    VkPipelineStageFlags2      src_stage,
+    VkAccessFlags2             src_access,
+    VkImageLayout              src_layout,
+    VkPipelineStageFlags2      dst_stage,
+    VkAccessFlags2             dst_access,
+    VkImageLayout              dst_layout
 ) {
-    if (_texture == nullptr) {
+    if (texture == nullptr) {
         throw std::invalid_argument("explicit texture barrier requires a texture");
     }
-    ValidateSubresourceRange(_texture, _mip_level, _mip_count, _array_layer, _array_count);
+    ValidateSubresourceRange(texture, mip_level, mip_count, array_layer, array_count);
     const VkImageAspectFlags available_aspects =
-        VulkanEnumTranslator::METoVKImageAspectFlags(_texture->GetAspectFlags());
-    if (_aspects == 0 || (_aspects & ~available_aspects) != 0) {
+        VulkanEnumTranslator::METoVKImageAspectFlags(texture->GetAspectFlags());
+    if (aspects == 0 || (aspects & ~available_aspects) != 0) {
         LOG_CRITICAL(
             "Invalid explicit texture aspect mask: requested={:#x} available={:#x}",
-            static_cast<uint32>(_aspects),
+            static_cast<uint32>(aspects),
             static_cast<uint32>(available_aspects)
         );
         throw std::invalid_argument("explicit texture barrier aspect is unavailable");
     }
-    if (_phase != EBarrierQueueTransferPhase::None && _phase != EBarrierQueueTransferPhase::Release &&
-        _phase != EBarrierQueueTransferPhase::Acquire) {
+    if (phase != EBarrierQueueTransferPhase::None && phase != EBarrierQueueTransferPhase::Release &&
+        phase != EBarrierQueueTransferPhase::Acquire) {
         throw std::invalid_argument("explicit texture barrier carries an unknown transfer phase");
     }
-    const bool ownership = _phase != EBarrierQueueTransferPhase::None;
+    const bool ownership = phase != EBarrierQueueTransferPhase::None;
     if ((ownership &&
-         (_src_queue_family == VK_QUEUE_FAMILY_IGNORED || _dst_queue_family == VK_QUEUE_FAMILY_IGNORED ||
-          _src_queue_family == _dst_queue_family)) ||
+         (src_queue_family == VK_QUEUE_FAMILY_IGNORED || dst_queue_family == VK_QUEUE_FAMILY_IGNORED ||
+          src_queue_family == dst_queue_family)) ||
         (!ownership &&
-         (_src_queue_family != VK_QUEUE_FAMILY_IGNORED || _dst_queue_family != VK_QUEUE_FAMILY_IGNORED))) {
+         (src_queue_family != VK_QUEUE_FAMILY_IGNORED || dst_queue_family != VK_QUEUE_FAMILY_IGNORED))) {
         throw std::invalid_argument("explicit texture barrier carries an invalid queue-family pair");
     }
 
     const uint8 resolved_mip_count =
-        _mip_count == kRemainingSubresource ? uint8(_texture->GetNumMips() - _mip_level) : _mip_count;
+        mip_count == kRemainingSubresource ? uint8(texture->GetNumMips() - mip_level) : mip_count;
     const uint8 resolved_array_count =
-        _array_count == kRemainingSubresource ? uint8(_texture->GetNumArray() - _array_layer) : _array_count;
+        array_count == kRemainingSubresource ? uint8(texture->GetNumArray() - array_layer) : array_count;
     const TextureAspectSubresourceRangeT<VulkanTexture> transfer_range{
         .subresource =
-            TextureSubresourceKeyT<VulkanTexture>{_texture, _mip_level, resolved_mip_count, _array_layer, resolved_array_count},
-        .aspects = _aspects,
+            TextureSubresourceKeyT<VulkanTexture>{texture, mip_level, resolved_mip_count, array_layer, resolved_array_count},
+        .aspects = aspects,
     };
     for (const auto& released_range : explicit_released_texture_ranges) {
         if (TextureAspectSubresourceRangesOverlap(released_range, transfer_range)) {
@@ -157,13 +157,13 @@ void VulkanBarrierRecorder::Append(
         }
     }
     const VkPipelineStageFlags2 native_src_stage =
-        _phase == EBarrierQueueTransferPhase::Acquire ? VK_PIPELINE_STAGE_2_NONE : _src_stage;
+        phase == EBarrierQueueTransferPhase::Acquire ? VK_PIPELINE_STAGE_2_NONE : src_stage;
     const VkAccessFlags2 native_src_access =
-        _phase == EBarrierQueueTransferPhase::Acquire ? VK_ACCESS_2_NONE : _src_access;
+        phase == EBarrierQueueTransferPhase::Acquire ? VK_ACCESS_2_NONE : src_access;
     const VkPipelineStageFlags2 native_dst_stage =
-        _phase == EBarrierQueueTransferPhase::Release ? VK_PIPELINE_STAGE_2_NONE : _dst_stage;
+        phase == EBarrierQueueTransferPhase::Release ? VK_PIPELINE_STAGE_2_NONE : dst_stage;
     const VkAccessFlags2 native_dst_access =
-        _phase == EBarrierQueueTransferPhase::Release ? VK_ACCESS_2_NONE : _dst_access;
+        phase == EBarrierQueueTransferPhase::Release ? VK_ACCESS_2_NONE : dst_access;
 
     pending.texture_barriers.emplace_back(
         VkImageMemoryBarrier2{
@@ -173,22 +173,22 @@ void VulkanBarrierRecorder::Append(
             .srcAccessMask       = native_src_access,
             .dstStageMask        = native_dst_stage,
             .dstAccessMask       = native_dst_access,
-            .oldLayout           = _src_layout,
-            .newLayout           = _dst_layout,
-            .srcQueueFamilyIndex = _src_queue_family,
-            .dstQueueFamilyIndex = _dst_queue_family,
-            .image               = _texture->GetHandle(),
+            .oldLayout           = src_layout,
+            .newLayout           = dst_layout,
+            .srcQueueFamilyIndex = src_queue_family,
+            .dstQueueFamilyIndex = dst_queue_family,
+            .image               = texture->GetHandle(),
             .subresourceRange    = VkImageSubresourceRange{
-                .aspectMask     = _aspects,
-                .baseMipLevel   = _mip_level,
+                .aspectMask     = aspects,
+                .baseMipLevel   = mip_level,
                 .levelCount     = resolved_mip_count,
-                .baseArrayLayer = _array_layer,
+                .baseArrayLayer = array_layer,
                 .layerCount     = resolved_array_count,
             },
         }
     );
 
-    if (_phase == EBarrierQueueTransferPhase::Release) {
+    if (phase == EBarrierQueueTransferPhase::Release) {
         explicit_released_texture_ranges.emplace_back(transfer_range);
         return;
     }

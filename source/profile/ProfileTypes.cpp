@@ -63,7 +63,7 @@ const char* GetVkUsageName(Moer::uint32 usage) {
         "ShaderBuffer_Constant"
     };
 
-    if (usage < (Moer::uint32)EVkInternalBufferUsage::Count) {
+    if (usage < (Moer::uint32)EVulkanInternalBufferUsage::Count) {
         return labels[usage];
     }
     return "Unknown/ByName";

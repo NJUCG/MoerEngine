@@ -6,7 +6,7 @@
 #include "VulkanMacroUtils.h"
 #include "VulkanQueue.h"
 #include "VulkanQueueInternal.h"
-#include "VulkanSwapChain.h"
+#include "VulkanSwapchain.h"
 #include "log/LogSystem.h"
 #include "misc/Types.h"
 #if MOER_VULKAN_TEST_SUPPORT
@@ -30,16 +30,16 @@ struct VulkanPresentSourceContract {
 };
 
 [[nodiscard]] VulkanOperationResult
-ClassifyPresentSourceRejection(VulkanDevice& _device, bool& _recoverable_rejection) noexcept {
+ClassifyPresentSourceRejection(VulkanDevice& device, bool& recoverable_rejection) noexcept {
     // This acquire is the rejection linearization point. A device fault may
     // latch after the optimistic check at Present entry while the source
     // contract/readiness is being inspected; never report that already
     // latched hard failure as a recoverable source error.
-    const bool faulted     = _device.IsFaulted();
-    _recoverable_rejection = !faulted;
+    const bool faulted     = device.IsFaulted();
+    recoverable_rejection = !faulted;
     return {
         EVulkanOperationStatus::Rejected,
-        faulted ? _device.GetFirstFaultResult() : VK_ERROR_UNKNOWN,
+        faulted ? device.GetFirstFaultResult() : VK_ERROR_UNKNOWN,
     };
 }
 
@@ -48,8 +48,8 @@ ClassifyPresentSourceRejection(VulkanDevice& _device, bool& _recoverable_rejecti
     const uint32     destination_index           = static_cast<uint32>(_destination);
     constexpr uint32 first_single_plane_color    = static_cast<uint32>(PF_R4G4_UNORM_PACK8);
     constexpr uint32 last_single_plane_color     = static_cast<uint32>(PF_E5B9G9R9_UFLOAT_PACK32);
-    const auto       is_known_single_plane_color = [](uint32 _format_index) noexcept {
-        return _format_index >= first_single_plane_color && _format_index <= last_single_plane_color;
+    const auto       is_known_single_plane_color = [](uint32 format_index) noexcept {
+        return format_index >= first_single_plane_color && format_index <= last_single_plane_color;
     };
     if (!is_known_single_plane_color(source_index) || !is_known_single_plane_color(destination_index)) {
         return false;
@@ -62,11 +62,11 @@ ClassifyPresentSourceRejection(VulkanDevice& _device, bool& _recoverable_rejecti
 }
 
 [[nodiscard]] VulkanPresentSourceContract
-ValidatePresentSourceContract(const TextureView& _view, const Swapchain* _swapchain) noexcept {
-    if (_swapchain == nullptr) {
+ValidatePresentSourceContract(const TextureView& view, const Swapchain* swapchain) noexcept {
+    if (swapchain == nullptr) {
         return {false, "Vulkan Present requires a swapchain"};
     }
-    const Texture* texture = _view.texture;
+    const Texture* texture = view.texture;
     if (texture == nullptr) {
         return {false, "Vulkan Present requires a source texture"};
     }
@@ -82,32 +82,32 @@ ValidatePresentSourceContract(const TextureView& _view, const Swapchain* _swapch
     if (texture->GetNumSamples() != 1) {
         return {false, "Vulkan present source must be single-sampled for vkCmdCopyImage"};
     }
-    if (!AreVulkanCopyFormatsSizeCompatible(texture->GetFormat(), _swapchain->format)) {
+    if (!AreVulkanCopyFormatsSizeCompatible(texture->GetFormat(), swapchain->format)) {
         return {false, "Vulkan present source and swapchain formats must be size-compatible"};
     }
-    if (_view.offset.x != 0 || _view.offset.y != 0 || _view.offset.z != 0) {
+    if (view.offset.x != 0 || view.offset.y != 0 || view.offset.z != 0) {
         return {false, "Vulkan present source offset must be zero"};
     }
-    if (_view.mip_level != 0 || _view.num_mips != 1) {
+    if (view.mip_level != 0 || view.num_mips != 1) {
         return {false, "Vulkan present source must select exactly mip level zero"};
     }
-    if (_view.array_layer != 0 || _view.num_array != 1) {
+    if (view.array_layer != 0 || view.num_array != 1) {
         return {false, "Vulkan present source must select exactly array layer zero"};
     }
 
     const uint3 texture_extent = texture->GetExtent();
-    if (_view.extent.x != texture_extent.x || _view.extent.y != texture_extent.y ||
-        _view.extent.z != texture_extent.z) {
+    if (view.extent.x != texture_extent.x || view.extent.y != texture_extent.y ||
+        view.extent.z != texture_extent.z) {
         return {false, "Vulkan present source view must cover the complete texture extent"};
     }
-    if (_view.extent.z != 1 || _view.extent.x != _swapchain->size.x || _view.extent.y != _swapchain->size.y) {
+    if (view.extent.z != 1 || view.extent.x != swapchain->size.x || view.extent.y != swapchain->size.y) {
         return {false, "Vulkan present source extent must match the 2D swapchain"};
     }
     return {true, ""};
 }
 
-static EPresentStatus PresentStatusFromVulkanOutcome(const VulkanOperationResult& _outcome) noexcept {
-    switch (_outcome.result) {
+static EPresentStatus PresentStatusFromVulkanOutcome(const VulkanOperationResult& outcome) noexcept {
+    switch (outcome.result) {
         case VK_SUCCESS:
             return EPresentStatus::Success;
         case VK_SUBOPTIMAL_KHR:
@@ -128,7 +128,7 @@ static EPresentStatus PresentStatusFromVulkanOutcome(const VulkanOperationResult
             break;
     }
 
-    switch (_outcome.status) {
+    switch (outcome.status) {
         case EVulkanOperationStatus::Success:
             return EPresentStatus::Success;
         case EVulkanOperationStatus::Retry:
@@ -143,8 +143,8 @@ static EPresentStatus PresentStatusFromVulkanOutcome(const VulkanOperationResult
     }
 }
 
-static uint8 PresentStatusPriority(EPresentStatus _status) noexcept {
-    switch (_status) {
+static uint8 PresentStatusPriority(EPresentStatus status) noexcept {
+    switch (status) {
         case EPresentStatus::Success:
             return 1;
         case EPresentStatus::Retry:
@@ -166,29 +166,29 @@ static uint8 PresentStatusPriority(EPresentStatus _status) noexcept {
 }
 
 static void AccumulatePresentReceiptOutcome(
-    EPresentStatus&              _status,
-    EPresentStage&               _stage,
-    const VulkanOperationResult& _outcome,
-    EPresentStage                _outcome_stage
+    EPresentStatus&              status,
+    EPresentStage&               stage,
+    const VulkanOperationResult& outcome,
+    EPresentStage                outcome_stage
 ) noexcept {
-    const EPresentStatus outcome_status = PresentStatusFromVulkanOutcome(_outcome);
-    if (PresentStatusPriority(outcome_status) >= PresentStatusPriority(_status)) {
-        _status = outcome_status;
-        _stage  = _outcome_stage;
+    const EPresentStatus outcome_status = PresentStatusFromVulkanOutcome(outcome);
+    if (PresentStatusPriority(outcome_status) >= PresentStatusPriority(status)) {
+        status = outcome_status;
+        stage  = outcome_stage;
     }
 }
 
 static void ResolvePresentReceiptNoexcept(
-    const PresentReceiptRef& _receipt,
-    bool                     _submitted,
-    EPresentStatus           _status,
-    EPresentStage            _stage
+    const PresentReceiptRef& receipt,
+    bool                     submitted,
+    EPresentStatus           status,
+    EPresentStage            stage
 ) noexcept {
-    if (!_receipt) {
+    if (!receipt) {
         return;
     }
     try {
-        _receipt->Resolve(_submitted, _status, _stage);
+        receipt->Resolve(submitted, status, stage);
     } catch (...) {
         LogQueueErrorNoexcept("[RHIExecutor][Vulkan] failed to resolve Present receipt");
     }
@@ -199,7 +199,7 @@ static void ResolvePresentReceiptNoexcept(
 VulkanSubmissionResult VulkanCommandQueue::PresentForRuntime(
     SwapchainRef      _swapchain,
     TextureView       _source,
-    PresentReceiptRef _receipt
+    PresentReceiptRef receipt
 ) noexcept {
     assert(executor_claimed.load(std::memory_order_acquire) && "runtime Present requires an exclusively claimed queue");
     assert(
@@ -208,7 +208,7 @@ VulkanSubmissionResult VulkanCommandQueue::PresentForRuntime(
     try {
         if (vk_device.IsFaulted()) {
             vk_device.RecordRejectedPresent();
-            ResolvePresentReceiptNoexcept(_receipt, false, EPresentStatus::Faulted, EPresentStage::Validation);
+            ResolvePresentReceiptNoexcept(receipt, false, EPresentStatus::Faulted, EPresentStage::Validation);
             return {.outcome = {EVulkanOperationStatus::Rejected, vk_device.GetFirstFaultResult()}};
         }
         TextureRef source_texture{_source.texture};
@@ -224,7 +224,7 @@ VulkanSubmissionResult VulkanCommandQueue::PresentForRuntime(
             const VulkanOperationResult rejection             = ClassifyPresentSourceRejection(vk_device, recoverable_rejection);
             vk_device.RecordRejectedPresent();
             ResolvePresentReceiptNoexcept(
-                _receipt, false, PresentStatusFromVulkanOutcome(rejection), EPresentStage::Validation
+                receipt, false, PresentStatusFromVulkanOutcome(rejection), EPresentStage::Validation
             );
             LogQueueErrorNoexcept("[RHIExecutor][Vulkan] rejected Present source contract: {}", source_contract.reason);
             return {
@@ -245,7 +245,7 @@ VulkanSubmissionResult VulkanCommandQueue::PresentForRuntime(
             const VulkanOperationResult rejection             = ClassifyPresentSourceRejection(vk_device, recoverable_rejection);
             vk_device.RecordRejectedPresent();
             ResolvePresentReceiptNoexcept(
-                _receipt, false, PresentStatusFromVulkanOutcome(rejection), EPresentStage::Validation
+                receipt, false, PresentStatusFromVulkanOutcome(rejection), EPresentStage::Validation
             );
             LogQueueErrorNoexcept(
                 "[RHIExecutor][Vulkan] rejected Present source before an "
@@ -298,7 +298,7 @@ VulkanSubmissionResult VulkanCommandQueue::PresentForRuntime(
             recorded.submission_outcome = scripted.outcome;
             CommitRuntimeSubmitCompletion(recorded, scripted.outcome);
             ResolvePresentReceiptNoexcept(
-                _receipt, false, PresentStatusFromVulkanOutcome(scripted.outcome), EPresentStage::Present
+                receipt, false, PresentStatusFromVulkanOutcome(scripted.outcome), EPresentStage::Present
             );
             return {
                 .outcome               = scripted.outcome,
@@ -311,14 +311,14 @@ VulkanSubmissionResult VulkanCommandQueue::PresentForRuntime(
             std::move(_swapchain),
             std::move(source_texture),
             _source,
-            std::move(_receipt),
+            std::move(receipt),
             current_timeline,
             current_timeline
         );
     } catch (...) {
         vk_device.RecordRejectedPresent();
         ResolvePresentReceiptNoexcept(
-            _receipt,
+            receipt,
             false,
             vk_device.IsFaulted() ? EPresentStatus::Faulted : EPresentStatus::Rejected,
             EPresentStage::Validation
@@ -333,22 +333,22 @@ VulkanSubmissionResult VulkanCommandQueue::PresentForRuntime(
     }
 }
 
-void VulkanCommandQueue::Present(SwapchainRef, TextureView, PresentReceiptRef _receipt) {
+void VulkanCommandQueue::Present(SwapchainRef, TextureView, PresentReceiptRef receipt) {
     LogQueueErrorNoexcept(
         "[RHIExecutor][Vulkan] direct Present is unsupported; "
         "publish work through RHIExecutor"
     );
     vk_device.RecordRejectedPresent();
-    ResolvePresentReceiptNoexcept(_receipt, false, EPresentStatus::Rejected, EPresentStage::Validation);
+    ResolvePresentReceiptNoexcept(receipt, false, EPresentStatus::Rejected, EPresentStage::Validation);
 }
 
 VulkanSubmissionResult VulkanCommandQueue::PresentSwapchain(
     SwapchainRef&&    _swapchain,
     TextureRef&&      _source_texture,
-    TextureView       _source_view,
-    PresentReceiptRef _receipt,
+    TextureView       source_view,
+    PresentReceiptRef receipt,
     uint64            _timeline,
-    uint64            _serial
+    uint64            serial
 ) noexcept {
     assert(GetCurrentRHIThreadRole() == ERHIThreadRole::Submission && "Present must run on the Submission owner");
 
@@ -357,7 +357,7 @@ VulkanSubmissionResult VulkanCommandQueue::PresentSwapchain(
         .queue_type  = queue.GetType(),
         .queue       = queue.GetHandle(),
         .timeline    = _timeline,
-        .work_serial = _serial,
+        .work_serial = serial,
     };
     VulkanPendingSubmission recorded{CmdSubmit{{}, {}, {}, {}}, context, _timeline};
     auto*                   swapchain = ResourceCast(_swapchain.Get());
@@ -374,13 +374,13 @@ VulkanSubmissionResult VulkanCommandQueue::PresentSwapchain(
 #if MOER_VULKAN_TEST_SUPPORT
         const auto* scripted_override = GetVulkanScriptedPresentOverrideForTesting();
 #endif
-        const auto source_contract = ValidatePresentSourceContract(_source_view, swapchain);
+        const auto source_contract = ValidatePresentSourceContract(source_view, swapchain);
         if (vk_device.IsFaulted()) {
             vk_device.RecordRejectedPresent();
             final_outcome = {EVulkanOperationStatus::Rejected, vk_device.GetFirstFaultResult()};
             AccumulatePresentReceiptOutcome(receipt_status, receipt_stage, final_outcome, EPresentStage::Validation);
         } else if (!source_contract.valid ||
-                   !VulkanResourceStateValidator::ValidateExternalAccess(vk_device, queue.GetType(), {_source_view, {ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_READ, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC}, ETextureAspectFlags::COLOR})) {
+                   !VulkanResourceStateValidator::ValidateExternalAccess(vk_device, queue.GetType(), {source_view, {ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_READ, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC}, ETextureAspectFlags::COLOR})) {
 #if MOER_VULKAN_TEST_SUPPORT
             InvokePresentSourceRejectionCallbackForTesting(scripted_override);
 #endif
@@ -405,7 +405,7 @@ VulkanSubmissionResult VulkanCommandQueue::PresentSwapchain(
                 command_context.MarkImageAcquired();
                 auto&                 command_list = command_context.GetCommandList();
                 VulkanBarrierRecorder barriers;
-                auto*                 source_texture    = static_cast<VulkanTexture*>(_source_view.texture);
+                auto*                 source_texture    = static_cast<VulkanTexture*>(source_view.texture);
                 const uint32          image_index       = acquire.image_index;
                 auto*                 swapchain_texture = ResourceCast(swapchain->GetSwapchainImage(image_index).texture);
                 VK_CHECK_RESULT(command_list.Begin());
@@ -434,7 +434,7 @@ VulkanSubmissionResult VulkanCommandQueue::PresentSwapchain(
                 command_list.CopyTexture(
                     source_texture,
                     swapchain_texture,
-                    _source_view.extent,
+                    source_view.extent,
                     {0, 0, 0},
                     {0, 0, 0},
                     0,
@@ -480,14 +480,14 @@ VulkanSubmissionResult VulkanCommandQueue::PresentSwapchain(
                 );
                 recorded.deferred_releases = vk_device.GetCommandRecorder(queue.GetType()).TakeDeferredReleases();
                 recorded.resource_state_program.emplace_back(RHIResourceAccess{
-                    _source_view, {ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_READ, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC}, ETextureAspectFlags::COLOR
+                    source_view, {ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_READ, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC}, ETextureAspectFlags::COLOR
                 });
                 const VulkanOperationResult copy_result = SubmitRecorded(recorded);
                 final_outcome                           = copy_result;
                 recoverable_rejection                   = recorded.recoverable_rejection;
                 AccumulatePresentReceiptOutcome(receipt_status, receipt_stage, final_outcome, EPresentStage::Submit);
                 if (copy_result.Succeeded()) {
-                    const auto result = swapchain->Present(queue.GetHandle(), image_index, _timeline, _serial);
+                    const auto result = swapchain->Present(queue.GetHandle(), image_index, _timeline, serial);
                     present_accepted  = result.accepted;
                     AccumulatePresentReceiptOutcome(
                         receipt_status, receipt_stage, result.outcome, EPresentStage::Present
@@ -529,7 +529,7 @@ VulkanSubmissionResult VulkanCommandQueue::PresentSwapchain(
     if (receipt_status == EPresentStatus::Unresolved) {
         AccumulatePresentReceiptOutcome(receipt_status, receipt_stage, final_outcome, EPresentStage::Submit);
     }
-    ResolvePresentReceiptNoexcept(_receipt, present_accepted, receipt_status, receipt_stage);
+    ResolvePresentReceiptNoexcept(receipt, present_accepted, receipt_status, receipt_stage);
     VulkanSubmissionResult result{
         .outcome               = final_outcome,
         .recoverable_rejection = recoverable_rejection,

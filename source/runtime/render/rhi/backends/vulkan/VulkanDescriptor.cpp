@@ -43,26 +43,28 @@ uint64 GetDescriptorBlockSize(const VulkanDevice& device);
 uint64 GetDescriptorCapacity(const VulkanDevice& device) {
     if (device.GetDescriptorMode() != VulkanDescriptorMode::Heap)
         return s_descriptor_buffer_capacity;
-    const auto& p = device.GetOptionalProperties().descriptor_heap_properties;
-    if (p.maxResourceHeapSize <= p.minResourceHeapReservedRange)
+    const auto& heap_properties = device.GetOptionalProperties().descriptor_heap_properties;
+    if (heap_properties.maxResourceHeapSize <= heap_properties.minResourceHeapReservedRange)
         throw std::runtime_error("No usable resource heap memory");
     const uint64 block = GetDescriptorBlockSize(device);
-    return std::min<uint64>(s_heap_capacity, p.maxResourceHeapSize - p.minResourceHeapReservedRange) / block *
-           block;
+    return std::min<uint64>(
+               s_heap_capacity, heap_properties.maxResourceHeapSize - heap_properties.minResourceHeapReservedRange
+           ) /
+           block * block;
 }
 
-uint64 GetDescriptorBlockSize(const VulkanDevice& _device) {
+uint64 GetDescriptorBlockSize(const VulkanDevice& device) {
     const uint64 alignment = std::max<uint64>(
-        _device.GetDescriptorMode() == VulkanDescriptorMode::Heap ?
+        device.GetDescriptorMode() == VulkanDescriptorMode::Heap ?
             std::max(
-                _device.GetOptionalProperties().descriptor_heap_properties.imageDescriptorAlignment,
-                _device.GetOptionalProperties().descriptor_heap_properties.bufferDescriptorAlignment
+                device.GetOptionalProperties().descriptor_heap_properties.imageDescriptorAlignment,
+                device.GetOptionalProperties().descriptor_heap_properties.bufferDescriptorAlignment
             ) :
             std::max<uint64>(
                 1,
-                _device.GetOptionalProperties().descriptor_buffer_properties.descriptorBufferOffsetAlignment
+                device.GetOptionalProperties().descriptor_buffer_properties.descriptorBufferOffsetAlignment
             ),
-        _device.GetCoreProperties().core_1_0.limits.nonCoherentAtomSize
+        device.GetCoreProperties().core_1_0.limits.nonCoherentAtomSize
     );
     return Moer::AlignUp(s_descriptor_block_size, alignment);
 }
@@ -93,7 +95,7 @@ uint32 VulkanDescriptorHeap::DescriptorCache::AllocateSlot() {
 }
 
 VulkanDescriptorHeap::VulkanDescriptorHeap(VulkanDevice& _device) :
-    m_device(&_device),
+    device(&_device),
     buffer_cache(std::max(
         {GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
          GetDescriptorSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
@@ -146,58 +148,58 @@ void VulkanDescriptorHeap::InitializeSamplerSetLayout() {
     info.bindingCount = 1;
     info.pBindings    = &binding;
     VkDescriptorSetLayout layout;
-    VK_CHECK_RESULT(vkCreateDescriptorSetLayout(m_device->GetDevice(), &info, nullptr, &layout));
+    VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device->GetDevice(), &info, nullptr, &layout));
     auto release = OnScopeExit([&] {
-        vkDestroyDescriptorSetLayout(m_device->GetDevice(), layout, nullptr);
+        vkDestroyDescriptorSetLayout(device->GetDevice(), layout, nullptr);
     });
-    vkGetDescriptorSetLayoutSizeEXT(m_device->GetDevice(), layout, &bindless_sampler_set_size);
+    vkGetDescriptorSetLayoutSizeEXT(device->GetDevice(), layout, &bindless_sampler_set_size);
     vkGetDescriptorSetLayoutBindingOffsetEXT(
-        m_device->GetDevice(), layout, 0, &bindless_sampler_binding_offset
+        device->GetDevice(), layout, 0, &bindless_sampler_binding_offset
     );
 }
 
 void VulkanDescriptorHeap::InitializeSamplerDescriptors() {
     const uint32 sampler_descriptor_size = GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLER);
     for (uint32 i = 0; i < VulkanDevice::bindless_sampler_count; ++i) {
-        const uint32 source      = i < m_device->ImmutableSamplerCount() ? i : 0;
+        const uint32 source      = i < device->ImmutableSamplerCount() ? i : 0;
         auto*      destination = sampler_descriptors.data() + i * sampler_descriptor_size;
-        if (m_device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
+        if (device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
             VkHostAddressRangeEXT      range{destination, sampler_descriptor_size};
-            const VkSamplerCreateInfo& info = m_device->GetSamplerCreateInfo(source);
+            const VkSamplerCreateInfo& info = device->GetSamplerCreateInfo(source);
             VK_CHECK_RESULT(
-                m_device->GetDescriptorHeapFunctions().write_samplers(m_device->GetDevice(), 1, &info, &range)
+                device->GetDescriptorHeapFunctions().write_samplers(device->GetDevice(), 1, &info, &range)
             );
         } else {
             VkDescriptorGetInfoEXT desc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
-            VkSampler              sampler = m_device->GetImmutableSamplers()[source];
+            VkSampler              sampler = device->GetImmutableSamplers()[source];
             desc_info.type                 = VK_DESCRIPTOR_TYPE_SAMPLER;
             desc_info.data.pSampler        = &sampler;
-            vkGetDescriptorEXT(m_device->GetDevice(), &desc_info, sampler_descriptor_size, destination);
+            vkGetDescriptorEXT(device->GetDevice(), &desc_info, sampler_descriptor_size, destination);
         }
     }
 }
 
 uint64 VulkanDescriptorHeap::GetStorageAlignment() const {
-    if (m_device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
-        const auto& p = m_device->GetOptionalProperties().descriptor_heap_properties;
-        return std::max(p.imageDescriptorAlignment, p.bufferDescriptorAlignment);
+    if (device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
+        const auto& heap_properties = device->GetOptionalProperties().descriptor_heap_properties;
+        return std::max(heap_properties.imageDescriptorAlignment, heap_properties.bufferDescriptorAlignment);
     }
     return std::max<uint64>(
-        1, m_device->GetOptionalProperties().descriptor_buffer_properties.descriptorBufferOffsetAlignment
+        1, device->GetOptionalProperties().descriptor_buffer_properties.descriptorBufferOffsetAlignment
     );
 }
 
 void VulkanDescriptorHeap::CreateNativeHeaps() {
-    const auto&    p          = m_device->GetOptionalProperties().descriptor_heap_properties;
-    const uint32   families[] = {
-        m_device->GetQueueFamilyIndex(EQueueType::Graphics),
-        m_device->GetQueueFamilyIndex(EQueueType::Compute)
+    const auto&  heap_properties = device->GetOptionalProperties().descriptor_heap_properties;
+    const uint32 families[]      = {
+        device->GetQueueFamilyIndex(EQueueType::Graphics),
+        device->GetQueueFamilyIndex(EQueueType::Compute)
     };
     auto create = [&](std::string_view name, uint64 bytes, uint64 alignment) {
         return std::make_unique<VulkanBuffer>(
             name,
             BufferInfo(bytes, 1, EBufferUsageFlags::UNORDERED_ACCESS),
-            *m_device,
+            *device,
             VulkanBufferAllocationInfo{
                 .vk_usage = VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT |
                             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -208,41 +210,42 @@ void VulkanDescriptorHeap::CreateNativeHeaps() {
             }
         );
     };
-    const uint64 resource_reserved = Moer::AlignUp(GetDescriptorCapacity(*m_device), GetStorageAlignment());
-    const uint64 resource_size     = resource_reserved + p.minResourceHeapReservedRange;
+    const uint64 resource_reserved = Moer::AlignUp(GetDescriptorCapacity(*device), GetStorageAlignment());
+    const uint64 resource_size     = resource_reserved + heap_properties.minResourceHeapReservedRange;
     const uint64 sampler_reserved =
-        Moer::AlignUp<uint64>(sampler_descriptors.size(), p.samplerDescriptorAlignment);
-    const uint64 sampler_size = sampler_reserved + p.minSamplerHeapReservedRange;
-    if (resource_size > p.maxResourceHeapSize || sampler_size > p.maxSamplerHeapSize) {
+        Moer::AlignUp<uint64>(sampler_descriptors.size(), heap_properties.samplerDescriptorAlignment);
+    const uint64 sampler_size = sampler_reserved + heap_properties.minSamplerHeapReservedRange;
+    if (resource_size > heap_properties.maxResourceHeapSize ||
+        sampler_size > heap_properties.maxSamplerHeapSize) {
         throw std::runtime_error("Vulkan descriptor heap capacity exceeds device limits");
     }
-    descriptor_buffer               = create("Vulkan resource heap", resource_size, p.resourceHeapAlignment);
-    sampler_heap                    = create("Vulkan sampler heap", sampler_size, p.samplerHeapAlignment);
+    descriptor_buffer               = create("Vulkan resource heap", resource_size, heap_properties.resourceHeapAlignment);
+    sampler_heap                    = create("Vulkan sampler heap", sampler_size, heap_properties.samplerHeapAlignment);
     resource_heap_binding.heapRange = {descriptor_buffer->DeviceAddress(), resource_size};
     resource_heap_binding.reservedRangeOffset = resource_reserved;
-    resource_heap_binding.reservedRangeSize   = p.minResourceHeapReservedRange;
+    resource_heap_binding.reservedRangeSize   = heap_properties.minResourceHeapReservedRange;
     sampler_heap_binding.heapRange            = {sampler_heap->DeviceAddress(), sampler_size};
     sampler_heap_binding.reservedRangeOffset  = sampler_reserved;
-    sampler_heap_binding.reservedRangeSize    = p.minSamplerHeapReservedRange;
+    sampler_heap_binding.reservedRangeSize    = heap_properties.minSamplerHeapReservedRange;
     void* mapped                              = nullptr;
-    VK_CHECK_RESULT(vmaMapMemory(m_device->GetVmaAllocator(), sampler_heap->GetAllocation(), &mapped));
+    VK_CHECK_RESULT(vmaMapMemory(device->GetVmaAllocator(), sampler_heap->GetAllocation(), &mapped));
     memcpy(mapped, sampler_descriptors.data(), sampler_descriptors.size());
     const VkResult flushed = vmaFlushAllocation(
-        m_device->GetVmaAllocator(), sampler_heap->GetAllocation(), 0, sampler_descriptors.size()
+        device->GetVmaAllocator(), sampler_heap->GetAllocation(), 0, sampler_descriptors.size()
     );
-    vmaUnmapMemory(m_device->GetVmaAllocator(), sampler_heap->GetAllocation());
+    vmaUnmapMemory(device->GetVmaAllocator(), sampler_heap->GetAllocation());
     VK_CHECK_RESULT(flushed);
 }
 
 void VulkanDescriptorHeap::CreateDescriptorBuffer() {
     const uint32 queue_families[] = {
-        m_device->GetQueueFamilyIndex(EQueueType::Graphics),
-        m_device->GetQueueFamilyIndex(EQueueType::Compute)
+        device->GetQueueFamilyIndex(EQueueType::Graphics),
+        device->GetQueueFamilyIndex(EQueueType::Compute)
     };
     descriptor_buffer = std::make_unique<VulkanBuffer>(
         s_descriptor_buffer_name,
         BufferInfo(s_descriptor_buffer_capacity, 1, EBufferUsageFlags::UNORDERED_ACCESS),
-        *m_device,
+        *device,
         VulkanBufferAllocationInfo{
             .vk_usage = VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT |
                         VK_BUFFER_USAGE_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT |
@@ -256,7 +259,7 @@ void VulkanDescriptorHeap::CreateDescriptorBuffer() {
 void VulkanDescriptorHeap::MapDescriptorBuffer() {
     void*          mapped_data = nullptr;
     const VkResult result =
-        vmaMapMemory(m_device->GetVmaAllocator(), descriptor_buffer->GetAllocation(), &mapped_data);
+        vmaMapMemory(device->GetVmaAllocator(), descriptor_buffer->GetAllocation(), &mapped_data);
     if (result != VK_SUCCESS) {
         throw std::runtime_error("failed to map descriptor buffer: " + std::to_string(result));
     }
@@ -265,31 +268,31 @@ void VulkanDescriptorHeap::MapDescriptorBuffer() {
 
 VulkanDescriptorHeap::~VulkanDescriptorHeap() {
     if (mapped_descriptor_data) {
-        vmaUnmapMemory(m_device->GetVmaAllocator(), descriptor_buffer->GetAllocation());
+        vmaUnmapMemory(device->GetVmaAllocator(), descriptor_buffer->GetAllocation());
     }
 }
 
-uint32 VulkanDescriptorHeap::GetDescriptorSize(VkDescriptorType _type) const {
-    if (m_device->GetDescriptorMode() == VulkanDescriptorMode::Sets)
+uint32 VulkanDescriptorHeap::GetDescriptorSize(VkDescriptorType type) const {
+    if (device->GetDescriptorMode() == VulkanDescriptorMode::Sets)
         return 0;
-    if (m_device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
-        const auto& p = m_device->GetOptionalProperties().descriptor_heap_properties;
-        switch (_type) {
+    if (device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
+        const auto& heap_properties = device->GetOptionalProperties().descriptor_heap_properties;
+        switch (type) {
             case VK_DESCRIPTOR_TYPE_SAMPLER:
-                return static_cast<uint32>(p.samplerDescriptorSize);
+                return static_cast<uint32>(heap_properties.samplerDescriptorSize);
             case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
             case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
             case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
             case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
             case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
-                return static_cast<uint32>(p.imageDescriptorSize);
+                return static_cast<uint32>(heap_properties.imageDescriptorSize);
             default:
-                return static_cast<uint32>(p.bufferDescriptorSize);
+                return static_cast<uint32>(heap_properties.bufferDescriptorSize);
         }
     }
-    const auto& properties = m_device->GetOptionalProperties().descriptor_buffer_properties;
-    const bool  robust     = m_device->GetCoreFeatures().GetCore10Features().robustBufferAccess == VK_TRUE;
-    switch (_type) {
+    const auto& properties = device->GetOptionalProperties().descriptor_buffer_properties;
+    const bool  robust     = device->GetCoreFeatures().GetCore10Features().robustBufferAccess == VK_TRUE;
+    switch (type) {
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
             return static_cast<uint32>(
                 robust ? properties.robustStorageBufferDescriptorSize : properties.storageBufferDescriptorSize
@@ -326,41 +329,41 @@ VkDeviceAddress VulkanDescriptorHeap::GetDescriptorBufferAddress() const {
 }
 
 VulkanCachedDescriptor VulkanDescriptorHeap::GetOrCreateBufferDescriptor(
-    const BufferView& _buffer,
-    VkDescriptorType  _type,
-    VkFormat          _format
+    const BufferView& buffer,
+    VkDescriptorType  type,
+    VkFormat          format
 ) {
-    assert(_buffer.GetBuffer() != nullptr && "buffer is nullptr");
-    VulkanBuffer* vk_buffer     = ResourceCast(_buffer.GetBuffer());
-    VkFormat      buffer_format = VulkanEnumTranslator::METoVKFormat(_buffer.format);
-    _format                     = buffer_format == VK_FORMAT_UNDEFINED ? _format : buffer_format;
-    if (_type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER &&
-        _type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) {
-        _format = VK_FORMAT_UNDEFINED;
+    assert(buffer.GetBuffer() != nullptr && "buffer is nullptr");
+    VulkanBuffer* vk_buffer     = ResourceCast(buffer.GetBuffer());
+    VkFormat      buffer_format = VulkanEnumTranslator::METoVKFormat(buffer.format);
+    format                     = buffer_format == VK_FORMAT_UNDEFINED ? format : buffer_format;
+    if (type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER &&
+        type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) {
+        format = VK_FORMAT_UNDEFINED;
     }
 
     const VulkanBufferDescriptorKey key{
-        .byte_offset = _buffer.byte_offset,
-        .byte_size   = _buffer.GetByteSize(),
-        .format      = _format,
+        .byte_offset = buffer.byte_offset,
+        .byte_size   = buffer.GetByteSize(),
+        .format      = format,
     };
 
     std::lock_guard<std::mutex> lock(cache_mutex);
-    auto&                       cache_slots = vk_buffer->GetDescriptorCacheSlots(_type);
+    auto&                       cache_slots = vk_buffer->GetDescriptorCacheSlots(type);
 
     auto cached = cache_slots.find(key);
     if (cached != cache_slots.end()) {
-        return {_type, cached->second};
+        return {type, cached->second};
     }
     VkDescriptorAddressInfoEXT buffer_info{VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT};
-    buffer_info.address = vk_buffer->DeviceAddress() + _buffer.byte_offset;
-    buffer_info.range   = _buffer.GetByteSize();
+    buffer_info.address = vk_buffer->DeviceAddress() + buffer.byte_offset;
+    buffer_info.range   = buffer.GetByteSize();
     VkDescriptorGetInfoEXT buffer_desc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
-    buffer_desc_info.type = _type;
-    const uint32 desc_size = GetDescriptorSize(_type);
-    switch (_type) {
+    buffer_desc_info.type = type;
+    const uint32 desc_size = GetDescriptorSize(type);
+    switch (type) {
         case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-            buffer_info.format                        = _format;
+            buffer_info.format                        = format;
             buffer_desc_info.data.pStorageTexelBuffer = &buffer_info;
             break;
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
@@ -370,7 +373,7 @@ VulkanCachedDescriptor VulkanDescriptorHeap::GetOrCreateBufferDescriptor(
             buffer_desc_info.data.pUniformBuffer = &buffer_info;
             break;
         case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-            buffer_info.format                        = _format;
+            buffer_info.format                        = format;
             buffer_desc_info.data.pUniformTexelBuffer = &buffer_info;
             break;
         default:
@@ -385,52 +388,52 @@ VulkanCachedDescriptor VulkanDescriptorHeap::GetOrCreateBufferDescriptor(
     });
 
     void* destination = buffer_cache.bytes.data() + slot_index * buffer_cache.slot_stride;
-    if (m_device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
+    if (device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
         VkResourceDescriptorInfoEXT info{VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT};
-        info.type = _type;
+        info.type = type;
         VkDeviceAddressRangeEXT        address{buffer_info.address, buffer_info.range};
         VkTexelBufferDescriptorInfoEXT texel{VK_STRUCTURE_TYPE_TEXEL_BUFFER_DESCRIPTOR_INFO_EXT};
-        texel.format       = _format;
+        texel.format       = format;
         texel.addressRange = address;
-        if (_type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
-            _type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+        if (type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
+            type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
             info.data.pTexelBuffer = &texel;
         else
             info.data.pAddressRange = &address;
         VkHostAddressRangeEXT range{destination, desc_size};
         VK_CHECK_RESULT(
-            m_device->GetDescriptorHeapFunctions().write_resources(m_device->GetDevice(), 1, &info, &range)
+            device->GetDescriptorHeapFunctions().write_resources(device->GetDevice(), 1, &info, &range)
         );
     } else {
-        vkGetDescriptorEXT(m_device->GetDevice(), &buffer_desc_info, desc_size, destination);
+        vkGetDescriptorEXT(device->GetDevice(), &buffer_desc_info, desc_size, destination);
     }
     cache_slots.emplace(key, slot_index);
-    buffer_descriptor_types[slot_index] = _type;
+    buffer_descriptor_types[slot_index] = type;
     published                           = true;
-    return {_type, slot_index};
+    return {type, slot_index};
 }
 
 VulkanCachedDescriptor VulkanDescriptorHeap::GetOrCreateImageDescriptor(
     const TextureView* _image,
-    VkImageLayout      _layout,
-    VkDescriptorType   _descriptor_type
+    VkImageLayout      layout,
+    VkDescriptorType   descriptor_type
 ) {
     auto* texture = ResourceCast(_image->texture);
     assert(texture != nullptr && "texture is nullptr");
-    if (_descriptor_type == VK_DESCRIPTOR_TYPE_MAX_ENUM) {
-        _descriptor_type = _layout == VK_IMAGE_LAYOUT_GENERAL ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE :
+    if (descriptor_type == VK_DESCRIPTOR_TYPE_MAX_ENUM) {
+        descriptor_type = layout == VK_IMAGE_LAYOUT_GENERAL ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE :
                                                                 VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     }
     assert(
-        (_descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
-         _descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) &&
+        (descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+         descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) &&
         "unsupported image descriptor type"
     );
 
     const uint8                array_count = _image->num_array == 0 ? 1 : _image->num_array;
     VulkanTextureDescriptorKey key{
-        _descriptor_type,
-        _layout,
+        descriptor_type,
+        layout,
         _image->mip_level,
         _image->num_mips,
         _image->array_layer,
@@ -444,14 +447,14 @@ VulkanCachedDescriptor VulkanDescriptorHeap::GetOrCreateImageDescriptor(
         texture->GetView(_image->mip_level, _image->num_mips, _image->array_layer, array_count);
 
     std::lock_guard<std::mutex> lock(cache_mutex);
-    const auto                  cached = texture->m_descriptor_cache_slots.find(key);
-    if (cached != texture->m_descriptor_cache_slots.end()) {
-        return {_descriptor_type, cached->second};
+    const auto                  cached = texture->descriptor_cache_slots.find(key);
+    if (cached != texture->descriptor_cache_slots.end()) {
+        return {descriptor_type, cached->second};
     }
-    VkDescriptorImageInfo  image_info{.imageView = image_view, .imageLayout = _layout};
+    VkDescriptorImageInfo  image_info{.imageView = image_view, .imageLayout = layout};
     VkDescriptorGetInfoEXT desc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
-    desc_info.type = _descriptor_type;
-    if (_descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+    desc_info.type = descriptor_type;
+    if (descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
         desc_info.data.pStorageImage = &image_info;
     } else {
         desc_info.data.pSampledImage = &image_info;
@@ -463,7 +466,7 @@ VulkanCachedDescriptor VulkanDescriptorHeap::GetOrCreateImageDescriptor(
             image_cache.free_slots.push_back(slot_index);
     });
     void*      destination = image_cache.bytes.data() + slot_index * image_cache.slot_stride;
-    if (m_device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
+    if (device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.image            = texture->GetHandle();
         view.viewType         = texture->GetDimension() == ETextureDimension::TEX_CUBE && array_count == 1 ?
@@ -479,45 +482,45 @@ VulkanCachedDescriptor VulkanDescriptorHeap::GetOrCreateImageDescriptor(
         };
         VkImageDescriptorInfoEXT image{VK_STRUCTURE_TYPE_IMAGE_DESCRIPTOR_INFO_EXT};
         image.pView  = &view;
-        image.layout = _layout;
+        image.layout = layout;
         VkResourceDescriptorInfoEXT info{VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT};
-        info.type        = _descriptor_type;
+        info.type        = descriptor_type;
         info.data.pImage = &image;
-        VkHostAddressRangeEXT range{destination, GetDescriptorSize(_descriptor_type)};
+        VkHostAddressRangeEXT range{destination, GetDescriptorSize(descriptor_type)};
         VK_CHECK_RESULT(
-            m_device->GetDescriptorHeapFunctions().write_resources(m_device->GetDevice(), 1, &info, &range)
+            device->GetDescriptorHeapFunctions().write_resources(device->GetDevice(), 1, &info, &range)
         );
     } else {
         vkGetDescriptorEXT(
-            m_device->GetDevice(), &desc_info, GetDescriptorSize(_descriptor_type), destination
+            device->GetDevice(), &desc_info, GetDescriptorSize(descriptor_type), destination
         );
     }
-    texture->m_descriptor_cache_slots.emplace(key, slot_index);
-    image_descriptor_types[slot_index] = _descriptor_type;
+    texture->descriptor_cache_slots.emplace(key, slot_index);
+    image_descriptor_types[slot_index] = descriptor_type;
     published                          = true;
-    return {_descriptor_type, slot_index};
+    return {descriptor_type, slot_index};
 }
 
 VulkanCachedDescriptor VulkanDescriptorHeap::GetOrCreateAccelerationStructureDescriptor(
-    VulkanAccelerationStructure* _acceleration_structure
+    VulkanAccelerationStructure* acceleration_structure
 ) {
-    assert(_acceleration_structure != nullptr && "accel struct is nullptr");
-    assert(_acceleration_structure->handle != VK_NULL_HANDLE && "accel struct handle is null");
+    assert(acceleration_structure != nullptr && "accel struct is nullptr");
+    assert(acceleration_structure->handle != VK_NULL_HANDLE && "accel struct handle is null");
     std::lock_guard<std::mutex> lock(cache_mutex);
-    if (_acceleration_structure->m_descriptor_cache_slot >= 0) {
+    if (acceleration_structure->descriptor_cache_slot >= 0) {
         return {
             VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
-            static_cast<uint32>(_acceleration_structure->m_descriptor_cache_slot)
+            static_cast<uint32>(acceleration_structure->descriptor_cache_slot)
         };
     }
     VkAccelerationStructureDeviceAddressInfoKHR address_info{
         VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR
     };
-    address_info.accelerationStructure = _acceleration_structure->handle;
+    address_info.accelerationStructure = acceleration_structure->handle;
     VkDescriptorGetInfoEXT desc_info{VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
     desc_info.type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
     desc_info.data.accelerationStructure =
-        vkGetAccelerationStructureDeviceAddressKHR(m_device->GetDevice(), &address_info);
+        vkGetAccelerationStructureDeviceAddressKHR(device->GetDevice(), &address_info);
     const uint32 slot_index                            = acceleration_structure_cache.AllocateSlot();
     bool       published                             = false;
     auto       rollback                              = OnScopeExit([&] {
@@ -526,85 +529,85 @@ VulkanCachedDescriptor VulkanDescriptorHeap::GetOrCreateAccelerationStructureDes
     });
     void*      destination =
         acceleration_structure_cache.bytes.data() + slot_index * acceleration_structure_cache.slot_stride;
-    if (m_device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
+    if (device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
         VkDeviceAddressRangeEXT     address{desc_info.data.accelerationStructure, 0};
         VkResourceDescriptorInfoEXT info{VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT};
         info.type               = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
         info.data.pAddressRange = &address;
         VkHostAddressRangeEXT range{destination, acceleration_structure_cache.slot_stride};
         VK_CHECK_RESULT(
-            m_device->GetDescriptorHeapFunctions().write_resources(m_device->GetDevice(), 1, &info, &range)
+            device->GetDescriptorHeapFunctions().write_resources(device->GetDevice(), 1, &info, &range)
         );
     } else {
         vkGetDescriptorEXT(
-            m_device->GetDevice(), &desc_info, acceleration_structure_cache.slot_stride, destination
+            device->GetDevice(), &desc_info, acceleration_structure_cache.slot_stride, destination
         );
     }
 
-    _acceleration_structure->m_descriptor_cache_slot = slot_index;
+    acceleration_structure->descriptor_cache_slot = slot_index;
     published                                        = true;
     return {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, slot_index};
 }
 
-VulkanCachedDescriptor VulkanDescriptorHeap::GetSamplerDescriptor(Sampler _sampler) const {
-    return {VK_DESCRIPTOR_TYPE_SAMPLER, m_device->GetSamplerIndex(_sampler)};
+VulkanCachedDescriptor VulkanDescriptorHeap::GetSamplerDescriptor(Sampler sampler) const {
+    return {VK_DESCRIPTOR_TYPE_SAMPLER, device->GetSamplerIndex(sampler)};
 }
 
-void VulkanDescriptorHeap::FreeBufferDescriptorSlot(uint32 _slot_index) {
+void VulkanDescriptorHeap::FreeBufferDescriptorSlot(uint32 slot_index) {
     std::lock_guard<std::mutex> lock(cache_mutex);
-    assert(_slot_index < buffer_descriptor_types.size() && "buffer descriptor index is invalid");
-    buffer_descriptor_types[_slot_index] = VK_DESCRIPTOR_TYPE_MAX_ENUM;
-    buffer_cache.free_slots.push_back(_slot_index);
+    assert(slot_index < buffer_descriptor_types.size() && "buffer descriptor index is invalid");
+    buffer_descriptor_types[slot_index] = VK_DESCRIPTOR_TYPE_MAX_ENUM;
+    buffer_cache.free_slots.push_back(slot_index);
 }
 
-void VulkanDescriptorHeap::FreeImageDescriptorSlot(uint32 _slot_index) {
+void VulkanDescriptorHeap::FreeImageDescriptorSlot(uint32 slot_index) {
     std::lock_guard<std::mutex> lock(cache_mutex);
-    assert(_slot_index < image_descriptor_types.size() && "image descriptor index is invalid");
-    image_descriptor_types[_slot_index] = VK_DESCRIPTOR_TYPE_MAX_ENUM;
-    image_cache.free_slots.push_back(_slot_index);
+    assert(slot_index < image_descriptor_types.size() && "image descriptor index is invalid");
+    image_descriptor_types[slot_index] = VK_DESCRIPTOR_TYPE_MAX_ENUM;
+    image_cache.free_slots.push_back(slot_index);
 }
 
-void VulkanDescriptorHeap::FreeAccelerationStructureDescriptorSlot(uint32 _slot_index) {
+void VulkanDescriptorHeap::FreeAccelerationStructureDescriptorSlot(uint32 slot_index) {
     std::lock_guard<std::mutex> lock(cache_mutex);
-    acceleration_structure_cache.free_slots.push_back(_slot_index);
+    acceleration_structure_cache.free_slots.push_back(slot_index);
 }
 
 void VulkanDescriptorHeap::CopyDescriptorToMemory(
-    VulkanCachedDescriptor _descriptor,
-    std::span<byte>        _destination
+    VulkanCachedDescriptor descriptor,
+    std::span<byte>        destination
 ) {
     std::lock_guard lock(cache_mutex);
-    const auto      bytes = GetCachedDescriptor(_descriptor);
-    if (_destination.size() < bytes.size()) {
+    const auto      bytes = GetCachedDescriptor(descriptor);
+    if (destination.size() < bytes.size()) {
         throw std::out_of_range("descriptor copy destination is too small");
     }
-    memcpy(_destination.data(), bytes.data(), bytes.size());
+    memcpy(destination.data(), bytes.data(), bytes.size());
 }
 
 void VulkanDescriptorHeap::CopyDescriptorToBuffer(
-    VulkanCachedDescriptor _descriptor,
-    uint64                 _destination_byte_offset
+    VulkanCachedDescriptor descriptor,
+    uint64                 destination_byte_offset
 ) {
     std::lock_guard lock(cache_mutex);
-    const auto      bytes    = GetCachedDescriptor(_descriptor);
+    const auto      bytes    = GetCachedDescriptor(descriptor);
     const uint64    capacity = descriptor_buffer->GetByteSize();
-    if (_destination_byte_offset > capacity || bytes.size() > capacity - _destination_byte_offset) {
+    if (destination_byte_offset > capacity || bytes.size() > capacity - destination_byte_offset) {
         throw std::out_of_range("descriptor copy exceeds GPU descriptor buffer capacity");
     }
-    memcpy(mapped_descriptor_data + _destination_byte_offset, bytes.data(), bytes.size());
+    memcpy(mapped_descriptor_data + destination_byte_offset, bytes.data(), bytes.size());
 }
 
 VulkanDescriptorBufferLease VulkanDescriptorHeap::CreateDescriptorBufferLease() {
     return descriptor_allocator.CreateLease();
 }
 
-void VulkanDescriptorHeap::FlushDescriptorWrites(const VulkanDescriptorBufferLease& _lease) {
-    assert(_lease != nullptr && "descriptor buffer lease is invalid");
+void VulkanDescriptorHeap::FlushDescriptorWrites(const VulkanDescriptorBufferLease& lease) {
+    assert(lease != nullptr && "descriptor buffer lease is invalid");
     // Recorders have joined. Never flush across gaps owned by another batch:
     // a non-coherent flush counts as a write to every touched memory atom.
-    for (const auto& range : descriptor_allocator.GetWrittenRanges(*_lease)) {
+    for (const auto& range : descriptor_allocator.GetWrittenRanges(*lease)) {
         const VkResult result = vmaFlushAllocation(
-            m_device->GetVmaAllocator(),
+            device->GetVmaAllocator(),
             descriptor_buffer->GetAllocation(),
             range.byte_offset,
             range.byte_size
@@ -615,44 +618,44 @@ void VulkanDescriptorHeap::FlushDescriptorWrites(const VulkanDescriptorBufferLea
     }
 }
 
-void VulkanDescriptorHeap::RecycleDescriptorBufferLease(VulkanDescriptorBufferLease _lease) {
-    if (_lease != nullptr) {
-        descriptor_allocator.Release(*_lease);
+void VulkanDescriptorHeap::RecycleDescriptorBufferLease(VulkanDescriptorBufferLease lease) {
+    if (lease != nullptr) {
+        descriptor_allocator.Release(*lease);
     }
 }
 
 std::optional<uint64>
-VulkanDescriptorHeap::ReserveDescriptorRange(const VulkanDescriptorBufferLease& _lease, uint64 _byte_size) {
-    assert(_lease != nullptr && "descriptor range reservation has no submission lease");
-    if (!_lease || m_device->IsFaulted()) {
+VulkanDescriptorHeap::ReserveDescriptorRange(const VulkanDescriptorBufferLease& lease, uint64 byte_size) {
+    assert(lease != nullptr && "descriptor range reservation has no submission lease");
+    if (!lease || device->IsFaulted()) {
         return std::nullopt;
     }
-    return descriptor_allocator.ReserveRange(*_lease, _byte_size);
+    return descriptor_allocator.ReserveRange(*lease, byte_size);
 }
 
 std::optional<std::vector<VulkanDescriptorBufferAllocator::Recording>>
 VulkanDescriptorHeap::PrepareDescriptorRecordings(
-    const VulkanDescriptorBufferLease&   _lease,
-    std::span<const std::vector<uint64>> _requests
+    const VulkanDescriptorBufferLease&   lease,
+    std::span<const std::vector<uint64>> requests
 ) {
-    if (!_lease || m_device->IsFaulted()) {
+    if (!lease || device->IsFaulted()) {
         return std::nullopt;
     }
-    return descriptor_allocator.PrepareRecordings(*_lease, _requests);
+    return descriptor_allocator.PrepareRecordings(*lease, requests);
 }
 
-std::span<const byte> VulkanDescriptorHeap::GetCachedDescriptor(VulkanCachedDescriptor _descriptor) const {
-    const uint32 descriptor_size = GetDescriptorSize(_descriptor.type);
-    if (_descriptor.type == VK_DESCRIPTOR_TYPE_SAMPLER) {
-        if (descriptor_size == 0 || _descriptor.slot_index >= sampler_descriptors.size() / descriptor_size) {
+std::span<const byte> VulkanDescriptorHeap::GetCachedDescriptor(VulkanCachedDescriptor descriptor) const {
+    const uint32 descriptor_size = GetDescriptorSize(descriptor.type);
+    if (descriptor.type == VK_DESCRIPTOR_TYPE_SAMPLER) {
+        if (descriptor_size == 0 || descriptor.slot_index >= sampler_descriptors.size() / descriptor_size) {
             throw std::out_of_range("sampler descriptor slot is invalid");
         }
-        return {sampler_descriptors.data() + _descriptor.slot_index * descriptor_size, descriptor_size};
+        return {sampler_descriptors.data() + descriptor.slot_index * descriptor_size, descriptor_size};
     }
 
     const DescriptorCache*            cache = nullptr;
     std::span<const VkDescriptorType> types;
-    switch (_descriptor.type) {
+    switch (descriptor.type) {
         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
         case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
@@ -671,14 +674,14 @@ std::span<const byte> VulkanDescriptorHeap::GetCachedDescriptor(VulkanCachedDesc
         default:
             throw std::invalid_argument("unsupported cached descriptor type");
     }
-    if (_descriptor.slot_index >= cache->next_slot || descriptor_size == 0 ||
+    if (descriptor.slot_index >= cache->next_slot || descriptor_size == 0 ||
         descriptor_size > cache->slot_stride) {
         throw std::out_of_range("descriptor cache slot is invalid");
     }
-    if (!types.empty() && types[_descriptor.slot_index] != _descriptor.type) {
+    if (!types.empty() && types[descriptor.slot_index] != descriptor.type) {
         throw std::invalid_argument("descriptor cache slot is empty or has a different type");
     }
-    return {cache->bytes.data() + _descriptor.slot_index * cache->slot_stride, descriptor_size};
+    return {cache->bytes.data() + descriptor.slot_index * cache->slot_stride, descriptor_size};
 }
 
 } // namespace Moer::Render

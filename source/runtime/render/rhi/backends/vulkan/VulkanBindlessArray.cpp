@@ -54,8 +54,8 @@ VulkanBindlessArray::VulkanBindlessArray(VulkanDevice* _device, uint32 _max_size
     BindlessArray(),
     texture_offset_in_buffer(GetBindlessTextureDescriptorOffset(*_device)),
     bindings(_max_size),
-    m_device(_device),
-    g_heap(_device->GetGlobalDescriptorHeap()),
+    device(_device),
+    descriptor_heap(_device->GetGlobalDescriptorHeap()),
     texture_slot_offset(1),
     buffer_slot_offset(1),
     slot_offset(1),
@@ -73,35 +73,35 @@ VulkanBindlessArray::VulkanBindlessArray(VulkanDevice* _device, uint32 _max_size
         return MoerNew(VulkanBuffer)(
             name,
             BufferInfo(bytes, 1, EBufferUsageFlags::UNORDERED_ACCESS),
-            *m_device,
+            *device,
             VulkanBufferAllocationInfo{
                 .vk_usage =
                     usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             }
         );
     };
-    m_index_buffer = create_buffer(
+    index_buffer = create_buffer(
         s_bindless_index_buffer_name, uint64(_max_size) * sizeof(uint32), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
     );
     if (_device->GetDescriptorMode() == VulkanDescriptorMode::Sets)
         return;
-    const uint32 buffer_size = g_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-    const uint32 image_size  = g_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    const uint32 buffer_size = descriptor_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    const uint32 image_size  = descriptor_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
     if (_device->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
-        heap_lease = g_heap.CreateDescriptorBufferLease();
+        heap_lease = descriptor_heap.CreateDescriptorBufferLease();
         try {
             const uint64 buffer_bytes =
-                Moer::AlignUp(uint64(_max_size) * buffer_size, g_heap.GetStorageAlignment());
+                Moer::AlignUp(uint64(_max_size) * buffer_size, descriptor_heap.GetStorageAlignment());
             const uint64 image_bytes =
-                Moer::AlignUp(uint64(_max_size) * image_size, g_heap.GetStorageAlignment());
-            auto offset = g_heap.ReserveDescriptorRange(heap_lease, buffer_bytes + image_bytes);
+                Moer::AlignUp(uint64(_max_size) * image_size, descriptor_heap.GetStorageAlignment());
+            auto offset = descriptor_heap.ReserveDescriptorRange(heap_lease, buffer_bytes + image_bytes);
             if (!offset)
                 throw std::runtime_error("Persistent bindless heap allocation exhausted");
             buffer_descriptors_byte_offset = *offset;
             texture_offset_in_buffer       = *offset + buffer_bytes;
-            heap_buffer                    = g_heap.GetResourceHeapBuffer();
+            heap_buffer                    = descriptor_heap.GetResourceHeapBuffer();
         } catch (...) {
-            g_heap.RecycleDescriptorBufferLease(std::move(heap_lease));
+            descriptor_heap.RecycleDescriptorBufferLease(std::move(heap_lease));
             throw;
         }
         return;
@@ -140,28 +140,28 @@ VulkanBindlessArray::VulkanBindlessArray(VulkanDevice* _device, uint32 _max_size
         table_size(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, table_capacity, image_binding_offset);
     const uint64 image_set_offset = GetBindlessTextureDescriptorOffset(*_device);
     texture_offset_in_buffer      = image_set_offset + image_binding_offset;
-    m_buffer_descriptors          = create_buffer(
+    buffer_descriptors          = create_buffer(
         s_bindless_buffer_descriptors_name,
         buffer_bytes,
         VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
     );
-    m_texture_sampler_descriptors = create_buffer(
+    texture_sampler_descriptors = create_buffer(
         s_bindless_texture_descriptors_name,
         image_set_offset + image_bytes,
         VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT |
             VK_BUFFER_USAGE_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
     );
-    const uint32 sampler_stride = g_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLER);
+    const uint32 sampler_stride = descriptor_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLER);
     Array<byte> sampler_data(VulkanDevice::bindless_sampler_count * sampler_stride);
     for (uint32 i = 0; i < VulkanDevice::bindless_sampler_count; ++i)
-        g_heap.CopyDescriptorToMemory(
+        descriptor_heap.CopyDescriptorToMemory(
             {VK_DESCRIPTOR_TYPE_SAMPLER, i},
             std::span(sampler_data).subspan(i * sampler_stride, sampler_stride)
         );
     CommandList cmd;
     cmd.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const auto sampler_view =
-        m_texture_sampler_descriptors->GetView(g_heap.GetBindlessSamplerBindingOffset(), sampler_data.size());
+        texture_sampler_descriptors->GetView(descriptor_heap.GetBindlessSamplerBindingOffset(), sampler_data.size());
     cmd.CopyFrom(std::span(sampler_data), sampler_view);
     // This is backend-owned descriptor storage. Publish the upload directly
     // to descriptor fetch; app resource dependencies remain the graph's job.
@@ -175,7 +175,7 @@ VulkanBindlessArray::VulkanBindlessArray(VulkanDevice* _device, uint32 _max_size
 }
 
 void VulkanBindlessArray::CreateLegacySets(uint32 max_size) {
-    legacy_sets                    = std::make_unique<LegacyDescriptorSets>(m_device->GetDevice());
+    legacy_sets                    = std::make_unique<LegacyDescriptorSets>(device->GetDevice());
     const VkDescriptorType types[] = {
         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER
     };
@@ -200,7 +200,7 @@ void VulkanBindlessArray::CreateLegacySets(uint32 max_size) {
         info.pNext        = &binding_flags;
         info.bindingCount = 1;
         info.pBindings    = &binding;
-        VK_CHECK_RESULT(vkCreateDescriptorSetLayout(m_device->GetDevice(), &info, nullptr, &layouts[i]));
+        VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device->GetDevice(), &info, nullptr, &layouts[i]));
         sizes[i] = {types[i], counts[i]};
     }
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -208,7 +208,7 @@ void VulkanBindlessArray::CreateLegacySets(uint32 max_size) {
     pool.maxSets       = 3;
     pool.poolSizeCount = 3;
     pool.pPoolSizes    = sizes;
-    VK_CHECK_RESULT(vkCreateDescriptorPool(m_device->GetDevice(), &pool, nullptr, &legacy_sets->pool));
+    VK_CHECK_RESULT(vkCreateDescriptorPool(device->GetDevice(), &pool, nullptr, &legacy_sets->pool));
     VkDescriptorSetVariableDescriptorCountAllocateInfo variable{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO
     };
@@ -219,16 +219,16 @@ void VulkanBindlessArray::CreateLegacySets(uint32 max_size) {
     allocate.descriptorPool     = legacy_sets->pool;
     allocate.descriptorSetCount = 3;
     allocate.pSetLayouts        = layouts;
-    VK_CHECK_RESULT(vkAllocateDescriptorSets(m_device->GetDevice(), &allocate, legacy_sets->sets));
+    VK_CHECK_RESULT(vkAllocateDescriptorSets(device->GetDevice(), &allocate, legacy_sets->sets));
     Array<VkDescriptorImageInfo> samplers(counts[2]);
     for (uint32 i = 0; i < counts[2]; ++i)
-        samplers[i].sampler = m_device->GetImmutableSamplers()[i < m_device->ImmutableSamplerCount() ? i : 0];
+        samplers[i].sampler = device->GetImmutableSamplers()[i < device->ImmutableSamplerCount() ? i : 0];
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet          = legacy_sets->sets[2];
     write.descriptorCount = counts[2];
     write.descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLER;
     write.pImageInfo      = samplers.data();
-    vkUpdateDescriptorSets(m_device->GetDevice(), 1, &write, 0, nullptr);
+    vkUpdateDescriptorSets(device->GetDevice(), 1, &write, 0, nullptr);
 }
 
 VkDescriptorSet VulkanBindlessArray::GetLegacySet(VkDescriptorType type) const {
@@ -239,23 +239,23 @@ VkDescriptorSet VulkanBindlessArray::GetLegacySet(VkDescriptorType type) const {
 }
 
 VkAccessFlags2 VulkanBindlessArray::GetDescriptorReadAccess() const {
-    return m_device->GetDescriptorMode() == VulkanDescriptorMode::Heap ?
+    return device->GetDescriptorMode() == VulkanDescriptorMode::Heap ?
                VK_ACCESS_2_RESOURCE_HEAP_READ_BIT_EXT :
                VK_ACCESS_2_DESCRIPTOR_BUFFER_READ_BIT_EXT;
 }
 
-static uint32 SamplerToIndex(const Sampler& _samp) {
-    uint32 idx = uint32(_samp.filter) + uint32(_samp.address_mode) * uint32(SF_Num) +
-                 uint32(_samp.compare_function) * uint32(SAM_Num) * uint32(SF_Num);
+static uint32 SamplerToIndex(const Sampler& samp) {
+    uint32 idx = uint32(samp.filter) + uint32(samp.address_mode) * uint32(SF_Num) +
+                 uint32(samp.compare_function) * uint32(SAM_Num) * uint32(SF_Num);
     return idx;
 }
 
-static bool RangeOverlap(uint32 _a_start, uint32 _a_count, uint32 _b_start, uint32 _b_count) {
+static bool RangeOverlap(uint32 a_start, uint32 _a_count, uint32 b_start, uint32 _b_count) {
     uint32 a_count = _a_count == 0 ? 1u : _a_count;
     uint32 b_count = _b_count == 0 ? 1u : _b_count;
-    uint32 a_end   = _a_start + a_count;
-    uint32 b_end   = _b_start + b_count;
-    return _a_start < b_end && _b_start < a_end;
+    uint32 a_end   = a_start + a_count;
+    uint32 b_end   = b_start + b_count;
+    return a_start < b_end && b_start < a_end;
 }
 
 void VulkanBindlessArray::TrackResource(RHIResource* _resource) {
@@ -273,8 +273,8 @@ void VulkanBindlessArray::TrackResource(RHIResource* _resource) {
     ++resource->second.count;
 }
 
-void VulkanBindlessArray::UntrackResource(uint64 _handle) {
-    const auto resource = resource_allocation_counts.find(_handle);
+void VulkanBindlessArray::UntrackResource(uint64 handle) {
+    const auto resource = resource_allocation_counts.find(handle);
     if (resource == resource_allocation_counts.end() || resource->second.count == 0) {
         throw std::runtime_error("cannot untrack an unknown bindless resource");
     }
@@ -285,23 +285,23 @@ void VulkanBindlessArray::UntrackResource(uint64 _handle) {
     }
 }
 
-void VulkanBindlessArray::TrackTextureView(uint32 _array_idx, const TextureView& _view) {
-    if (_array_idx >= texture_view_infos.size()) {
+void VulkanBindlessArray::TrackTextureView(uint32 array_idx, const TextureView& view) {
+    if (array_idx >= texture_view_infos.size()) {
         throw std::runtime_error("bindless texture view slot is outside capacity");
     }
-    UntrackTextureView(_array_idx);
-    auto*  vk_texture  = ResourceCast(_view.texture);
+    UntrackTextureView(array_idx);
+    auto*  vk_texture  = ResourceCast(view.texture);
     uint64 texture_ptr = uint64(vk_texture);
     if (texture_ptr == 0) {
         return;
     }
     ValidateSubresourceRange(
-        _view.texture, _view.mip_level, _view.num_mips, _view.array_layer, _view.num_array
+        view.texture, view.mip_level, view.num_mips, view.array_layer, view.num_array
     );
     TextureSubresourceKeyT<VulkanTexture> key{
-        vk_texture, _view.mip_level, _view.num_mips, _view.array_layer, _view.num_array
+        vk_texture, view.mip_level, view.num_mips, view.array_layer, view.num_array
     };
-    texture_view_infos[_array_idx] = key;
+    texture_view_infos[array_idx] = key;
     uint32& ref_count              = texture_view_ref_counts[texture_ptr][key];
     if (ref_count == std::numeric_limits<uint32>::max()) {
         throw std::runtime_error("bindless texture view reference count overflow");
@@ -309,11 +309,11 @@ void VulkanBindlessArray::TrackTextureView(uint32 _array_idx, const TextureView&
     ++ref_count;
 }
 
-void VulkanBindlessArray::UntrackTextureView(uint32 _array_idx) {
-    if (_array_idx >= texture_view_infos.size()) {
+void VulkanBindlessArray::UntrackTextureView(uint32 array_idx) {
+    if (array_idx >= texture_view_infos.size()) {
         return;
     }
-    const auto key = texture_view_infos[_array_idx];
+    const auto key = texture_view_infos[array_idx];
     if (key.texture == nullptr) {
         return;
     }
@@ -334,7 +334,7 @@ void VulkanBindlessArray::UntrackTextureView(uint32 _array_idx) {
     } else {
         --view->second;
     }
-    texture_view_infos[_array_idx] = {};
+    texture_view_infos[array_idx] = {};
 }
 
 std::array<uint32, 3> VulkanBindlessArray::SnapshotPendingUpdates() {
@@ -406,16 +406,16 @@ uint32 VulkanBindlessArray::WriteDescriptorUpdate(
     native_write.pImageInfo      = &native_image;
     // Slots are unpublished until the GPU index-table update; retirement
     // prevents overwriting descriptors still reachable by earlier draws.
-    vkUpdateDescriptorSets(m_device->GetDevice(), 1, &native_write, 0, nullptr);
-    if (m_device->GetDescriptorMode() != VulkanDescriptorMode::Sets) {
+    vkUpdateDescriptorSets(device->GetDevice(), 1, &native_write, 0, nullptr);
+    if (device->GetDescriptorMode() != VulkanDescriptorMode::Sets) {
         const auto descriptor =
-            g_heap.GetOrCreateImageDescriptor(&view, native_image.imageLayout);
-        g_heap.CopyDescriptorToMemory(
+            descriptor_heap.GetOrCreateImageDescriptor(&view, native_image.imageLayout);
+        descriptor_heap.CopyDescriptorToMemory(
             descriptor,
             descriptor_data
         );
     }
-    return (m_device->GetSamplerIndex(update.sampler) & 0xff) | (update.slot & 0xffffff) << 8;
+    return (device->GetSamplerIndex(update.sampler) & 0xff) | (update.slot & 0xffffff) << 8;
 }
 
 uint32 VulkanBindlessArray::WriteDescriptorUpdate(
@@ -443,11 +443,11 @@ uint32 VulkanBindlessArray::WriteDescriptorUpdate(
     native_write.descriptorCount = 1;
     native_write.descriptorType  = type;
     native_write.pBufferInfo     = &native_buffer;
-    vkUpdateDescriptorSets(m_device->GetDevice(), 1, &native_write, 0, nullptr);
-    if (m_device->GetDescriptorMode() != VulkanDescriptorMode::Sets) {
+    vkUpdateDescriptorSets(device->GetDevice(), 1, &native_write, 0, nullptr);
+    if (device->GetDescriptorMode() != VulkanDescriptorMode::Sets) {
         const auto descriptor =
-            g_heap.GetOrCreateBufferDescriptor(vk_buffer->GetView(update.format), type);
-        g_heap.CopyDescriptorToMemory(
+            descriptor_heap.GetOrCreateBufferDescriptor(vk_buffer->GetView(update.format), type);
+        descriptor_heap.CopyDescriptorToMemory(
             descriptor,
             descriptor_data
         );
@@ -456,9 +456,9 @@ uint32 VulkanBindlessArray::WriteDescriptorUpdate(
 }
 
 UniquePtr<Command> VulkanBindlessArray::CreateUpdateCommand() {
-    std::unique_lock lock(mtx);
-    const uint64 texture_stride = g_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
-    const uint64 buffer_stride = g_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    std::unique_lock lock(slot_mutex);
+    const uint64 texture_stride = descriptor_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    const uint64 buffer_stride = descriptor_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
     const auto [array_count, texture_count, buffer_count] = SnapshotPendingUpdates();
 
     Array<std::pair<uint32, uint32>> array_indices(array_count);
@@ -490,13 +490,13 @@ UniquePtr<Command> VulkanBindlessArray::CreateUpdateCommand() {
             }
         }, update);
     }
-    if (m_device->GetDescriptorMode() == VulkanDescriptorMode::Sets) {
+    if (device->GetDescriptorMode() == VulkanDescriptorMode::Sets) {
         texture_indices.clear();
         texture_data.clear();
         buffer_indices.clear();
         buffer_data.clear();
     }
-    temp_slot_to_cmd.clear();
+    pending_slot_to_update_index.clear();
     auto command = MakeUnique<UpdateBindlessArrayCmd>(
         this, std::move(update_cmds), std::move(array_data), std::move(array_indices),
         std::move(buffer_data), std::move(buffer_indices), std::move(texture_data), std::move(texture_indices)
@@ -505,8 +505,8 @@ UniquePtr<Command> VulkanBindlessArray::CreateUpdateCommand() {
     return command;
 }
 
-uint32 VulkanBindlessArray::AllocateTexture(const TextureView& _texture, Sampler _sampler) {
-    std::unique_lock<std::mutex> lk(mtx);
+uint32 VulkanBindlessArray::AllocateTexture(const TextureView& texture, Sampler sampler) {
+    std::unique_lock<std::mutex> lk(slot_mutex);
     const uint32                 capacity              = static_cast<uint32>(bindings.size());
     const uint32                 reused_array_slot     = PopFreeSlot(free_slots);
     const uint32                 reused_texture_slot   = PopFreeSlot(free_texture_slots);
@@ -544,30 +544,30 @@ uint32 VulkanBindlessArray::AllocateTexture(const TextureView& _texture, Sampler
 
     update_cmds.emplace_back(
         TextureUpdateInfo{
-            _texture.texture,
-            _sampler,
-            _texture.format,
+            texture.texture,
+            sampler,
+            texture.format,
             slot_idx,
             texture_slot,
-            _texture.mip_level,
-            _texture.num_mips,
-            _texture.array_layer,
-            _texture.num_array,
+            texture.mip_level,
+            texture.num_mips,
+            texture.array_layer,
+            texture.num_array,
             array_generation,
             texture_generation,
             0,
             false
         }
     );
-    temp_slot_to_cmd[slot_idx] = update_cmds.size() - 1;
+    pending_slot_to_update_index[slot_idx] = update_cmds.size() - 1;
     // textures_allocated.emplace_back(_texture.texture, _sampler, _texture.format, slot_idx, texture_slot, _texture.mip_level, _texture.num_mips);
-    TrackResource(_texture.texture);
-    TrackTextureView(slot_idx, _texture);
+    TrackResource(texture.texture);
+    TrackTextureView(slot_idx, texture);
     return slot_idx;
 }
 
-uint32 VulkanBindlessArray::AllocateBuffer(BufferView _buffer) {
-    std::unique_lock<std::mutex> lk(mtx);
+uint32 VulkanBindlessArray::AllocateBuffer(BufferView buffer) {
+    std::unique_lock<std::mutex> lk(slot_mutex);
     const uint32                 capacity              = static_cast<uint32>(bindings.size());
     const uint32                 reused_array_slot     = PopFreeSlot(free_slots);
     const uint32                 reused_buffer_slot    = PopFreeSlot(free_buffer_slots);
@@ -604,42 +604,42 @@ uint32 VulkanBindlessArray::AllocateBuffer(BufferView _buffer) {
     buffer_slot_claim_tokens[buffer_slot] = 0;
     update_cmds.emplace_back(
         BufferUpdateInfo{
-            _buffer.buffer,
+            buffer.buffer,
             slot_idx,
             buffer_slot,
-            _buffer.format,
+            buffer.format,
             array_generation,
             buffer_generation,
             0,
             false
         }
     );
-    temp_slot_to_cmd[slot_idx] = update_cmds.size() - 1;
+    pending_slot_to_update_index[slot_idx] = update_cmds.size() - 1;
     // buffers_allocated.emplace_back(_buffer.buffer, slot_idx, buffer_slot);
-    TrackResource(_buffer.buffer);
+    TrackResource(buffer.buffer);
     return slot_idx;
 }
 static const Sampler s_spl = {ESamplerFilter::SF_LINEAR, SAM_CLAMP_TO_BORDER};
-void VulkanBindlessArray::UnbindTexture(uint32 _array_idx) {
-    UnbindSlot(_array_idx);
+void VulkanBindlessArray::UnbindTexture(uint32 array_idx) {
+    UnbindSlot(array_idx);
 }
 
-void VulkanBindlessArray::UnbindBuffer(uint32 _array_idx) {
-    UnbindSlot(_array_idx);
+void VulkanBindlessArray::UnbindBuffer(uint32 array_idx) {
+    UnbindSlot(array_idx);
 }
 
-void VulkanBindlessArray::UnbindSlot(uint32 _array_idx) {
-    std::unique_lock lock(mtx);
+void VulkanBindlessArray::UnbindSlot(uint32 array_idx) {
+    std::unique_lock lock(slot_mutex);
     // An uncaptured update can be cancelled immediately. Captured updates keep
     // their generation/token claims until the existing Completion path retires them.
-    if (auto iter = temp_slot_to_cmd.find(_array_idx); iter != temp_slot_to_cmd.end()) {
+    if (auto iter = pending_slot_to_update_index.find(array_idx); iter != pending_slot_to_update_index.end()) {
         std::visit([&](const auto& command) {
             using Update = std::decay_t<decltype(command)>;
             if constexpr (!std::is_same_v<Update, InvalidUpdateInfo>) {
                 constexpr bool texture = std::is_same_v<Update, TextureUpdateInfo>;
                 const std::string_view kind = texture ? "texture" : "buffer";
                 if (command.free) {
-                    LOG_WARNING("Bindless {} release is already pending, array index: {}", kind, _array_idx);
+                    LOG_WARNING("Bindless {} release is already pending, array index: {}", kind, array_idx);
                     return;
                 }
                 auto& generations = texture ? texture_slot_generations : buffer_slot_generations;
@@ -665,24 +665,24 @@ void VulkanBindlessArray::UnbindSlot(uint32 _array_idx) {
                 }();
                 UntrackResource(resource);
                 if constexpr (texture) {
-                    UntrackTextureView(_array_idx);
+                    UntrackTextureView(array_idx);
                 }
                 free_slots.push_back(command.array_idx);
                 free_descriptors.push_back(command.slot);
-                update_cmds[iter->second] = InvalidUpdateInfo{_array_idx};
-                LOG_DEBUG("Cancelled a pending bindless {} allocation before submission, array index: {}", kind, _array_idx);
+                update_cmds[iter->second] = InvalidUpdateInfo{array_idx};
+                LOG_DEBUG("Cancelled a pending bindless {} allocation before submission, array index: {}", kind, array_idx);
             }
         }, update_cmds[iter->second]);
         return;
     }
 
-    if (_array_idx >= bindings.size()) {
-        LOG_WARNING("You are releasing an out-of-range bindless resource, array index: {}", _array_idx);
+    if (array_idx >= bindings.size()) {
+        LOG_WARNING("You are releasing an out-of-range bindless resource, array index: {}", array_idx);
         return;
     }
-    const auto& binding = bindings[_array_idx];
+    const auto& binding = bindings[array_idx];
     if (binding.resource == nullptr) {
-        LOG_WARNING("You are releasing an empty bindless resource slot, array index: {}", _array_idx);
+        LOG_WARNING("You are releasing an empty bindless resource slot, array index: {}", array_idx);
         return;
     }
     if (binding.IsTexture()) {
@@ -691,13 +691,13 @@ void VulkanBindlessArray::UnbindSlot(uint32 _array_idx) {
                 TextureRef(static_cast<Texture*>(binding.resource)),
                 s_spl,
                 PF_UNDEFINED,
-                _array_idx,
+                array_idx,
                 binding.descriptor_slot,
                 0,
                 0,
                 0,
                 0,
-                array_slot_generations[_array_idx],
+                array_slot_generations[array_idx],
                 texture_slot_generations[binding.descriptor_slot],
                 0,
                 true
@@ -707,26 +707,26 @@ void VulkanBindlessArray::UnbindSlot(uint32 _array_idx) {
         update_cmds.emplace_back(
             BufferUpdateInfo{
                 BufferRef(static_cast<Buffer*>(binding.resource)),
-                _array_idx,
+                array_idx,
                 binding.descriptor_slot,
                 PF_UNDEFINED,
-                array_slot_generations[_array_idx],
+                array_slot_generations[array_idx],
                 buffer_slot_generations[binding.descriptor_slot],
                 0,
                 true
             }
         );
     } else {
-        LOG_WARNING("You are releasing an empty bindless resource slot, array index: {}", _array_idx);
+        LOG_WARNING("You are releasing an empty bindless resource slot, array index: {}", array_idx);
         return;
     }
-    temp_slot_to_cmd[_array_idx] = update_cmds.size() - 1;
+    pending_slot_to_update_index[array_idx] = update_cmds.size() - 1;
 }
 
 
 VulkanBindlessArray::~VulkanBindlessArray() {
     if (heap_lease)
-        g_heap.RecycleDescriptorBufferLease(std::move(heap_lease));
+        descriptor_heap.RecycleDescriptorBufferLease(std::move(heap_lease));
 }
 
 } // namespace Moer::Render

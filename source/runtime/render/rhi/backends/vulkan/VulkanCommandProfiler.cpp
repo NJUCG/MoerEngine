@@ -8,12 +8,12 @@
 
 namespace Moer::Render {
 
-VulkanTimestampProfiler::VulkanTimestampProfiler(VkNativeQueryPool& _pool) : timestamp_pool(_pool) {
+VulkanTimestampProfiler::VulkanTimestampProfiler(VulkanNativeQueryPool& pool) : timestamp_pool(pool) {
 
     timestamp_period = timestamp_pool.GetDevice().GetCoreProperties().core_1_0.limits.timestampPeriod;
     name2sample.reserve(100);
 }
-void VulkanTimestampProfiler::CollectProfiling(VkCommandBuffer _cb) {
+void VulkanTimestampProfiler::CollectProfiling(VkCommandBuffer cb) {
     bool b_any_query_used = queries_used[cur_frame].any();
     if (b_any_query_used) {
         VkResult result = vkGetQueryPoolResults(
@@ -55,7 +55,7 @@ void VulkanTimestampProfiler::CollectProfiling(VkCommandBuffer _cb) {
     }
 
     vkCmdResetQueryPool(
-        _cb,
+        cb,
         timestamp_pool.GetHandle(),
         s_max_num_profiler_queries_per_frame * cur_frame,
         s_max_num_profiler_queries_per_frame
@@ -81,31 +81,31 @@ int VulkanTimestampProfiler::GetQueryStorageIndex(std::string_view _name) {
 }
 
 void VulkanTimestampProfiler::BeginProfilerSession(
-    VulkanCommandList&      _cmd_list,
-    std::string_view        _name,
-    VkPipelineStageFlagBits _stage
+    VulkanCommandList&      cmd_list,
+    std::string_view        name,
+    VkPipelineStageFlagBits stage
 ) {
-    const int storage_index = GetQueryStorageIndex(_name);
+    const int storage_index = GetQueryStorageIndex(name);
     if (storage_index < 0) {
         return;
     }
     uint32 idx = storage_index * 2 + 0 + cur_frame * s_max_num_profiler_queries_per_frame;
-    vkCmdWriteTimestamp(_cmd_list.GetHandle(), _stage, timestamp_pool.GetHandle(), idx);
+    vkCmdWriteTimestamp(cmd_list.GetHandle(), stage, timestamp_pool.GetHandle(), idx);
     SetQueryUsed(idx);
     assert(IsQueryUsed(idx + 1) == false && "Query already used");
 }
 
 void VulkanTimestampProfiler::EndProfilerSession(
-    VulkanCommandList&      _cmd_list,
-    std::string_view        _name,
-    VkPipelineStageFlagBits _stage
+    VulkanCommandList&      cmd_list,
+    std::string_view        name,
+    VkPipelineStageFlagBits stage
 ) {
-    const int storage_index = GetQueryStorageIndex(_name);
+    const int storage_index = GetQueryStorageIndex(name);
     if (storage_index < 0) {
         return;
     }
     uint32 idx = storage_index * 2 + 1 + cur_frame * s_max_num_profiler_queries_per_frame;
-    vkCmdWriteTimestamp(_cmd_list.GetHandle(), _stage, timestamp_pool.GetHandle(), idx);
+    vkCmdWriteTimestamp(cmd_list.GetHandle(), stage, timestamp_pool.GetHandle(), idx);
     SetQueryUsed(idx);
     assert(IsQueryUsed(idx - 1) == true && "Query not used");
 }
@@ -142,15 +142,15 @@ void VulkanCommandProfiler::ResetSplitFrame() noexcept {
     split_frame = {};
 }
 
-void VulkanCommandProfiler::FinishRecording(const CmdSubmit& _submit, double _elapsed_ms) noexcept {
-    if (_submit.cmds.empty()) {
+void VulkanCommandProfiler::FinishRecording(const CmdSubmit& submit, double elapsed_ms) noexcept {
+    if (submit.cmds.empty()) {
         return;
     }
     try {
-        if (_submit.ProfilingPhase() == ERHIProfilingPhase::Complete) {
-            storage.RegisterCpuTimestamp("Queue Execution", _elapsed_ms);
+        if (submit.ProfilingPhase() == ERHIProfilingPhase::Complete) {
+            storage.RegisterCpuTimestamp("Queue Execution", elapsed_ms);
             storage.AdvanceFrame();
-        } else if (_submit.EndsProfilingFrame()) {
+        } else if (submit.EndsProfilingFrame()) {
             EndSplitFrame();
         }
     } catch (...) {

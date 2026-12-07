@@ -29,13 +29,13 @@ class RENDER_API ExternalCpuJoinPool {
 public:
     using Job = std::function<void()>;
 
-    explicit ExternalCpuJoinPool(uint32 _worker_count);
+    explicit ExternalCpuJoinPool(uint32 worker_count);
     ~ExternalCpuJoinPool();
 
     ExternalCpuJoinPool(const ExternalCpuJoinPool&)            = delete;
     ExternalCpuJoinPool& operator=(const ExternalCpuJoinPool&) = delete;
 
-    ExternalJoinResult RunAndWait(std::span<const Job> _jobs);
+    ExternalJoinResult RunAndWait(std::span<const Job> jobs);
     void               StopAndDrain() noexcept;
 
     uint32 WorkerCount() const noexcept {

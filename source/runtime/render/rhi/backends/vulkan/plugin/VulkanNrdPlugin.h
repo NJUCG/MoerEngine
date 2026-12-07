@@ -9,25 +9,25 @@ class VulkanDevice;
 
 namespace Moer::Render::Ext {
 
-class VkNRDPlugin : public NRDPlugin {
+class VulkanNrdPlugin : public NRDPlugin {
 public:
-    VkNRDPlugin(VulkanDevice* _device) : m_device(_device) {}
-    ~VkNRDPlugin() = default;
+    VulkanNrdPlugin(VulkanDevice* device) : device(device) {}
+    ~VulkanNrdPlugin() = default;
 
     SharedPtr<NRDInterface> CreateInterface(
-        uint8  _max_frame_in_flight = 0,
-        uint16 _frame_width         = 0,
-        uint16 _frame_height        = 0
+        uint8  max_frame_in_flight = 0,
+        uint16 frame_width         = 0,
+        uint16 frame_height        = 0
     ) override;
 
     SharedPtr<NRDInterface> RecreateInterface(
         SharedPtr<NRDInterface> _interface,
-        uint16                  _frame_width  = 0,
-        uint16                  _frame_height = 0
+        uint16                  frame_width  = 0,
+        uint16                  frame_height = 0
     ) override;
 
 private:
-    VulkanDevice* m_device;
+    VulkanDevice* device;
 };
 
 }; // namespace Moer::Render::Ext

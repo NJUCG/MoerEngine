@@ -43,13 +43,13 @@ struct BarrierState {
 
     auto operator<=>(const BarrierState&) const = default;
 
-    static BarrierState Buffer(ERHIPipelineStageFlags _stage, ERHIAccessFlags _access) {
-        return {.stage = _stage, .access = _access};
+    static BarrierState Buffer(ERHIPipelineStageFlags stage, ERHIAccessFlags access) {
+        return {.stage = stage, .access = access};
     }
 
     static BarrierState
-    Texture(ERHIPipelineStageFlags _stage, ERHIAccessFlags _access, ETextureLayout _layout) {
-        return {.stage = _stage, .access = _access, .texture_layout = _layout};
+    Texture(ERHIPipelineStageFlags stage, ERHIAccessFlags access, ETextureLayout layout) {
+        return {.stage = stage, .access = access, .texture_layout = layout};
     }
 };
 
@@ -94,20 +94,20 @@ struct BarrierQueueTransfer {
     bool external{false};
 
     [[nodiscard]] static constexpr BarrierQueueTransfer
-    Release(EQueueType _src_queue, EQueueType _dst_queue) {
+    Release(EQueueType src_queue, EQueueType dst_queue) {
         return {
             .phase     = EBarrierQueueTransferPhase::Release,
-            .src_queue = _src_queue,
-            .dst_queue = _dst_queue,
+            .src_queue = src_queue,
+            .dst_queue = dst_queue,
         };
     }
 
     [[nodiscard]] static constexpr BarrierQueueTransfer
-    Acquire(EQueueType _src_queue, EQueueType _dst_queue) {
+    Acquire(EQueueType src_queue, EQueueType dst_queue) {
         return {
             .phase     = EBarrierQueueTransferPhase::Acquire,
-            .src_queue = _src_queue,
-            .dst_queue = _dst_queue,
+            .src_queue = src_queue,
+            .dst_queue = dst_queue,
         };
     }
 
@@ -137,25 +137,25 @@ struct BarrierCreateInfo {
     bool publish_external_state{false};
 
     static BarrierCreateInfo Transition(
-        TextureView         _texture,
-        BarrierState        _src_state,
-        BarrierState        _dst_state,
-        ETextureAspectFlags _texture_aspects
+        TextureView         texture,
+        BarrierState        src_state,
+        BarrierState        dst_state,
+        ETextureAspectFlags texture_aspects
     ) {
         return {
-            .resource        = _texture,
-            .src_state       = _src_state,
-            .dst_state       = _dst_state,
-            .texture_aspects = _texture_aspects,
+            .resource        = texture,
+            .src_state       = src_state,
+            .dst_state       = dst_state,
+            .texture_aspects = texture_aspects,
         };
     }
 
     static BarrierCreateInfo
-    Transition(BufferView _buffer, BarrierState _src_state, BarrierState _dst_state) {
+    Transition(BufferView buffer, BarrierState src_state, BarrierState dst_state) {
         return {
-            .resource  = _buffer,
-            .src_state = _src_state,
-            .dst_state = _dst_state,
+            .resource  = buffer,
+            .src_state = src_state,
+            .dst_state = dst_state,
         };
     }
 };

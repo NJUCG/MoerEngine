@@ -18,7 +18,7 @@ struct VulkanBarrierBatch {
         return buffer_barriers.empty() && texture_barriers.empty() && memory_barriers.empty();
     }
 
-    void Record(VulkanCommandList& _cmd_list) const;
+    void Record(VulkanCommandList& cmd_list) const;
 };
 
 template<typename TTexture>
@@ -74,33 +74,33 @@ template<typename TTexture>
 class VulkanBarrierRecorder {
 public:
     void Append(
-        VulkanBuffer*              _buffer,
-        uint64                     _offset,
-        uint64                     _byte_size,
-        EBarrierQueueTransferPhase _phase,
-        uint32                     _src_queue_family,
-        uint32                     _dst_queue_family,
-        VkPipelineStageFlags2      _src_stage,
-        VkAccessFlags2             _src_access,
-        VkPipelineStageFlags2      _dst_stage,
-        VkAccessFlags2             _dst_access
+        VulkanBuffer*              buffer,
+        uint64                     offset,
+        uint64                     byte_size,
+        EBarrierQueueTransferPhase phase,
+        uint32                     src_queue_family,
+        uint32                     dst_queue_family,
+        VkPipelineStageFlags2      src_stage,
+        VkAccessFlags2             src_access,
+        VkPipelineStageFlags2      dst_stage,
+        VkAccessFlags2             dst_access
     );
     void Append(
-        VulkanTexture*             _texture,
-        VkImageAspectFlags         _aspects,
-        uint8                      _mip_level,
-        uint8                      _mip_count,
-        uint8                      _array_layer,
-        uint8                      _array_count,
-        EBarrierQueueTransferPhase _phase,
-        uint32                     _src_queue_family,
-        uint32                     _dst_queue_family,
-        VkPipelineStageFlags2      _src_stage,
-        VkAccessFlags2             _src_access,
-        VkImageLayout              _src_layout,
-        VkPipelineStageFlags2      _dst_stage,
-        VkAccessFlags2             _dst_access,
-        VkImageLayout              _dst_layout
+        VulkanTexture*             texture,
+        VkImageAspectFlags         aspects,
+        uint8                      mip_level,
+        uint8                      mip_count,
+        uint8                      array_layer,
+        uint8                      array_count,
+        EBarrierQueueTransferPhase phase,
+        uint32                     src_queue_family,
+        uint32                     dst_queue_family,
+        VkPipelineStageFlags2      src_stage,
+        VkAccessFlags2             src_access,
+        VkImageLayout              src_layout,
+        VkPipelineStageFlags2      dst_stage,
+        VkAccessFlags2             dst_access,
+        VkImageLayout              dst_layout
     );
 
     void Flush(VulkanCommandList& commands);
