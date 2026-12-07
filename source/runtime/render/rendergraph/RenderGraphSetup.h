@@ -168,41 +168,22 @@ private:
 };
 
 template<typename Input, typename Prepare>
-    requires std::invocable<
-                 std::decay_t<Prepare>&,
-                 const std::decay_t<Input>&> &&
-             (!std::is_void_v<RGSetupResult<Input, Prepare>>) &&
-             (!std::is_reference_v<
-                 std::invoke_result_t<
-                     std::decay_t<Prepare>&,
-                     const std::decay_t<Input>&>>) &&
-             std::move_constructible<RGSetupResult<Input, Prepare>> &&
-             std::constructible_from<std::decay_t<Input>, Input&&> &&
-             std::constructible_from<std::decay_t<Prepare>, Prepare&&>
+    requires RGSetupCallable<Input, Prepare>
 auto RenderGraph::AddSetupPass(
-    std::string_view name,
-    Input&&          immutable_input,
-    Prepare&&        prepare,
+    std::string_view                 name,
+    Input&&                          immutable_input,
+    Prepare&&                        prepare,
     std::span<const SetupPassHandle> dependencies,
-    SetupPassSafety  safety
+    SetupPassSafety                  safety
 ) -> RGPreparedValue<RGSetupResult<Input, Prepare>> {
     using InputType   = std::decay_t<Input>;
     using PrepareType = std::decay_t<Prepare>;
     using ResultType  = RGSetupResult<Input, Prepare>;
     using StateType   = Detail::RGSetupState<ResultType>;
 
-    if constexpr (std::is_pointer_v<PrepareType>) {
-        if (prepare == nullptr) {
-            RegisterSetupPass(name, dependencies, safety, {}, {}, {});
-            return {};
-        }
-    } else if constexpr (requires(const PrepareType& candidate) {
-                             { candidate.operator bool() } -> std::same_as<bool>;
-                         }) {
-        if (!prepare.operator bool()) {
-            RegisterSetupPass(name, dependencies, safety, {}, {}, {});
-            return {};
-        }
+    if (Detail::IsNullCallable(prepare)) {
+        RegisterSetupPass(name, dependencies, safety, {}, {}, {});
+        return {};
     }
 
     auto state = std::make_shared<StateType>();

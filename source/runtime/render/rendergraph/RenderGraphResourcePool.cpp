@@ -200,32 +200,36 @@ RenderGraphResourcePool& RenderGraphResourcePool::Global() {
 }
 
 TextureRef RenderGraphResourcePool::AcquireTexture(
-    std::string_view               name,
+    std::string_view              name,
     const RGTransientTextureDesc& desc
 ) {
     if (!desc.IsValid()) {
         throw std::invalid_argument("invalid transient texture descriptor");
     }
     std::lock_guard lock(mutex);
-    return AcquireTextureLocked(name, desc);
+    return AcquireLocked(textures, texture_factory, ValidateTextureResult, name, desc);
 }
 
 BufferRef RenderGraphResourcePool::AcquireBuffer(
-    std::string_view              name,
+    std::string_view             name,
     const RGTransientBufferDesc& desc
 ) {
     if (!desc.IsValid()) {
         throw std::invalid_argument("invalid transient buffer descriptor");
     }
     std::lock_guard lock(mutex);
-    return AcquireBufferLocked(name, desc);
+    return AcquireLocked(buffers, buffer_factory, ValidateBufferResult, name, desc);
 }
 
-TextureRef RenderGraphResourcePool::AcquireTextureLocked(
-    std::string_view               name,
-    const RGTransientTextureDesc& desc
+template<typename Desc, typename Ref, typename Factory, typename Validator>
+Ref RenderGraphResourcePool::AcquireLocked(
+    std::vector<PoolEntry<Desc, Ref>>& entries,
+    const Factory&                     factory,
+    Validator&&                        validate,
+    std::string_view                   name,
+    const Desc&                        desc
 ) {
-    for (auto& entry : textures) {
+    for (auto& entry : entries) {
         if (entry.resource.IsValid() && entry.resource->IsUniquelyReferenced() &&
             entry.desc == desc) {
             entry.idle_frames = 0;
@@ -234,49 +238,38 @@ TextureRef RenderGraphResourcePool::AcquireTextureLocked(
         }
     }
 
-    TextureRef resource = texture_factory(name, desc);
-    ValidateTextureResult(desc, resource);
-    textures.push_back(TextureEntry{.desc = desc, .resource = resource});
+    Ref resource = factory(name, desc);
+    validate(desc, resource);
+    entries.push_back(PoolEntry<Desc, Ref>{.desc = desc, .resource = resource});
     return resource;
 }
 
-BufferRef RenderGraphResourcePool::AcquireBufferLocked(
-    std::string_view              name,
-    const RGTransientBufferDesc& desc
-) {
-    for (auto& entry : buffers) {
-        if (entry.resource.IsValid() && entry.resource->IsUniquelyReferenced() &&
-            entry.desc == desc) {
+template<typename Desc, typename Ref>
+void RenderGraphResourcePool::TickEntries(std::vector<PoolEntry<Desc, Ref>>& entries) {
+    std::erase_if(entries, [&](PoolEntry<Desc, Ref>& entry) {
+        if (!entry.resource.IsValid() || !entry.resource->IsUniquelyReferenced()) {
             entry.idle_frames = 0;
-            entry.resource->SetName(name);
-            return entry.resource;
+            return false;
         }
-    }
+        return ++entry.idle_frames > retire_after_idle_frames;
+    });
+}
 
-    BufferRef resource = buffer_factory(name, desc);
-    ValidateBufferResult(desc, resource);
-    buffers.push_back(BufferEntry{.desc = desc, .resource = resource});
-    return resource;
+template<typename Desc, typename Ref>
+uint32 RenderGraphResourcePool::CountAvailable(const std::vector<PoolEntry<Desc, Ref>>& entries) {
+    return static_cast<uint32>(std::count_if(
+        entries.begin(),
+        entries.end(),
+        [](const PoolEntry<Desc, Ref>& entry) {
+            return entry.resource.IsValid() && entry.resource->IsUniquelyReferenced();
+        }
+    ));
 }
 
 void RenderGraphResourcePool::Tick() {
     std::lock_guard lock(mutex);
-    std::erase_if(textures, [&](TextureEntry& entry) {
-        if (!entry.resource.IsValid() ||
-            !entry.resource->IsUniquelyReferenced()) {
-            entry.idle_frames = 0;
-            return false;
-        }
-        return ++entry.idle_frames > retire_after_idle_frames;
-    });
-    std::erase_if(buffers, [&](BufferEntry& entry) {
-        if (!entry.resource.IsValid() ||
-            !entry.resource->IsUniquelyReferenced()) {
-            entry.idle_frames = 0;
-            return false;
-        }
-        return ++entry.idle_frames > retire_after_idle_frames;
-    });
+    TickEntries(textures);
+    TickEntries(buffers);
 }
 
 void RenderGraphResourcePool::Reset() {
@@ -297,26 +290,12 @@ uint32 RenderGraphResourcePool::BufferCount() const {
 
 uint32 RenderGraphResourcePool::AvailableTextureCount() const {
     std::lock_guard lock(mutex);
-    return static_cast<uint32>(std::count_if(
-        textures.begin(),
-        textures.end(),
-        [](const TextureEntry& entry) {
-            return entry.resource.IsValid() &&
-                   entry.resource->IsUniquelyReferenced();
-        }
-    ));
+    return CountAvailable(textures);
 }
 
 uint32 RenderGraphResourcePool::AvailableBufferCount() const {
     std::lock_guard lock(mutex);
-    return static_cast<uint32>(std::count_if(
-        buffers.begin(),
-        buffers.end(),
-        [](const BufferEntry& entry) {
-            return entry.resource.IsValid() &&
-                   entry.resource->IsUniquelyReferenced();
-        }
-    ));
+    return CountAvailable(buffers);
 }
 
 RenderGraphTransientAllocator& RenderGraphTransientAllocator::Global() {
@@ -346,6 +325,40 @@ bool RenderGraphTransientAllocator::Prepare(
     std::vector<TextureRef> texture_bindings(graph.resources.size());
     std::vector<BufferRef>  buffer_bindings(graph.resources.size());
 
+    auto bind_transient_slot =
+        [&](uint32           resource_id,
+            uint32           slot_id,
+            std::string_view kind_name,
+            std::string_view resource_name,
+            const auto&      desc_opt,
+            const auto&      existing_physical,
+            auto&            slot_descs,
+            auto&            slot_resources,
+            auto&            bindings,
+            auto&&           acquire) -> bool {
+        if (!desc_opt.has_value()) {
+            error = "transient " + std::string(kind_name) +
+                    " lacks a physical allocation descriptor: '" + std::string(resource_name) + "'";
+            return false;
+        }
+        const auto [slot_desc, inserted_desc] = slot_descs.emplace(slot_id, *desc_opt);
+        if (!inserted_desc && slot_desc->second != *desc_opt) {
+            error = "transient " + std::string(kind_name) +
+                    " slot aliases incompatible descriptors: '" + std::string(resource_name) + "'";
+            return false;
+        }
+        auto& slot = slot_resources[slot_id];
+        if (!slot.IsValid()) {
+            slot = existing_physical.IsValid() ? existing_physical : acquire(resource_name, *desc_opt);
+        } else if (existing_physical.IsValid() && existing_physical.Get() != slot.Get()) {
+            error = "transient " + std::string(kind_name) +
+                    " slot has conflicting physical bindings: '" + std::string(resource_name) + "'";
+            return false;
+        }
+        bindings[resource_id] = slot;
+        return true;
+    };
+
     try {
         for (const auto& compiled_resource : graph.compiled_plan.resources) {
             if (!graph.IsValidResource(compiled_resource.resource)) {
@@ -357,94 +370,50 @@ bool RenderGraphTransientAllocator::Prepare(
                 compiled_resource.first_use == RenderGraph::InvalidIndex) {
                 continue;
             }
-            if (compiled_resource.transient_slot ==
-                RenderGraph::InvalidIndex) {
-                error =
-                    "active transient resource lacks a physical allocation descriptor: '" +
-                    resource.name + "'";
+            if (compiled_resource.transient_slot == RenderGraph::InvalidIndex) {
+                error = "active transient resource lacks a physical allocation descriptor: '" +
+                        resource.name + "'";
                 return false;
             }
-            const auto [kind, inserted_kind] = slot_kinds.emplace(
-                compiled_resource.transient_slot,
-                resource.kind
-            );
+            const auto [kind, inserted_kind] =
+                slot_kinds.emplace(compiled_resource.transient_slot, resource.kind);
             if (!inserted_kind && kind->second != resource.kind) {
-                error =
-                    "transient slot aliases different resource kinds: '" +
-                    resource.name + "'";
+                error = "transient slot aliases different resource kinds: '" + resource.name + "'";
                 return false;
             }
 
-            if (resource.kind == RenderGraph::ResourceKind::Texture) {
-                if (!resource.transient_texture_desc.has_value()) {
-                    error =
-                        "transient texture lacks a physical allocation descriptor: '" +
-                        resource.name + "'";
-                    return false;
-                }
-                const auto [slot_desc, inserted_desc] =
-                    texture_slot_descs.emplace(
+            const bool bound =
+                resource.kind == RenderGraph::ResourceKind::Texture ?
+                    bind_transient_slot(
+                        compiled_resource.resource.resource_id,
                         compiled_resource.transient_slot,
-                        *resource.transient_texture_desc
-                    );
-                if (!inserted_desc &&
-                    slot_desc->second != *resource.transient_texture_desc) {
-                    error =
-                        "transient texture slot aliases incompatible descriptors: '" +
-                        resource.name + "'";
-                    return false;
-                }
-                auto& slot = texture_slots[compiled_resource.transient_slot];
-                if (!slot.IsValid()) {
-                    slot = resource.physical_texture.IsValid() ?
-                               resource.physical_texture :
-                               pool.AcquireTexture(
-                                   resource.name,
-                                   *resource.transient_texture_desc
-                               );
-                } else if (resource.physical_texture.IsValid() &&
-                           resource.physical_texture.Get() != slot.Get()) {
-                    error =
-                        "transient texture slot has conflicting physical bindings: '" +
-                        resource.name + "'";
-                    return false;
-                }
-                texture_bindings[compiled_resource.resource.resource_id] = slot;
-            } else {
-                if (!resource.transient_buffer_desc.has_value()) {
-                    error =
-                        "transient buffer lacks a physical allocation descriptor: '" +
-                        resource.name + "'";
-                    return false;
-                }
-                const auto [slot_desc, inserted_desc] =
-                    buffer_slot_descs.emplace(
+                        "texture",
+                        resource.name,
+                        resource.transient_texture_desc,
+                        resource.physical_texture,
+                        texture_slot_descs,
+                        texture_slots,
+                        texture_bindings,
+                        [&](std::string_view name, const RGTransientTextureDesc& desc) {
+                            return pool.AcquireTexture(name, desc);
+                        }
+                    ) :
+                    bind_transient_slot(
+                        compiled_resource.resource.resource_id,
                         compiled_resource.transient_slot,
-                        *resource.transient_buffer_desc
+                        "buffer",
+                        resource.name,
+                        resource.transient_buffer_desc,
+                        resource.physical_buffer,
+                        buffer_slot_descs,
+                        buffer_slots,
+                        buffer_bindings,
+                        [&](std::string_view name, const RGTransientBufferDesc& desc) {
+                            return pool.AcquireBuffer(name, desc);
+                        }
                     );
-                if (!inserted_desc &&
-                    slot_desc->second != *resource.transient_buffer_desc) {
-                    error =
-                        "transient buffer slot aliases incompatible descriptors: '" +
-                        resource.name + "'";
-                    return false;
-                }
-                auto& slot = buffer_slots[compiled_resource.transient_slot];
-                if (!slot.IsValid()) {
-                    slot = resource.physical_buffer.IsValid() ?
-                               resource.physical_buffer :
-                               pool.AcquireBuffer(
-                                   resource.name,
-                                   *resource.transient_buffer_desc
-                               );
-                } else if (resource.physical_buffer.IsValid() &&
-                           resource.physical_buffer.Get() != slot.Get()) {
-                    error =
-                        "transient buffer slot has conflicting physical bindings: '" +
-                        resource.name + "'";
-                    return false;
-                }
-                buffer_bindings[compiled_resource.resource.resource_id] = slot;
+            if (!bound) {
+                return false;
             }
         }
     } catch (const std::exception& exception) {

@@ -56,7 +56,7 @@ struct RENDER_API RGTransientBufferDesc {
  * completion callbacks naturally keep in-flight allocations unavailable.
  *
  * Custom pools and all resources acquired from them must be reset or destroyed
- * before RenderDevice::Dispose(). The device unspecifiedally resets only Global().
+ * before RenderDevice::Dispose(). The device automatically resets only Global().
  */
 class RENDER_API RenderGraphResourcePool {
 public:
@@ -87,27 +87,34 @@ public:
     [[nodiscard]] uint32 AvailableBufferCount() const;
 
 private:
-    struct TextureEntry {
-        RGTransientTextureDesc desc{};
-        TextureRef            resource{};
-        uint32                 idle_frames = 0;
+    template<typename Desc, typename Ref>
+    struct PoolEntry {
+        Desc   desc{};
+        Ref    resource{};
+        uint32 idle_frames = 0;
     };
 
-    struct BufferEntry {
-        RGTransientBufferDesc desc{};
-        BufferRef             resource{};
-        uint32                idle_frames = 0;
-    };
+    template<typename Desc, typename Ref, typename Factory, typename Validator>
+    Ref AcquireLocked(
+        std::vector<PoolEntry<Desc, Ref>>& entries,
+        const Factory&                     factory,
+        Validator&&                        validate,
+        std::string_view                   name,
+        const Desc&                        desc
+    );
 
-    TextureRef AcquireTextureLocked(std::string_view name, const RGTransientTextureDesc& desc);
-    BufferRef  AcquireBufferLocked(std::string_view name, const RGTransientBufferDesc& desc);
+    template<typename Desc, typename Ref>
+    void TickEntries(std::vector<PoolEntry<Desc, Ref>>& entries);
 
-    mutable std::mutex       mutex{};
-    std::vector<TextureEntry> textures{};
-    std::vector<BufferEntry>  buffers{};
-    uint32                    retire_after_idle_frames = 3;
-    TextureFactory            texture_factory{};
-    BufferFactory             buffer_factory{};
+    template<typename Desc, typename Ref>
+    [[nodiscard]] static uint32 CountAvailable(const std::vector<PoolEntry<Desc, Ref>>& entries);
+
+    mutable std::mutex                                     mutex{};
+    std::vector<PoolEntry<RGTransientTextureDesc, TextureRef>> textures{};
+    std::vector<PoolEntry<RGTransientBufferDesc, BufferRef>>   buffers{};
+    uint32                                                 retire_after_idle_frames = 3;
+    TextureFactory                                         texture_factory{};
+    BufferFactory                                          buffer_factory{};
 };
 
 /**

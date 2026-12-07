@@ -15,61 +15,66 @@ namespace Detail {
 
 template<RenderGraph::AccessMode Mode>
 inline constexpr bool IsRGDeclarableAccessMode =
-    Mode == RenderGraph::AccessMode::Read ||
-    Mode == RenderGraph::AccessMode::Write ||
+    Mode == RenderGraph::AccessMode::Read || Mode == RenderGraph::AccessMode::Write ||
     Mode == RenderGraph::AccessMode::ReadWrite;
+
+template<RenderGraph::ResourceKind Kind>
+struct RGResourceAccessTraits;
+
+template<>
+struct RGResourceAccessTraits<RenderGraph::ResourceKind::Texture> {
+    using Handle = RenderGraph::TextureHandle;
+    using Range  = RenderGraph::TextureRange;
+    using Type   = RenderGraph::TextureAccessType;
+    static constexpr Type k_default_type = RenderGraph::TextureAccessType::Unspecified;
+};
+
+template<>
+struct RGResourceAccessTraits<RenderGraph::ResourceKind::Buffer> {
+    using Handle = RenderGraph::BufferHandle;
+    using Range  = RenderGraph::BufferRange;
+    using Type   = RenderGraph::BufferAccessType;
+    static constexpr Type k_default_type = RenderGraph::BufferAccessType::Unspecified;
+};
 
 } // namespace Detail
 
-/** A required typed texture access. Invalid handles deliberately fail closed. */
+/** A required typed texture or buffer access. Invalid handles deliberately fail closed. */
+template<
+    RenderGraph::ResourceKind                          Kind,
+    RenderGraph::AccessMode                            Mode,
+    typename Detail::RGResourceAccessTraits<Kind>::Type Type =
+        Detail::RGResourceAccessTraits<Kind>::k_default_type>
+struct RGResourceAccess {
+    static_assert(
+        Detail::IsRGDeclarableAccessMode<Mode>,
+        "RG resource access mode must be Read, Write, or ReadWrite"
+    );
+
+    using Handle = typename Detail::RGResourceAccessTraits<Kind>::Handle;
+    using Range  = typename Detail::RGResourceAccessTraits<Kind>::Range;
+
+    Handle resource{};
+    Range  range{};
+
+    RGResourceAccess() = default;
+    RGResourceAccess(Handle handle, Range access_range = {}) : resource(handle), range(access_range) {}
+
+    RGResourceAccess& operator=(Handle handle) {
+        resource = handle;
+        return *this;
+    }
+};
+
 template<
     RenderGraph::AccessMode        Mode,
     RenderGraph::TextureAccessType Type = RenderGraph::TextureAccessType::Unspecified>
-struct RGTextureAccess {
-    static_assert(
-        Detail::IsRGDeclarableAccessMode<Mode>,
-        "RG texture access mode must be Read, Write, or ReadWrite"
-    );
+using RGTextureAccess = RGResourceAccess<RenderGraph::ResourceKind::Texture, Mode, Type>;
 
-    RenderGraph::TextureHandle resource{};
-    RenderGraph::TextureRange  range{};
-
-    RGTextureAccess() = default;
-    RGTextureAccess(
-        RenderGraph::TextureHandle handle,
-        RenderGraph::TextureRange  access_range = {}
-    ) : resource(handle), range(access_range) {}
-
-    RGTextureAccess& operator=(RenderGraph::TextureHandle handle) {
-        resource = handle;
-        return *this;
-    }
-};
-
-/** A required typed buffer access. Invalid handles deliberately fail closed. */
 template<
     RenderGraph::AccessMode       Mode,
     RenderGraph::BufferAccessType Type = RenderGraph::BufferAccessType::Unspecified>
-struct RGBufferAccess {
-    static_assert(
-        Detail::IsRGDeclarableAccessMode<Mode>,
-        "RG buffer access mode must be Read, Write, or ReadWrite"
-    );
-
-    RenderGraph::BufferHandle resource{};
-    RenderGraph::BufferRange  range{};
-
-    RGBufferAccess() = default;
-    RGBufferAccess(
-        RenderGraph::BufferHandle handle,
-        RenderGraph::BufferRange  access_range = {}
-    ) : resource(handle), range(access_range) {}
-
-    RGBufferAccess& operator=(RenderGraph::BufferHandle handle) {
-        resource = handle;
-        return *this;
-    }
-};
+using RGBufferAccess = RGResourceAccess<RenderGraph::ResourceKind::Buffer, Mode, Type>;
 
 /** A required typed token access. */
 template<RenderGraph::AccessMode Mode>
@@ -98,154 +103,60 @@ using RGOptionalAccess = std::optional<Access>;
 template<typename Access>
 using RGAccessArray = std::vector<Access>;
 
-/** One heterogeneous texture-array element with explicit mode and type. */
-class RGTextureAccessElement {
+/** One heterogeneous resource-array element with explicit mode and type. */
+template<RenderGraph::ResourceKind Kind>
+class RGResourceAccessElement {
 public:
-    [[nodiscard]] static RGTextureAccessElement Read(
-        RenderGraph::TextureHandle     handle,
-        RenderGraph::TextureAccessType type  = RenderGraph::TextureAccessType::Unspecified,
-        RenderGraph::TextureRange      range = {}
-    ) {
-        return RGTextureAccessElement(
-            handle,
-            RenderGraph::AccessMode::Read,
-            type,
-            range
-        );
+    using Traits     = Detail::RGResourceAccessTraits<Kind>;
+    using HandleType = typename Traits::Handle;
+    using AccessType = typename Traits::Type;
+    using RangeType  = typename Traits::Range;
+
+    [[nodiscard]] static RGResourceAccessElement
+    Read(HandleType handle, AccessType type = Traits::k_default_type, RangeType range = {}) {
+        return RGResourceAccessElement(handle, RenderGraph::AccessMode::Read, type, range);
     }
 
-    [[nodiscard]] static RGTextureAccessElement Write(
-        RenderGraph::TextureHandle     handle,
-        RenderGraph::TextureAccessType type  = RenderGraph::TextureAccessType::Unspecified,
-        RenderGraph::TextureRange      range = {}
-    ) {
-        return RGTextureAccessElement(
-            handle,
-            RenderGraph::AccessMode::Write,
-            type,
-            range
-        );
+    [[nodiscard]] static RGResourceAccessElement
+    Write(HandleType handle, AccessType type = Traits::k_default_type, RangeType range = {}) {
+        return RGResourceAccessElement(handle, RenderGraph::AccessMode::Write, type, range);
     }
 
-    [[nodiscard]] static RGTextureAccessElement ReadWrite(
-        RenderGraph::TextureHandle     handle,
-        RenderGraph::TextureAccessType type  = RenderGraph::TextureAccessType::Unspecified,
-        RenderGraph::TextureRange      range = {}
-    ) {
-        return RGTextureAccessElement(
-            handle,
-            RenderGraph::AccessMode::ReadWrite,
-            type,
-            range
-        );
+    [[nodiscard]] static RGResourceAccessElement
+    ReadWrite(HandleType handle, AccessType type = Traits::k_default_type, RangeType range = {}) {
+        return RGResourceAccessElement(handle, RenderGraph::AccessMode::ReadWrite, type, range);
     }
 
-    [[nodiscard]] RenderGraph::TextureHandle Resource() const {
+    [[nodiscard]] HandleType Resource() const {
         return resource;
     }
     [[nodiscard]] RenderGraph::AccessMode Mode() const {
         return mode;
     }
-    [[nodiscard]] RenderGraph::TextureAccessType Type() const {
+    [[nodiscard]] AccessType Type() const {
         return type;
     }
-    [[nodiscard]] RenderGraph::TextureRange Range() const {
+    [[nodiscard]] RangeType Range() const {
         return range;
     }
 
 private:
-    RGTextureAccessElement(
-        RenderGraph::TextureHandle     handle,
-        RenderGraph::AccessMode        mode,
-        RenderGraph::TextureAccessType type,
-        RenderGraph::TextureRange      range
-    ) :
+    RGResourceAccessElement(HandleType handle, RenderGraph::AccessMode mode, AccessType type, RangeType range) :
         resource(handle),
         mode(mode),
         type(type),
         range(range) {}
 
-    RenderGraph::TextureHandle resource{};
-    RenderGraph::AccessMode    mode = RenderGraph::AccessMode::None;
-    RenderGraph::TextureAccessType type  = RenderGraph::TextureAccessType::Unspecified;
-    RenderGraph::TextureRange  range{};
+    HandleType              resource{};
+    RenderGraph::AccessMode mode = RenderGraph::AccessMode::None;
+    AccessType              type = Traits::k_default_type;
+    RangeType               range{};
 };
 
-/** One heterogeneous buffer-array element with explicit mode and type. */
-class RGBufferAccessElement {
-public:
-    [[nodiscard]] static RGBufferAccessElement Read(
-        RenderGraph::BufferHandle     handle,
-        RenderGraph::BufferAccessType type  = RenderGraph::BufferAccessType::Unspecified,
-        RenderGraph::BufferRange      range = {}
-    ) {
-        return RGBufferAccessElement(
-            handle,
-            RenderGraph::AccessMode::Read,
-            type,
-            range
-        );
-    }
-
-    [[nodiscard]] static RGBufferAccessElement Write(
-        RenderGraph::BufferHandle     handle,
-        RenderGraph::BufferAccessType type  = RenderGraph::BufferAccessType::Unspecified,
-        RenderGraph::BufferRange      range = {}
-    ) {
-        return RGBufferAccessElement(
-            handle,
-            RenderGraph::AccessMode::Write,
-            type,
-            range
-        );
-    }
-
-    [[nodiscard]] static RGBufferAccessElement ReadWrite(
-        RenderGraph::BufferHandle     handle,
-        RenderGraph::BufferAccessType type  = RenderGraph::BufferAccessType::Unspecified,
-        RenderGraph::BufferRange      range = {}
-    ) {
-        return RGBufferAccessElement(
-            handle,
-            RenderGraph::AccessMode::ReadWrite,
-            type,
-            range
-        );
-    }
-
-    [[nodiscard]] RenderGraph::BufferHandle Resource() const {
-        return resource;
-    }
-    [[nodiscard]] RenderGraph::AccessMode Mode() const {
-        return mode;
-    }
-    [[nodiscard]] RenderGraph::BufferAccessType Type() const {
-        return type;
-    }
-    [[nodiscard]] RenderGraph::BufferRange Range() const {
-        return range;
-    }
-
-private:
-    RGBufferAccessElement(
-        RenderGraph::BufferHandle     handle,
-        RenderGraph::AccessMode       mode,
-        RenderGraph::BufferAccessType type,
-        RenderGraph::BufferRange      range
-    ) :
-        resource(handle),
-        mode(mode),
-        type(type),
-        range(range) {}
-
-    RenderGraph::BufferHandle resource{};
-    RenderGraph::AccessMode   mode = RenderGraph::AccessMode::None;
-    RenderGraph::BufferAccessType type  = RenderGraph::BufferAccessType::Unspecified;
-    RenderGraph::BufferRange  range{};
-};
-
-using RGTextureAccessArray = RGAccessArray<RGTextureAccessElement>;
-using RGBufferAccessArray  = RGAccessArray<RGBufferAccessElement>;
+using RGTextureAccessElement = RGResourceAccessElement<RenderGraph::ResourceKind::Texture>;
+using RGBufferAccessElement  = RGResourceAccessElement<RenderGraph::ResourceKind::Buffer>;
+using RGTextureAccessArray   = RGAccessArray<RGTextureAccessElement>;
+using RGBufferAccessArray    = RGAccessArray<RGBufferAccessElement>;
 
 /**
  * Adapts parameter declarations to the existing typed PassBuilder API. It
@@ -253,35 +164,16 @@ using RGBufferAccessArray  = RGAccessArray<RGBufferAccessElement>;
  */
 class RGParameterAccessCollector {
 public:
-    explicit RGParameterAccessCollector(RenderGraph::PassBuilder& builder) :
-        builder(builder) {}
+    explicit RGParameterAccessCollector(RenderGraph::PassBuilder& builder) : builder(builder) {}
 
-    template<RenderGraph::AccessMode Mode, RenderGraph::TextureAccessType Type>
-    void Add(const RGTextureAccess<Mode, Type>& access) {
-        AddTexture(access.resource, Mode, Type, access.range);
+    template<RenderGraph::ResourceKind Kind, RenderGraph::AccessMode Mode, auto Type>
+    void Add(const RGResourceAccess<Kind, Mode, Type>& access) {
+        AddTypedResource<Kind>(access.resource, Mode, Type, access.range);
     }
 
-    template<RenderGraph::AccessMode Mode, RenderGraph::BufferAccessType Type>
-    void Add(const RGBufferAccess<Mode, Type>& access) {
-        AddBuffer(access.resource, Mode, Type, access.range);
-    }
-
-    void Add(const RGTextureAccessElement& access) {
-        AddTexture(
-            access.Resource(),
-            access.Mode(),
-            access.Type(),
-            access.Range()
-        );
-    }
-
-    void Add(const RGBufferAccessElement& access) {
-        AddBuffer(
-            access.Resource(),
-            access.Mode(),
-            access.Type(),
-            access.Range()
-        );
+    template<RenderGraph::ResourceKind Kind>
+    void Add(const RGResourceAccessElement<Kind>& access) {
+        AddTypedResource<Kind>(access.Resource(), access.Mode(), access.Type(), access.Range());
     }
 
     template<RenderGraph::AccessMode Mode>
@@ -315,29 +207,31 @@ public:
     }
 
 private:
-    void AddTexture(
-        RenderGraph::TextureHandle     handle,
-        RenderGraph::AccessMode        mode,
-        RenderGraph::TextureAccessType type,
-        RenderGraph::TextureRange      range
+    template<RenderGraph::ResourceKind Kind>
+    void AddTypedResource(
+        typename Detail::RGResourceAccessTraits<Kind>::Handle handle,
+        RenderGraph::AccessMode                               mode,
+        typename Detail::RGResourceAccessTraits<Kind>::Type   type,
+        typename Detail::RGResourceAccessTraits<Kind>::Range  range
     ) {
+        using Traits = Detail::RGResourceAccessTraits<Kind>;
         switch (mode) {
             case RenderGraph::AccessMode::Read:
-                if (type == RenderGraph::TextureAccessType::Unspecified) {
+                if (type == Traits::k_default_type) {
                     builder.Read(handle, range);
                 } else {
                     builder.Read(handle, type, range);
                 }
                 return;
             case RenderGraph::AccessMode::Write:
-                if (type == RenderGraph::TextureAccessType::Unspecified) {
+                if (type == Traits::k_default_type) {
                     builder.Write(handle, range);
                 } else {
                     builder.Write(handle, type, range);
                 }
                 return;
             case RenderGraph::AccessMode::ReadWrite:
-                if (type == RenderGraph::TextureAccessType::Unspecified) {
+                if (type == Traits::k_default_type) {
                     builder.ReadWrite(handle, range);
                 } else {
                     builder.ReadWrite(handle, type, range);
@@ -345,42 +239,7 @@ private:
                 return;
             case RenderGraph::AccessMode::Unknown:
             case RenderGraph::AccessMode::None:
-                builder.Read(RenderGraph::TextureHandle{}, range);
-                return;
-        }
-    }
-
-    void AddBuffer(
-        RenderGraph::BufferHandle     handle,
-        RenderGraph::AccessMode       mode,
-        RenderGraph::BufferAccessType type,
-        RenderGraph::BufferRange      range
-    ) {
-        switch (mode) {
-            case RenderGraph::AccessMode::Read:
-                if (type == RenderGraph::BufferAccessType::Unspecified) {
-                    builder.Read(handle, range);
-                } else {
-                    builder.Read(handle, type, range);
-                }
-                return;
-            case RenderGraph::AccessMode::Write:
-                if (type == RenderGraph::BufferAccessType::Unspecified) {
-                    builder.Write(handle, range);
-                } else {
-                    builder.Write(handle, type, range);
-                }
-                return;
-            case RenderGraph::AccessMode::ReadWrite:
-                if (type == RenderGraph::BufferAccessType::Unspecified) {
-                    builder.ReadWrite(handle, range);
-                } else {
-                    builder.ReadWrite(handle, type, range);
-                }
-                return;
-            case RenderGraph::AccessMode::Unknown:
-            case RenderGraph::AccessMode::None:
-                builder.Read(RenderGraph::BufferHandle{}, range);
+                builder.Read(typename Traits::Handle{}, range);
                 return;
         }
     }
@@ -389,18 +248,12 @@ private:
 };
 
 template<typename... Accesses>
-void CollectRGParameterAccess(
-    RGParameterAccessCollector& collector,
-    const Accesses&...           accesses
-) {
+void CollectRGParameterAccess(RGParameterAccessCollector& collector, const Accesses&... accesses) {
     (collector.Add(accesses), ...);
 }
 
 template<RGParameterAccessProvider Parameters, typename Record>
-    requires std::invocable<
-        Record&,
-        CommandList&,
-        const std::remove_cvref_t<Parameters>&>
+    requires std::invocable<Record&, CommandList&, const std::remove_cvref_t<Parameters>&>
 RenderGraph::PassHandle RenderGraph::AddRecordPass(
     std::string_view name,
     Parameters&&     parameters,
@@ -411,26 +264,8 @@ RenderGraph::PassHandle RenderGraph::AddRecordPass(
     using ParameterType = std::remove_cvref_t<Parameters>;
     using RecordType    = std::decay_t<Record>;
 
-    if constexpr (std::is_pointer_v<RecordType>) {
-        if (record == nullptr) {
-            return AddRecordPass(
-                name,
-                policy_setup,
-                RecordCallback{},
-                policy
-            );
-        }
-    } else if constexpr (requires(const RecordType& candidate) {
-                             { candidate.operator bool() } -> std::same_as<bool>;
-                         }) {
-        if (!record.operator bool()) {
-            return AddRecordPass(
-                name,
-                policy_setup,
-                RecordCallback{},
-                policy
-            );
-        }
+    if (Detail::IsNullCallable(record)) {
+        return AddRecordPass(name, policy_setup, RecordCallback{}, policy);
     }
 
     SharedPtr<const ParameterType> parameter_owner =
@@ -439,9 +274,7 @@ RenderGraph::PassHandle RenderGraph::AddRecordPass(
 
     return AddRecordPass(
         name,
-        [parameter_owner, policy_setup = std::move(policy_setup)](
-            PassBuilder& builder
-        ) {
+        [parameter_owner, policy_setup = std::move(policy_setup)](PassBuilder& builder) {
             if (policy_setup) {
                 policy_setup(builder);
             }
@@ -463,36 +296,24 @@ RenderGraph::PassHandle RenderGraph::AddRecordPass(
 #define DEFINE_RG_BUFFER_ACCESS(name, mode, type) \
     ::Moer::Render::RGBufferAccess<mode, type> name {}
 
-#define DEFINE_RG_TOKEN_ACCESS(name, mode) \
-    ::Moer::Render::RGTokenAccess<mode> name {}
+#define DEFINE_RG_TOKEN_ACCESS(name, mode) ::Moer::Render::RGTokenAccess<mode> name {}
 
 #define DEFINE_RG_NESTED_PARAMETER(type, name) type name {}
 
-#define DEFINE_RG_TEXTURE_ACCESS_ARRAY(name) \
-    ::Moer::Render::RGTextureAccessArray name {}
+#define DEFINE_RG_TEXTURE_ACCESS_ARRAY(name) ::Moer::Render::RGTextureAccessArray name {}
 
-#define DEFINE_RG_BUFFER_ACCESS_ARRAY(name) \
-    ::Moer::Render::RGBufferAccessArray name {}
+#define DEFINE_RG_BUFFER_ACCESS_ARRAY(name) ::Moer::Render::RGBufferAccessArray name {}
 
 #define DEFINE_RG_OPTIONAL_TEXTURE_ACCESS(name, mode, type) \
-    ::Moer::Render::RGOptionalAccess<                       \
-        ::Moer::Render::RGTextureAccess<mode, type>>        \
-        name {}
+    ::Moer::Render::RGOptionalAccess<::Moer::Render::RGTextureAccess<mode, type>> name {}
 
 #define DEFINE_RG_OPTIONAL_BUFFER_ACCESS(name, mode, type) \
-    ::Moer::Render::RGOptionalAccess<                      \
-        ::Moer::Render::RGBufferAccess<mode, type>>        \
-        name {}
+    ::Moer::Render::RGOptionalAccess<::Moer::Render::RGBufferAccess<mode, type>> name {}
 
 #define DEFINE_RG_OPTIONAL_TOKEN_ACCESS(name, mode) \
-    ::Moer::Render::RGOptionalAccess<               \
-        ::Moer::Render::RGTokenAccess<mode>> name {}
+    ::Moer::Render::RGOptionalAccess<::Moer::Render::RGTokenAccess<mode>> name {}
 
-#define DEFINE_RG_PARAMETER_ACCESS(...)                                      \
-    void DeclareRGAccess(                                                     \
-        ::Moer::Render::RGParameterAccessCollector& collector                 \
-    ) const {                                                                 \
-        ::Moer::Render::CollectRGParameterAccess(                             \
-            collector __VA_OPT__(, ) __VA_ARGS__                              \
-        );                                                                    \
+#define DEFINE_RG_PARAMETER_ACCESS(...)                                                   \
+    void DeclareRGAccess(::Moer::Render::RGParameterAccessCollector& collector) const {   \
+        ::Moer::Render::CollectRGParameterAccess(collector __VA_OPT__(, ) __VA_ARGS__);   \
     }

@@ -1,714 +1,130 @@
 #pragma once
 
 #include "RenderAPI.h"
-#include "misc/NumericLimits.h"
 #include "misc/STL.h"
+#include "misc/Types.h"
+#include "rendergraph/RenderGraphCompiledPlan.h"
 #include "rendergraph/RenderGraphResourcePool.h"
+#include "rendergraph/RenderGraphTypes.h"
 #include "rhi/executor/RHIExecutor.h"
 
-#include "misc/Types.h"
-#include <compare>
-#include <concepts>
 #include <functional>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <unordered_map>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace Moer::Render {
-
-class RenderGraphCompiler;
-class RenderGraphLowering;
-class RGParameterAccessCollector;
-class RenderGraphAsyncSetupTestAccess;
-template<typename T>
-class RGPreparedValue;
-
-template<typename Input, typename Prepare>
-using RGSetupResult = std::remove_cvref_t<std::invoke_result_t<
-    std::decay_t<Prepare>&,
-    const std::decay_t<Input>&>>;
-
-template<typename T>
-concept RGParameterAccessProvider =
-    requires(
-        const std::remove_cvref_t<T>& value,
-        RGParameterAccessCollector&   collector
-    ) {
-        value.DeclareRGAccess(collector);
-    };
-
-// Complete these types before RenderGraph uses them in default arguments.
-enum class RGTextureAspect : uint8 {
-    None    = 0,
-    Color   = 1 << 0,
-    Depth   = 1 << 1,
-    Stencil = 1 << 2,
-    All     = (1 << 0) | (1 << 1) | (1 << 2),
-};
-
-constexpr RGTextureAspect operator|(RGTextureAspect lhs, RGTextureAspect rhs) {
-    return static_cast<RGTextureAspect>(static_cast<uint8>(lhs) | static_cast<uint8>(rhs));
-}
-
-constexpr RGTextureAspect operator&(RGTextureAspect lhs, RGTextureAspect rhs) {
-    return static_cast<RGTextureAspect>(static_cast<uint8>(lhs) & static_cast<uint8>(rhs));
-}
-
-struct RGTextureRange {
-    RGTextureAspect aspects     = RGTextureAspect::All;
-    uint32          mip_first   = 0;
-    uint32          mip_count   = MaxValue<uint32>;
-    uint32          layer_first = 0;
-    uint32          layer_count = MaxValue<uint32>;
-
-    [[nodiscard]] static constexpr RGTextureRange Mips(uint32 first, uint32 count) {
-        RGTextureRange range{};
-        range.mip_first = first;
-        range.mip_count = count;
-        return range;
-    }
-
-    [[nodiscard]] static constexpr RGTextureRange Layers(uint32 first, uint32 count) {
-        RGTextureRange range{};
-        range.layer_first = first;
-        range.layer_count = count;
-        return range;
-    }
-
-    friend auto operator<=>(const RGTextureRange&, const RGTextureRange&) = default;
-};
-
-struct RGBufferRange {
-    uint64 offset = 0;
-    uint64 size   = MaxValue<uint64>;
-
-    friend auto operator<=>(const RGBufferRange&, const RGBufferRange&) = default;
-};
 
 /**
  * Typed RDG frontend with an opt-in command-recording schedule.
  *
  * The compiler owns typed resource declarations, subresource-aware hazards,
  * logical resource versions, stable dependency analysis and lifetimes. Its
- * default execution remains backend-tracked for compatibility; the guarded
- * active path lowers a complete supported state plan into authoritative RHI
- * barriers. Legacy callbacks stay serial. Explicit record callbacks may be
- * assigned independent CommandLists while preserving stable source order.
+ * default execution remains backend-tracked for compatibility; the active
+ * path lowers a complete supported state plan into authoritative RHI barriers.
+ * Record callbacks declared ParallelAllowed may be assigned independent
+ * CommandLists while preserving stable source order.
  */
 class RENDER_API RenderGraph {
 public:
-    static constexpr uint32 InvalidIndex          = MaxValue<uint32>;
-    static constexpr uint64 InvalidGraphId        = MaxValue<uint64>;
-    static constexpr uint32 RemainingTextureRange = MaxValue<uint32>;
-    static constexpr uint64 RemainingBufferRange  = MaxValue<uint64>;
-    static constexpr uint32 InvalidVersion        = InvalidIndex;
+    // Re-export vocabulary and compiled IR types under RenderGraph scope.
+    static constexpr uint32 InvalidIndex          = RenderGraphTypes::InvalidIndex;
+    static constexpr uint64 InvalidGraphId        = RenderGraphTypes::InvalidGraphId;
+    static constexpr uint32 RemainingTextureRange = RenderGraphTypes::RemainingTextureRange;
+    static constexpr uint64 RemainingBufferRange  = RenderGraphTypes::RemainingBufferRange;
+    static constexpr uint32 InvalidVersion        = RenderGraphTypes::InvalidVersion;
 
-    enum class ResourceKind : uint8 {
-        Texture,
-        Buffer,
-        Token,
-    };
-
-    using TextureAspect = RGTextureAspect;
-
-    enum class SharingMode : uint8 {
-        Exclusive,
-        Concurrent,
-    };
-
-    struct TextureDesc {
-        uint32        mip_count   = 1;
-        uint32        layer_count = 1;
-        TextureAspect aspects     = TextureAspect::Color;
-        SharingMode sharing_mode=SharingMode::Exclusive;
-
-        friend bool operator==(const TextureDesc&, const TextureDesc&) = default;
-    };
-
-    struct BufferDesc {
-        uint64      byte_size    = 0;
-        SharingMode sharing_mode = SharingMode::Exclusive;
-
-        friend bool operator==(const BufferDesc&, const BufferDesc&) = default;
-    };
-
-    using TextureRange = RGTextureRange;
-    using BufferRange  = RGBufferRange;
-
-    // A token has no subranges; its monostate is also the default range.
-    using ResourceRange = std::variant<std::monostate, TextureRange, BufferRange>;
+    using ResourceKind                  = RenderGraphTypes::ResourceKind;
+    using TextureAspect                 = RenderGraphTypes::TextureAspect;
+    using SharingMode                   = RenderGraphTypes::SharingMode;
+    using TextureDesc                   = RenderGraphTypes::TextureDesc;
+    using BufferDesc                    = RenderGraphTypes::BufferDesc;
+    using TextureRange                  = RenderGraphTypes::TextureRange;
+    using BufferRange                   = RenderGraphTypes::BufferRange;
+    using ResourceRange                 = RenderGraphTypes::ResourceRange;
+    using ResourceHandle                = RenderGraphTypes::ResourceHandle;
+    template<ResourceKind Kind>
+    using TypedResourceHandle           = RenderGraphTypes::TypedResourceHandle<Kind>;
+    using TextureHandle                 = RenderGraphTypes::TextureHandle;
+    using BufferHandle                  = RenderGraphTypes::BufferHandle;
+    using TokenHandle                   = RenderGraphTypes::TokenHandle;
+    using PassHandle                    = RenderGraphTypes::PassHandle;
+    using SetupPassHandle               = RenderGraphTypes::SetupPassHandle;
+    using SetupPassSafety               = RenderGraphTypes::SetupPassSafety;
+    using AccessMode                    = RenderGraphTypes::AccessMode;
+    using QueueRole                     = RenderGraphTypes::QueueRole;
+    using GpuWorkType                   = RenderGraphTypes::GpuWorkType;
+    using QueueBinding                  = RenderGraphTypes::QueueBinding;
+    using QueueTopology                 = RenderGraphTypes::QueueTopology;
+    using ExecutionDomain               = RenderGraphTypes::ExecutionDomain;
+    using PassRecordPolicy              = RenderGraphTypes::PassRecordPolicy;
+    using TextureAccessType             = RenderGraphTypes::TextureAccessType;
+    using BufferAccessType              = RenderGraphTypes::BufferAccessType;
+    using TextureBoundary               = RenderGraphTypes::TextureBoundary;
+    using BufferBoundary                = RenderGraphTypes::BufferBoundary;
+    using TextureBoundaryState          = RenderGraphTypes::TextureBoundaryState;
+    using BufferBoundaryState           = RenderGraphTypes::BufferBoundaryState;
+    using ResourceState                 = RenderGraphTypes::ResourceState;
+    using EdgeReasonKind                = RenderGraphTypes::EdgeReasonKind;
+    using CompiledAccess                = RenderGraphTypes::CompiledAccess;
+    using CompiledEdgeReason            = RenderGraphTypes::CompiledEdgeReason;
+    using CompiledEdge                  = RenderGraphTypes::CompiledEdge;
+    using DependencyDiagnostics         = RenderGraphTypes::DependencyDiagnostics;
+    using CompiledDependencyReason      = RenderGraphTypes::CompiledDependencyReason;
+    using CompiledResource              = RenderGraphTypes::CompiledResource;
+    using CompiledDependencyLevel       = RenderGraphTypes::CompiledDependencyLevel;
+    using CompiledFrontendRecordUnit    = RenderGraphTypes::CompiledFrontendRecordUnit;
+    using CompiledFrontendDispatchGroup = RenderGraphTypes::CompiledFrontendDispatchGroup;
+    using CompiledBarrierSource         = RenderGraphTypes::CompiledBarrierSource;
+    using CompiledBarrier               = RenderGraphTypes::CompiledBarrier;
+    using CompiledAliasBoundary         = RenderGraphTypes::CompiledAliasBoundary;
+    using CompiledQueueSync             = RenderGraphTypes::CompiledQueueSync;
+    using CompiledPassBarriers          = RenderGraphTypes::CompiledPassBarriers;
+    using CompiledQueueBatch            = RenderGraphTypes::CompiledQueueBatch;
+    using CompiledPlan                  = RenderGraphTypes::CompiledPlan;
 
     [[nodiscard]] static constexpr ResourceKind GetRangeKind(const ResourceRange& range) {
-        if (std::holds_alternative<TextureRange>(range)) {
-            return ResourceKind::Texture;
-        }
-        if (std::holds_alternative<BufferRange>(range)) {
-            return ResourceKind::Buffer;
-        }
-        return ResourceKind::Token;
+        return RenderGraphTypes::GetRangeKind(range);
     }
-
     [[nodiscard]] static constexpr ResourceRange WholeResourceRange(ResourceKind kind) {
-        switch (kind) {
-            case ResourceKind::Texture:
-                return TextureRange{};
-            case ResourceKind::Buffer:
-                return BufferRange{};
-            case ResourceKind::Token:
-                return std::monostate{};
-        }
-        return std::monostate{};
+        return RenderGraphTypes::WholeResourceRange(kind);
     }
-
-    struct ResourceHandle {
-        uint32 resource_id = InvalidIndex;
-        uint64 graph_id    = InvalidGraphId;
-
-        [[nodiscard]] bool IsValid() const {
-            return resource_id != InvalidIndex && graph_id != InvalidGraphId;
-        }
-
-        friend bool operator==(const ResourceHandle&, const ResourceHandle&) = default;
-    };
-
-    template<ResourceKind Kind>
-    struct TypedResourceHandle {
-        ResourceHandle handle;
-
-        [[nodiscard]] bool IsValid() const {
-            return handle.IsValid();
-        }
-
-        [[nodiscard]] ResourceHandle Untyped() const {
-            return handle;
-        }
-
-        friend bool operator==(const TypedResourceHandle&, const TypedResourceHandle&) = default;
-    };
-
-    using TextureHandle = TypedResourceHandle<ResourceKind::Texture>;
-    using BufferHandle  = TypedResourceHandle<ResourceKind::Buffer>;
-    using TokenHandle   = TypedResourceHandle<ResourceKind::Token>;
-
-    struct PassHandle {
-        uint32 pass_id  = InvalidIndex;
-        uint64 graph_id = InvalidGraphId;
-
-        [[nodiscard]] bool IsValid() const {
-            return pass_id != InvalidIndex && graph_id != InvalidGraphId;
-        }
-
-        friend bool operator==(const PassHandle&, const PassHandle&) = default;
-    };
-
-    /** Stable identity for one graph-owned CPU setup task. */
-    struct SetupPassHandle {
-        uint32 setup_pass_id = InvalidIndex;
-        uint64 graph_id      = InvalidGraphId;
-
-        [[nodiscard]] bool IsValid() const {
-            return setup_pass_id != InvalidIndex && graph_id != InvalidGraphId;
-        }
-
-        friend bool operator==(const SetupPassHandle&, const SetupPassHandle&) = default;
-    };
-
-    enum class SetupPassSafety : uint8 {
-        Restricted,
-        Unsafe,
-    };
-
-    enum class AccessMode : uint8 {
-        Unknown,
-        None,
-        Read,
-        Write,
-        ReadWrite,
-    };
-
-    /** Logical queue role. It is deliberately separate from a native queue and queue family. */
-    enum class QueueRole : uint8 {
-        None,
-        Graphics,
-        Compute,
-        Copy,
-    };
-
-    /**
-     * GPU work category used to validate pass resource declarations and derive
-     * shader access stage scopes. Transfer stages come from resource states.
-     */
-    enum class GpuWorkType : uint8 {
-        None,
-        Graphics,
-        Compute,
-        RayTracing,
-        Transfer,
-    };
-
-    struct QueueBinding {
-        QueueRole role            = QueueRole::None;
-        uint32    native_queue_id = 0;
-        uint32    family_id       = 0;
-        bool      available       = true;
-
-        friend bool operator==(const QueueBinding&, const QueueBinding&) = default;
-    };
-
-    /**
-     * Maps logical roles to actual queues. Tests may provide a fake topology;
-     * active production graphs should snapshot QueueTopology::FromRHI().
-     */
-    struct QueueTopology {
-        QueueBinding graphics{QueueRole::Graphics, 0, 0};
-        QueueBinding compute{QueueRole::Compute, 0, 0};
-        QueueBinding copy{QueueRole::Copy, 0, 0};
-
-        [[nodiscard]] static constexpr QueueTopology SingleQueue() {
-            return {};
-        }
-
-        [[nodiscard]] static constexpr QueueTopology DedicatedQueues() {
-            return QueueTopology{
-                .graphics = QueueBinding{QueueRole::Graphics, 0, 0},
-                .compute  = QueueBinding{QueueRole::Compute, 1, 1},
-                .copy     = QueueBinding{QueueRole::Copy, 2, 2},
-            };
-        }
-
-        /** Snapshot the initialized RHI's real native queue/family mapping. */
-        [[nodiscard]] RENDER_API static QueueTopology FromRHI();
-
-        [[nodiscard]] constexpr QueueBinding Resolve(QueueRole role) const {
-            switch (role) {
-                case QueueRole::Graphics:
-                    return graphics;
-                case QueueRole::Compute:
-                    return compute;
-                case QueueRole::Copy:
-                    return copy;
-                case QueueRole::None:
-                    return {};
-            }
-            return {};
-        }
-
-        friend bool operator==(const QueueTopology&, const QueueTopology&) = default;
-    };
-
-    struct ExecutionDomain {
-        QueueRole   queue = QueueRole::Graphics;
-        GpuWorkType work  = GpuWorkType::Graphics;
-
-        friend bool operator==(const ExecutionDomain&, const ExecutionDomain&) = default;
-    };
-
-    /** CPU recording policy; independent of GPU dependencies and native translation. */
-    enum class PassRecordPolicy : uint8 {
-        /** Join earlier recording in compiled order, run on the caller, then allow the next group. */
-        Serial,
-        /** May record concurrently into an exclusively owned CommandList. */
-        ParallelAllowed,
-    };
-
-    /** Per-access purpose, independent of creation capabilities and read/write mode. */
-    enum class TextureAccessType : uint8 {
-        /** Logical-only declarations may omit a type; physical lowering rejects it. */
-        Unspecified,
-        TransferSource,
-        TransferDestination,
-        Sampled,
-        Storage,
-        ColorAttachment,
-        DepthStencilAttachment,
-    };
-
-    enum class BufferAccessType : uint8 {
-        Unspecified,
-        TransferSource,
-        TransferDestination,
-        VertexBuffer,
-        IndexBuffer,
-        IndirectArgument,
-        ShaderRead,
-        Storage,
-        AccelerationStructureBuildInput,
-        AccelerationStructureRead,
-        AccelerationStructureWrite,
-    };
-
-    /** Special graph boundaries, never ordinary pass accesses. */
-    enum class TextureBoundary : uint8 {
-        Undefined,
-    };
-
-    enum class BufferBoundary : uint8 {
-        Undefined,
-    };
-
-    using TextureBoundaryState = std::variant<TextureAccessType, TextureBoundary>;
-    using BufferBoundaryState  = std::variant<BufferAccessType, BufferBoundary>;
-
-    // A token has no GPU state; monostate is also the default state.
-    using ResourceState = std::variant<
-        std::monostate,
-        TextureAccessType,
-        BufferAccessType,
-        TextureBoundary,
-        BufferBoundary>;
-
     [[nodiscard]] static constexpr ResourceKind GetStateKind(const ResourceState& state) {
-        if (std::holds_alternative<TextureAccessType>(state) || std::holds_alternative<TextureBoundary>(state)) {
-            return ResourceKind::Texture;
-        }
-        if (std::holds_alternative<BufferAccessType>(state) || std::holds_alternative<BufferBoundary>(state)) {
-            return ResourceKind::Buffer;
-        }
-        return ResourceKind::Token;
+        return RenderGraphTypes::GetStateKind(state);
     }
-
     [[nodiscard]] static constexpr ResourceState UnspecifiedResourceState(ResourceKind kind) {
-        switch (kind) {
-            case ResourceKind::Texture:
-                return TextureAccessType::Unspecified;
-            case ResourceKind::Buffer:
-                return BufferAccessType::Unspecified;
-            case ResourceKind::Token:
-                return std::monostate{};
-        }
-        return std::monostate{};
+        return RenderGraphTypes::UnspecifiedResourceState(kind);
     }
-
     [[nodiscard]] static constexpr bool IsUnspecified(const ResourceState& state) {
-        if (const auto* texture = std::get_if<TextureAccessType>(&state)) {
-            return *texture == TextureAccessType::Unspecified;
-        }
-        if (const auto* buffer = std::get_if<BufferAccessType>(&state)) {
-            return *buffer == BufferAccessType::Unspecified;
-        }
-        // Tokens have no explicit GPU state; special boundaries do.
-        return std::holds_alternative<std::monostate>(state);
+        return RenderGraphTypes::IsUnspecified(state);
     }
-
     [[nodiscard]] static constexpr bool IsUndefined(const ResourceState& state) {
-        if (const auto* texture = std::get_if<TextureBoundary>(&state)) {
-            return *texture == TextureBoundary::Undefined;
-        }
-        if (const auto* buffer = std::get_if<BufferBoundary>(&state)) {
-            return *buffer == BufferBoundary::Undefined;
-        }
-        return false;
+        return RenderGraphTypes::IsUndefined(state);
     }
-
-    enum class EdgeReasonKind : uint8 {
-        Explicit,
-        ReadAfterWrite,
-        WriteAfterRead,
-        WriteAfterWrite,
-        /** State/data availability established by a prior pass. */
-        StateTransition,
-        QueueOwnership,
-        /**
-         * Two non-overlapping logical transient resources reuse one physical
-         * whole-object allocation. This is an execution dependency, not a CPU
-         * recording dependency: immutable command lists may still be recorded
-         * in parallel and are submitted in compiled order.
-         */
-        TransientAlias,
-    };
-
-    struct CompiledAccess {
-        PassHandle     pass{};
-        ResourceHandle resource{};
-        AccessMode     mode = AccessMode::Read;
-        ResourceRange  range{};
-        ResourceState  state{};
-        ExecutionDomain domain{};
-        uint32          input_version  = InvalidVersion;
-        uint32          output_version = InvalidVersion;
-    };
-
-    struct CompiledEdgeReason {
-        EdgeReasonKind kind = EdgeReasonKind::Explicit;
-        ResourceHandle resource{};
-        ResourceRange  range{};
-        uint32         input_version  = InvalidVersion;
-        uint32         output_version = InvalidVersion;
-
-        friend bool operator==(const CompiledEdgeReason&, const CompiledEdgeReason&) = default;
-    };
-
-    struct CompiledEdge {
-        PassHandle src{};
-        PassHandle dst{};
-
-        friend bool operator==(const CompiledEdge&, const CompiledEdge&) = default;
-    };
-
-    enum class DependencyDiagnostics { Disabled, Enabled };
-
-    /** Optional explanations, sorted by edge endpoints and then reason. */
-    struct CompiledDependencyReason {
-        CompiledEdge       edge{};
-        CompiledEdgeReason reason{};
-
-        friend bool operator==(const CompiledDependencyReason&, const CompiledDependencyReason&) = default;
-    };
-
-    struct CompiledResource {
-        ResourceHandle resource{};
-        uint32         first_use     = InvalidIndex;
-        uint32         last_use      = InvalidIndex;
-        uint32         version_count = 0;
-        /** Compiler-assigned whole-object transient allocation slot. */
-        uint32         transient_slot = InvalidIndex;
-        bool           imported      = false;
-        bool           exported      = false;
-    };
-
-    struct CompiledDependencyLevel {
-        std::vector<PassHandle> passes{};
-    };
-
-    /**
-     * One stable pass identity in compiled order. Execution may place multiple
-     * units in one frontend stream; native translation batching remains separate.
-     */
-    struct CompiledFrontendRecordUnit {
-        uint32                      source_index = 0;
-        QueueBinding            target_queue{};
-        PassHandle              pass{};
-        PassRecordPolicy        record_policy = PassRecordPolicy::Serial;
-        uint32                      recording_workload = 1;
-        ERHITranslateExecutionClass native_translate_class{
-            ERHITranslateExecutionClass::Parallel
-        };
-
-    };
-
-    /**
-     * Contiguous frontend recording units that may be dispatched together.
-     * GPU resource hazards do not split a group because immutable frontend
-     * command streams can be recorded concurrently and assembled later in
-     * compiled order. CPU preparation must use Prepare/Record contracts, not
-     * GPU graph edges to communicate between recording callbacks.
-     */
-    struct CompiledFrontendDispatchGroup {
-        uint32           first_unit    = 0;
-        uint32           unit_count    = 0;
-        PassRecordPolicy record_policy = PassRecordPolicy::Serial;
-    };
-
-    /**
-     * One canonical synchronization decision for one atomic resource cell.
-     * Lowering materializes queue_ownership as one paired release/acquire;
-     * RDG compilation itself remains backend-neutral.
-     */
-    struct CompiledBarrierSource {
-        PassHandle      pass{};
-        ResourceState   state{};
-        AccessMode      access = AccessMode::None;
-        ExecutionDomain domain{QueueRole::None, GpuWorkType::None};
-
-        friend bool operator==(const CompiledBarrierSource&, const CompiledBarrierSource&) = default;
-    };
-
-    struct CompiledBarrier {
-        ResourceHandle  resource{};
-        ResourceRange   range{};
-        /** Representative predecessor; sources is authoritative. Invalid for an external/undefined boundary. */
-        PassHandle      src_pass{};
-        PassHandle      dst_pass{};
-        /** Current tracked state at the destination boundary, independent of source fan-in. */
-        ResourceState   before_state{};
-        ResourceState   after_state{};
-        /** Representative source scope; sources is authoritative when it is non-empty. */
-        AccessMode      before_access = AccessMode::None;
-        AccessMode      after_access  = AccessMode::None;
-        ExecutionDomain src_domain{QueueRole::None, GpuWorkType::None};
-        ExecutionDomain dst_domain{QueueRole::None, GpuWorkType::None};
-        bool             state_transition = false;
-        bool             memory_dependency = false;
-        bool             execution_dependency = false;
-        bool             queue_dependency = false;
-        bool             queue_ownership = false;
-        bool             discard_previous_contents = false;
-        bool             import_boundary = false;
-        bool             export_boundary = false;
-        bool             source_state_unknown = false;
-        /** Whole-object transient reuse boundary between two logical resources. */
-        bool             transient_alias = false;
-        /** Authoritative synchronization frontier whose scopes must be represented by lowering. */
-        std::vector<CompiledBarrierSource> sources{};
-    };
-
-    /**
-     * Compiler-selected reuse of one descriptor-exact physical transient slot.
-     *
-     * This models whole RHI-object reuse. It is intentionally distinct from
-     * placed-resource / shared-heap aliasing.
-     */
-    struct CompiledAliasBoundary {
-        uint32         transient_slot = InvalidIndex;
-        ResourceHandle predecessor_resource{};
-        ResourceHandle successor_resource{};
-        /** Latest source for compact diagnostics; source_frontier is authoritative. */
-        PassHandle     primary_src_pass{};
-        std::vector<PassHandle> source_frontier{};
-        PassHandle     dst_pass{};
-        uint32                  barrier_index = InvalidIndex;
-    };
-
-    struct CompiledQueueSync {
-        uint32              id = 0;
-        PassHandle   signal_pass{};
-        PassHandle   wait_pass{};
-        QueueBinding signal_queue{};
-        QueueBinding wait_queue{};
-        uint32              signal_batch      = InvalidIndex;
-        uint32              wait_batch        = InvalidIndex;
-        bool         gpu_wait_required = false;
-        std::vector<uint32> dependency_edges{};
-        std::vector<uint32> barriers{};
-    };
-
-    struct CompiledPassBarriers {
-        PassHandle            pass{};
-        std::vector<uint32>   before{};
-    };
-
-    struct CompiledQueueBatch {
-        uint32                  id = 0;
-        QueueBinding            queue{};
-        std::vector<PassHandle> passes{};
-        /**
-         * An externally managed submit/synchronization scope. It is always a
-         * standalone batch so managed lowering cannot place commands or
-         * barriers across the external-control boundary.
-         */
-
-        /**
-         * Correlated split acquire/release placement hints. An index in pre/post never means that the
-         * full CompiledBarrier should be emitted again; pass_barriers and prologue/epilogue remain the
-         * canonical boundaries. Export transitions are deliberately epilogue-only.
-         */
-        std::vector<uint32> pre_barriers{};
-        std::vector<uint32> post_barriers{};
-        std::vector<uint32> wait_syncs{};
-        std::vector<uint32> signal_syncs{};
-    };
-
-    /**
-     * Immutable compiler output. frontend_record_units is the executable CPU
-     * ownership schedule; barriers, queue_batches, and queue_syncs are the
-     * active Graphics/Compute/Copy lowering contract. Queue syncs describe
-     * managed internal pass/batch edges only. External import/export/present
-     * synchronization endpoints remain intentionally absent.
-     */
-    struct CompiledPlan {
-        /** Stable topological execution order. CPU recording policy is described separately below. */
-        std::vector<PassHandle> execution_order{};
-        /** Minimal hazard, explicit, state, and ownership frontier without fake serial edges. */
-        std::vector<CompiledEdge> edges{};
-        /** Absent unless requested before Compile; never used to execute or validate the plan. */
-        std::optional<std::vector<CompiledDependencyReason>> dependency_reasons{};
-        [[nodiscard]] RENDER_API std::span<const CompiledDependencyReason>
-        GetDependencyReasons(PassHandle src, PassHandle dst) const;
-        /** Atomic subresource/range accesses with logical input/output versions. */
-        std::vector<CompiledAccess>   accesses{};
-        std::vector<CompiledResource> resources{};
-        /** Diagnostic waves derived on demand from a successfully compiled graph. */
-        [[nodiscard]] RENDER_API std::vector<CompiledDependencyLevel> BuildDependencyLevels() const;
-        /** Stable one-pass frontend sources with explicit thread-safety classification. */
-        std::vector<CompiledFrontendRecordUnit> frontend_record_units{};
-        /** CPU-class dispatch groups; GPU dependency edges never split them. */
-        std::vector<CompiledFrontendDispatchGroup> frontend_dispatch_groups{};
-        /** Canonical state/memory/ownership decisions, prior to backend-specific lowering. */
-        std::vector<CompiledBarrier> barriers{};
-        /** Descriptor-exact, non-overlapping whole-object transient reuse boundaries. */
-        std::vector<CompiledAliasBoundary> alias_boundaries{};
-        /** Prospective multi-queue batches and their GPU wait/signal relationships. */
-        std::vector<CompiledQueueBatch> queue_batches{};
-        std::vector<CompiledQueueSync>  queue_syncs{};
-        std::vector<CompiledPassBarriers> pass_barriers{};
-        /** Boundary requirements only; active lowering must bind external synchronization first. */
-        std::vector<uint32> prologue_barriers{};
-        std::vector<uint32> epilogue_barriers{};
-        /**
-         * False when a participating physical cell has no logical state. True only means the
-         * shadow state model is complete; it does not mean this plan can be lowered or submitted.
-         */
-        bool state_plan_complete = true;
-
-        void Clear() {
-            execution_order.clear();
-            edges.clear();
-            dependency_reasons.reset();
-            accesses.clear();
-            resources.clear();
-            frontend_record_units.clear();
-            frontend_dispatch_groups.clear();
-            barriers.clear();
-            alias_boundaries.clear();
-            queue_batches.clear();
-            queue_syncs.clear();
-            pass_barriers.clear();
-            prologue_barriers.clear();
-            epilogue_barriers.clear();
-            state_plan_complete = true;
-        }
-    };
 
     class RENDER_API PassBuilder {
     public:
-        // Legacy whole-resource declarations remain available for compatibility.
+        // Legacy whole-resource declarations remain available for compatibility tests.
         PassBuilder& Read(ResourceHandle resource, std::string_view range = "all");
         PassBuilder& Write(ResourceHandle resource, std::string_view range = "all");
-        PassBuilder& ReadWrite(ResourceHandle resource, std::string_view range = "all");
 
         PassBuilder& Read(TextureHandle resource, TextureRange range = {});
         PassBuilder& Write(TextureHandle resource, TextureRange range = {});
         PassBuilder& ReadWrite(TextureHandle resource, TextureRange range = {});
-        PassBuilder& Read(
-            TextureHandle     resource,
-            TextureAccessType type,
-            TextureRange      range = {}
-        );
-        PassBuilder& Write(
-            TextureHandle     resource,
-            TextureAccessType type,
-            TextureRange      range = {}
-        );
-        PassBuilder& ReadWrite(
-            TextureHandle     resource,
-            TextureAccessType type,
-            TextureRange      range = {}
-        );
+        PassBuilder& Read(TextureHandle resource, TextureAccessType type, TextureRange range = {});
+        PassBuilder& Write(TextureHandle resource, TextureAccessType type, TextureRange range = {});
+        PassBuilder& ReadWrite(TextureHandle resource, TextureAccessType type, TextureRange range = {});
 
         PassBuilder& Read(BufferHandle resource, BufferRange range = {});
         PassBuilder& Write(BufferHandle resource, BufferRange range = {});
         PassBuilder& ReadWrite(BufferHandle resource, BufferRange range = {});
-        PassBuilder& Read(
-            BufferHandle     resource,
-            BufferAccessType type,
-            BufferRange      range = {}
-        );
-        PassBuilder& Write(
-            BufferHandle     resource,
-            BufferAccessType type,
-            BufferRange      range = {}
-        );
-        PassBuilder& ReadWrite(
-            BufferHandle     resource,
-            BufferAccessType type,
-            BufferRange      range = {}
-        );
+        PassBuilder& Read(BufferHandle resource, BufferAccessType type, BufferRange range = {});
+        PassBuilder& Write(BufferHandle resource, BufferAccessType type, BufferRange range = {});
+        PassBuilder& ReadWrite(BufferHandle resource, BufferAccessType type, BufferRange range = {});
 
         PassBuilder& Read(TokenHandle resource);
         PassBuilder& Write(TokenHandle resource);
@@ -722,13 +138,8 @@ public:
          * passes must still declare their real GPU reads.
          */
         PassBuilder& Reference(ResourceHandle resource);
-        PassBuilder& Reference(TextureHandle resource) {
-            return Reference(resource.Untyped());
-        }
-        PassBuilder& Reference(BufferHandle resource) {
-            return Reference(resource.Untyped());
-        }
-        PassBuilder& Reference(TokenHandle resource) {
+        template<ResourceKind Kind>
+        PassBuilder& Reference(TypedResourceHandle<Kind> resource) {
             return Reference(resource.Untyped());
         }
 
@@ -756,19 +167,16 @@ public:
     };
 
     struct ExecutedPassInfo {
-        PassHandle       handle{};
-        std::string_view name{};
-        ExecutionDomain domain{};
-        bool             side_effect{false};
-        PassRecordPolicy record_policy = PassRecordPolicy::Serial;
-        ERHITranslateExecutionClass translate_execution_class{
-            ERHITranslateExecutionClass::Parallel
-        };
+        PassHandle                  handle{};
+        std::string_view            name{};
+        ExecutionDomain             domain{};
+        bool                        side_effect{false};
+        PassRecordPolicy            record_policy = PassRecordPolicy::Serial;
+        ERHITranslateExecutionClass translate_execution_class{ERHITranslateExecutionClass::Parallel};
     };
 
-    using SetupCallback         = std::function<void(PassBuilder&)>;
-
-    using RecordCallback        = std::function<void(CommandList&)>;
+    using SetupCallback  = std::function<void(PassBuilder&)>;
+    using RecordCallback = std::function<void(CommandList&)>;
 
     /**
      * Called once for each actual stream, with all its passes in compiled order.
@@ -787,8 +195,7 @@ public:
      * ExecuteFrontendRecordingPlan; active lowering releases every published
      * group through one graph-wide commit gate only after the whole graph succeeds.
      */
-    using FrontendSourcePublisher =
-        std::function<void(Array<RHIRecordingSource>&&)>;
+    using FrontendSourcePublisher = std::function<void(Array<RHIRecordingSource>&&)>;
 
     /**
      * Materializes the compiled queue plan, exact resource ranges and barriers,
@@ -797,7 +204,7 @@ public:
      * such BackendTracked command streams cannot be submitted to Vulkan.
      */
     struct ActiveRecordingOptions {
-        bool         enabled                  = false;
+        bool enabled = false;
 
         /** Defaults to the global completion-safe pool/allocator. */
         RenderGraphTransientAllocator* transient_allocator = nullptr;
@@ -817,20 +224,16 @@ public:
      * disagrees with HasGpuScopeRecorder() fails before source publication.
      */
     struct GpuProfilingOptions {
-        using TryBindSource = std::function<bool(
-            const ExecutedPassInfo&,
-            CommandList&,
-            RHIQueueBinding,
-            uint64 source_order
-        )>;
+        using TryBindSource =
+            std::function<bool(const ExecutedPassInfo&, CommandList&, RHIQueueBinding, uint64 source_order)>;
 
         TryBindSource try_bind_source{};
-
-        uint64        source_order_base         = 0;
+        uint64        source_order_base = 0;
     };
 
+    // Graph lifetime and default execution options.
     static const ActiveRecordingOptions& DefaultActiveRecordingOptions();
-    static const GpuProfilingOptions& DefaultGpuProfilingOptions();
+    static const GpuProfilingOptions&    DefaultGpuProfilingOptions();
 
     explicit RenderGraph(std::string_view name = "RenderGraph");
     RenderGraph(std::string_view name, QueueTopology topology);
@@ -841,6 +244,7 @@ public:
     RenderGraph(RenderGraph&&)                 = delete;
     RenderGraph& operator=(RenderGraph&&)      = delete;
 
+    // Resource declaration and physical binding queries.
     /** Legacy import API. Prefer the typed imports below for new code. */
     ResourceHandle Import(std::string_view name, ResourceKind kind, const void* physical_identity = nullptr);
 
@@ -865,15 +269,11 @@ public:
      * from the physical descriptor so range validation and pool keys cannot
      * drift apart.
      */
-    TextureHandle CreateTransientTexture(
-        std::string_view               name,
-        const RGTransientTextureDesc& allocation_desc
-    );
-    BufferHandle CreateTransientBuffer(
-        std::string_view              name,
-        const RGTransientBufferDesc& allocation_desc
-    );
-    TokenHandle    CreateTransientToken(std::string_view name);
+    TextureHandle
+    CreateTransientTexture(std::string_view name, const RGTransientTextureDesc& allocation_desc);
+    BufferHandle
+                CreateTransientBuffer(std::string_view name, const RGTransientBufferDesc& allocation_desc);
+    TokenHandle CreateTransientToken(std::string_view name);
 
     /**
      * Valid during the declaring pass callback after active allocation.
@@ -883,21 +283,17 @@ public:
     [[nodiscard]] TextureRef GetPhysicalTexture(TextureHandle resource) const;
     [[nodiscard]] BufferRef  GetPhysicalBuffer(BufferHandle resource) const;
 
+    // Boundary states and exports.
     void Export(ResourceHandle resource);
-    void Export(TextureHandle resource) {
-        Export(resource.Untyped());
-    }
-    void Export(BufferHandle resource) {
-        Export(resource.Untyped());
-    }
-    void Export(TokenHandle resource) {
+    template<ResourceKind Kind>
+    void Export(TypedResourceHandle<Kind> resource) {
         Export(resource.Untyped());
     }
 
     /**
      * Boundary owner_queue identifies the queue family that owns the resource before/after the
      * graph. It is not the execution domain of the external access; external work and
-     * synchronization endpoints remain unbound in the shadow plan.
+     * synchronization endpoints remain unbound in the compiled plan.
      */
     void SetInitialState(
         TextureHandle        resource,
@@ -928,6 +324,7 @@ public:
         BufferRange         range       = {}
     );
 
+    // CPU setup pass scheduling and GPU record pass registration.
     /**
      * Schedules one graph-owned, CPU-only preparation callback. Independent
      * setup passes may run concurrently; declared dependencies are completed
@@ -935,42 +332,22 @@ public:
      * publishes one immutable result for later recording callbacks.
      */
     template<typename Input, typename Prepare>
-        requires std::invocable<
-                     std::decay_t<Prepare>&,
-                     const std::decay_t<Input>&> &&
-                 (!std::is_void_v<RGSetupResult<Input, Prepare>>) &&
-                 (!std::is_reference_v<
-                     std::invoke_result_t<
-                         std::decay_t<Prepare>&,
-                         const std::decay_t<Input>&>>) &&
-                 std::move_constructible<RGSetupResult<Input, Prepare>> &&
-                 std::constructible_from<std::decay_t<Input>, Input&&> &&
-                 std::constructible_from<std::decay_t<Prepare>, Prepare&&>
+        requires RGSetupCallable<Input, Prepare>
     auto AddSetupPass(
-        std::string_view name,
-        Input&&          immutable_input,
-        Prepare&&        prepare,
+        std::string_view                 name,
+        Input&&                          immutable_input,
+        Prepare&&                        prepare,
         std::span<const SetupPassHandle> dependencies = {},
-        SetupPassSafety  safety = SetupPassSafety::Restricted
+        SetupPassSafety                  safety       = SetupPassSafety::Restricted
     ) -> RGPreparedValue<RGSetupResult<Input, Prepare>>;
 
     /** Explicit escape hatch for CPU preparation that must use the RHI. */
     template<typename Input, typename Prepare>
-        requires std::invocable<
-                     std::decay_t<Prepare>&,
-                     const std::decay_t<Input>&> &&
-                 (!std::is_void_v<RGSetupResult<Input, Prepare>>) &&
-                 (!std::is_reference_v<
-                     std::invoke_result_t<
-                         std::decay_t<Prepare>&,
-                         const std::decay_t<Input>&>>) &&
-                 std::move_constructible<RGSetupResult<Input, Prepare>> &&
-                 std::constructible_from<std::decay_t<Input>, Input&&> &&
-                 std::constructible_from<std::decay_t<Prepare>, Prepare&&>
+        requires RGSetupCallable<Input, Prepare>
     auto AddUnsafeSetupPass(
-        std::string_view name,
-        Input&&          immutable_input,
-        Prepare&&        prepare,
+        std::string_view                 name,
+        Input&&                          immutable_input,
+        Prepare&&                        prepare,
         std::span<const SetupPassHandle> dependencies = {}
     ) -> RGPreparedValue<RGSetupResult<Input, Prepare>> {
         return AddSetupPass(
@@ -987,7 +364,7 @@ public:
         std::string_view     name,
         const SetupCallback& setup,
         RecordCallback       record,
-        PassRecordPolicy policy
+        PassRecordPolicy     policy
     );
 
     /**
@@ -997,10 +374,7 @@ public:
      * explicit home for queue, GPU work type and side-effect policy.
      */
     template<RGParameterAccessProvider Parameters, typename Record>
-        requires std::invocable<
-            Record&,
-            CommandList&,
-            const std::remove_cvref_t<Parameters>&>
+        requires std::invocable<Record&, CommandList&, const std::remove_cvref_t<Parameters>&>
     PassHandle AddRecordPass(
         std::string_view name,
         Parameters&&     parameters,
@@ -1009,6 +383,7 @@ public:
         PassRecordPolicy policy
     );
 
+    // Compilation, frontend recording execution, and diagnostics.
     /**
      * Compiles declarations without emitting barriers or recording RHI commands.
      * Resource versions follow declaration order; execution follows the compiled dependencies.
@@ -1026,9 +401,9 @@ public:
     bool ExecuteFrontendRecordingPlan(
         const RecordingSourceSetupCallback& configure_recording_source = {},
         bool                                parallel_recording_enabled = true,
-        const FrontendSourcePublisher&      publish_frontend_sources = {},
-        const ActiveRecordingOptions&        active_recording = DefaultActiveRecordingOptions(),
-        const GpuProfilingOptions&            gpu_profiling = DefaultGpuProfilingOptions()
+        const FrontendSourcePublisher&      publish_frontend_sources   = {},
+        const ActiveRecordingOptions&       active_recording           = DefaultActiveRecordingOptions(),
+        const GpuProfilingOptions&          gpu_profiling              = DefaultGpuProfilingOptions()
     );
 
     /**
@@ -1046,10 +421,10 @@ public:
      * execution remains on ExecuteFrontendRecordingPlan's RHI handoff path.
      */
     bool RecordAndMergeFrontendCommands(
-        CommandList&               command_list,
-        bool                       parallel_recording_enabled = true,
-        const GpuProfilingOptions& gpu_profiling = DefaultGpuProfilingOptions(),
-        RenderGraphTransientAllocator* transient_allocator = nullptr
+        CommandList&                   command_list,
+        bool                           parallel_recording_enabled = true,
+        const GpuProfilingOptions&     gpu_profiling              = DefaultGpuProfilingOptions(),
+        RenderGraphTransientAllocator* transient_allocator        = nullptr
     );
 
     [[nodiscard]] bool IsCompiled() const {
@@ -1060,7 +435,7 @@ public:
         return compile_error;
     }
 
-    /** Returns non-executable shadow compiler metadata; see CompiledPlan's contract. */
+    /** Returns immutable compiler metadata; see CompiledPlan's contract. */
     [[nodiscard]] const CompiledPlan& GetCompiledPlan() const {
         return compiled_plan;
     }
@@ -1079,11 +454,11 @@ private:
     friend class RenderGraphAsyncSetupTestAccess;
 
     enum class SetupFaultForTesting : uint8 {
-        None                 = 0,
-        BatchOwnerCreate     = 1 << 0,
-        BatchRuntimeCreate   = 1 << 1,
-        TaskDispatchThrows   = 1 << 2,
-        FailureDiagnostic    = 1 << 3,
+        None               = 0,
+        BatchOwnerCreate   = 1 << 0,
+        BatchRuntimeCreate = 1 << 1,
+        TaskDispatchThrows = 1 << 2,
+        FailureDiagnostic  = 1 << 3,
     };
 
     enum class GpuProfileBindOutcome : uint8 {
@@ -1097,39 +472,36 @@ private:
         AccessMode     mode = AccessMode::Read;
         ResourceRange  range{};
         ResourceState  state{};
-        std::string    legacy_range{};
-        bool           typed = false;
+        bool           typed          = false;
         bool           explicit_state = false;
     };
 
     struct StateDeclaration {
         ResourceRange range{};
         ResourceState state{};
-        QueueRole     queue       = QueueRole::None;
+        QueueRole     queue           = QueueRole::None;
         AccessMode    boundary_access = AccessMode::None;
 
         friend bool operator==(const StateDeclaration&, const StateDeclaration&) = default;
     };
 
     struct ResourceDeclaration {
-        std::string              name{};
-        std::vector<std::string> aliases{};
-        ResourceKind             kind              = ResourceKind::Token;
-        const void*              physical_identity = nullptr;
-        TextureRef               physical_texture{};
-        BufferRef                physical_buffer{};
-        TextureDesc              texture_desc{};
-        BufferDesc               buffer_desc{};
+        std::string                           name{};
+        std::vector<std::string>              aliases{};
+        ResourceKind                          kind              = ResourceKind::Token;
+        const void*                           physical_identity = nullptr;
+        TextureRef                            physical_texture{};
+        BufferRef                             physical_buffer{};
+        TextureDesc                           texture_desc{};
+        BufferDesc                            buffer_desc{};
         std::optional<RGTransientTextureDesc> transient_texture_desc{};
         std::optional<RGTransientBufferDesc>  transient_buffer_desc{};
-        bool                     typed_desc = false;
-        bool                     imported   = false;
-        bool                     exported   = false;
-        bool                     whole_resource_exported = false;
-        std::vector<StateDeclaration> initial_states{};
-        std::vector<StateDeclaration> final_states{};
-        uint32                                first_use = InvalidIndex;
-        uint32                                last_use  = InvalidIndex;
+        bool                                  typed_desc              = false;
+        bool                                  imported                = false;
+        bool                                  exported                = false;
+        bool                                  whole_resource_exported = false;
+        std::vector<StateDeclaration>         initial_states{};
+        std::vector<StateDeclaration>         final_states{};
     };
 
     struct PassDeclaration {
@@ -1138,27 +510,26 @@ private:
         std::vector<ResourceHandle>    references{};
         std::vector<PassHandle>        explicit_dependencies{};
         RecordCallback                 record{};
-        ExecutionDomain               domain{};
-        bool                           side_effect = false;
-        PassRecordPolicy               record_policy = PassRecordPolicy::Serial;
-        uint32                          recording_workload = 1;
-        ERHITranslateExecutionClass     translate_execution_class{
-            ERHITranslateExecutionClass::Parallel
-        };
+        ExecutionDomain                domain{};
+        bool                           side_effect        = false;
+        PassRecordPolicy               record_policy      = PassRecordPolicy::Serial;
+        uint32                         recording_workload = 1;
+        ERHITranslateExecutionClass    translate_execution_class{ERHITranslateExecutionClass::Parallel};
     };
 
     struct SetupPassDeclaration {
-        std::string                              name{};
-        std::vector<uint32>                      dependencies{};
-        SetupPassSafety                          safety = SetupPassSafety::Restricted;
-        std::function<void()>                    execute{};
-        std::function<void(std::string_view)>    fail{};
-        std::function<void(std::string_view)>    annotate_failure{};
+        std::string                           name{};
+        std::vector<uint32>                   dependencies{};
+        SetupPassSafety                       safety = SetupPassSafety::Restricted;
+        std::function<void()>                 execute{};
+        std::function<void(std::string_view)> fail{};
+        std::function<void(std::string_view)> annotate_failure{};
     };
 
     struct SetupBatchState;
     class FrontendRecordMergeExecutor;
 
+    // Internal declaration and boundary helpers.
     ResourceHandle ImportInternal(
         std::string_view   name,
         ResourceKind       kind,
@@ -1173,14 +544,13 @@ private:
         const BufferDesc*  buffer_desc
     );
     void AddAccess(
-        uint32           pass_index,
-        ResourceHandle   resource,
-        AccessMode       mode,
-        ResourceRange    range,
-        ResourceState    state,
-        bool             typed,
-        bool             explicit_state,
-        std::string_view legacy_range = {}
+        uint32         pass_index,
+        ResourceHandle resource,
+        AccessMode     mode,
+        ResourceRange  range,
+        ResourceState  state,
+        bool           typed,
+        bool           explicit_state
     );
     void AddStateDeclaration(
         ResourceHandle resource,
@@ -1196,28 +566,27 @@ private:
     void AddReference(uint32 pass_index, ResourceHandle resource);
     void MarkSideEffect(uint32 pass_index);
     void SetExecutionDomain(uint32 pass_index, QueueRole queue, GpuWorkType work);
-    void SetPassTranslateExecutionClass(
-        uint32                      pass_index,
-        ERHITranslateExecutionClass execution_class
-    );
+    void SetPassTranslateExecutionClass(uint32 pass_index, ERHITranslateExecutionClass execution_class);
+
+    // Async setup pass orchestration.
     SetupPassHandle RegisterSetupPass(
-        std::string_view                         setup_name,
-        std::span<const SetupPassHandle>         dependencies,
-        SetupPassSafety                         safety,
-        std::function<void()>                    execute,
-        std::function<void(std::string_view)>    fail,
-        std::function<void(std::string_view)>    annotate_failure
+        std::string_view                      setup_name,
+        std::span<const SetupPassHandle>      dependencies,
+        SetupPassSafety                       safety,
+        std::function<void()>                 execute,
+        std::function<void(std::string_view)> fail,
+        std::function<void(std::string_view)> annotate_failure
     );
     void DispatchSetupPassesAsync();
     void FailUndispatchedSetupPasses(std::string_view reason) noexcept;
     bool WaitSetupPasses(std::string& error) noexcept;
+
+    // Compile state and execution metadata helpers.
     bool InvalidateCompile();
     bool FailCompile(std::string message);
 
-    [[nodiscard]] ExecutedPassInfo MakeExecutedPassInfo(
-        PassHandle pass
-    ) const;
-    GpuProfileBindOutcome BindGpuProfileSource(
+    [[nodiscard]] ExecutedPassInfo MakeExecutedPassInfo(PassHandle pass) const;
+    GpuProfileBindOutcome          BindGpuProfileSource(
         const GpuProfilingOptions& options,
         const ExecutedPassInfo&    pass_info,
         CommandList&               command_list,
@@ -1236,25 +605,30 @@ private:
         }
     };
 
+    // Graph identity and declared topology/resources/passes.
     std::string                      name{};
+    uint64                           graph_id = InvalidGraphId;
+    QueueTopology                    queue_topology{};
     std::vector<ResourceDeclaration> resources{};
     // Graph-local declaration indexes. Names include aliases; only imports
     // have a physical identity while declarations remain mutable.
     std::unordered_map<std::string, uint32, ResourceNameHash, std::equal_to<>> resource_names{};
     std::unordered_map<const void*, uint32>                                    imported_resource_ids{};
-    std::vector<PassDeclaration>     passes{};
+    std::vector<PassDeclaration>                                               passes{};
+
+    // Async CPU setup pass state and test fault injection hooks.
     std::vector<SetupPassDeclaration> setup_passes{};
     SharedPtr<SetupBatchState>        setup_batch{};
-    CompiledPlan                     compiled_plan{};
-    std::vector<std::string>         declaration_errors{};
-    std::string                      compile_error{};
-    uint64                                                                     graph_id = InvalidGraphId;
-    QueueTopology                    queue_topology{};
-    bool                             compiled = false;
-    bool                             executed = false;
-    bool                             setup_dispatched = false;
-    bool                             setup_failed_before_batch = false;
-    uint8                                                                      setup_faults_for_testing  = 0;
+    bool                              setup_dispatched          = false;
+    bool                              setup_failed_before_batch = false;
+    uint8                             setup_faults_for_testing  = 0;
+
+    // Compilation diagnostics, compiled IR, and execution flags.
+    CompiledPlan             compiled_plan{};
+    std::vector<std::string> declaration_errors{};
+    std::string              compile_error{};
+    bool                     compiled = false;
+    bool                     executed = false;
 };
 
 } // namespace Moer::Render
