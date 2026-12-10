@@ -25,25 +25,25 @@ VulkanCommandRecorder::~VulkanCommandRecorder() {
     quarantined_contexts.clear();
 }
 
-void VulkanCommandRecorder::Record(VulkanPendingSubmission& _pending) noexcept {
+void VulkanCommandRecorder::Record(VulkanPendingSubmission& pending) noexcept {
     assert(GetCurrentRHIThreadRole() == ERHIThreadRole::Translate);
-    assert(queue_type == _pending.context.queue_type);
+    assert(queue_type == pending.context.queue_type);
     if (queue_type == EQueueType::Copy) {
-        RecordCopy(_pending);
+        RecordCopy(pending);
         return;
     }
-    assert(_pending.execution_lease.OwnsGate());
-    if (_pending.submission_outcome.has_value()) {
+    assert(pending.execution_lease.OwnsGate());
+    if (pending.submission_outcome.has_value()) {
         ResetProfiling();
         return;
     }
     try {
-        RecordCommands(_pending);
+        RecordCommands(pending);
     } catch (const std::exception& error) {
-        RejectRecording(_pending, {EVulkanOperationStatus::Faulted, VK_ERROR_UNKNOWN}, error.what());
+        RejectRecording(pending, {EVulkanOperationStatus::Faulted, VK_ERROR_UNKNOWN}, error.what());
     } catch (...) {
         RejectRecording(
-            _pending, {EVulkanOperationStatus::Faulted, VK_ERROR_UNKNOWN}, "unexpected command recording failure"
+            pending, {EVulkanOperationStatus::Faulted, VK_ERROR_UNKNOWN}, "unexpected command recording failure"
         );
     }
 }
@@ -59,20 +59,20 @@ ProfileData VulkanCommandRecorder::GetProfilerEntry() {
 }
 
 void VulkanCommandRecorder::RejectRecording(
-    VulkanPendingSubmission&     _pending,
-    const VulkanOperationResult& _outcome,
-    std::string_view             _reason
+    VulkanPendingSubmission&     pending,
+    const VulkanOperationResult& outcome,
+    std::string_view             reason
 ) noexcept {
     LogQueueErrorNoexcept(
         "[VulkanCommandRecorder] recording rejected: timeline={} reason={} VkResult={}",
-        _pending.timeline,
-        _reason,
-        static_cast<int32>(_outcome.result)
+        pending.timeline,
+        reason,
+        static_cast<int32>(outcome.result)
     );
     ResetProfiling();
-    _pending.submission_outcome    = _outcome;
-    _pending.recoverable_rejection = _outcome.status == EVulkanOperationStatus::Rejected && !device.IsFaulted() &&
-                                     _outcome.result != VK_ERROR_DEVICE_LOST;
+    pending.submission_outcome    = outcome;
+    pending.recoverable_rejection = outcome.status == EVulkanOperationStatus::Rejected && !device.IsFaulted() &&
+                                     outcome.result != VK_ERROR_DEVICE_LOST;
     device.RecordRejectedSubmit();
 }
 
@@ -102,21 +102,21 @@ Array<RHIResource*> VulkanCommandRecorder::TakeDeferredReleases() {
 }
 
 void VulkanCommandRecorder::RecycleContext(
-    UniquePtr<VulkanCommandContext> _context,
-    bool                            _gpu_submitted,
-    bool                            _can_recycle_submitted
+    UniquePtr<VulkanCommandContext> context,
+    bool                            gpu_submitted,
+    bool                            can_recycle_submitted
 ) {
-    if (!_context) {
+    if (!context) {
         return;
     }
-    const bool reset = _gpu_submitted ? (_can_recycle_submitted && _context->Reset()) :
-                                        (!device.IsFaulted() && _context->ResetAbandoned());
+    const bool reset = gpu_submitted ? (can_recycle_submitted && context->Reset()) :
+                                        (!device.IsFaulted() && context->ResetAbandoned());
     if (reset && !device.IsFaulted()) {
-        available_contexts.Push(_context.release());
+        available_contexts.Push(context.release());
     } else {
         device.RecordAllocatorQuarantine();
         device.RecordSkippedCommandPoolReset();
-        quarantined_contexts.emplace_back(std::move(_context));
+        quarantined_contexts.emplace_back(std::move(context));
     }
 }
 

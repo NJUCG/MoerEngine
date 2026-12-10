@@ -24,12 +24,12 @@ class VulkanCommandList;
 class VulkanDevice;
 struct QueryCmd;
 
-class VkNativeQueryPool {
+class VulkanNativeQueryPool {
 public:
-    VkNativeQueryPool(VulkanDevice& _device, VkQueryType _type, uint32 _count, EQueueType _queue_type);
-    ~VkNativeQueryPool();
-    VkNativeQueryPool(const VkNativeQueryPool&)            = delete;
-    VkNativeQueryPool& operator=(const VkNativeQueryPool&) = delete;
+    VulkanNativeQueryPool(VulkanDevice& device, VkQueryType type, uint32 count, EQueueType queue_type);
+    ~VulkanNativeQueryPool();
+    VulkanNativeQueryPool(const VulkanNativeQueryPool&)            = delete;
+    VulkanNativeQueryPool& operator=(const VulkanNativeQueryPool&) = delete;
 
     VkQueryPool GetHandle() const {
         return query_pool;
@@ -44,12 +44,12 @@ public:
 private:
     friend class VulkanCommandQueries;
 
-    [[nodiscard]] VkQueryPool CreatePool(uint32 _query_count);
+    [[nodiscard]] VkQueryPool CreatePool(uint32 query_count);
     // The query owner may grow or host-reset an idle pool only before
     // command-buffer recording starts. Keeping both operations private makes
     // its single-owner synchronization contract explicit.
-    void EnsureCapacity(uint32 _required_count);
-    void ResetHost(uint32 _first_query, uint32 _query_count);
+    void EnsureCapacity(uint32 required_count);
+    void ResetHost(uint32 first_query, uint32 query_count);
 
     VulkanDevice& device;
     VkQueryPool   query_pool{VK_NULL_HANDLE};
@@ -62,18 +62,18 @@ private:
 // This object stays with the command context through Submission and Completion.
 class VulkanCommandQueries {
 public:
-    VulkanCommandQueries(VulkanDevice& _device, EQueueType _queue_type);
+    VulkanCommandQueries(VulkanDevice& device, EQueueType queue_type);
     VulkanCommandQueries(const VulkanCommandQueries&)            = delete;
     VulkanCommandQueries& operator=(const VulkanCommandQueries&) = delete;
 
     // Reserve before recording: timestamps use one slot per boundary;
     // occlusion begin/end pairs share one slot.
-    void EnsureQueryCapacity(size_t _timestamp_slot_count, size_t _occlusion_pair_count);
+    void EnsureQueryCapacity(size_t timestamp_slot_count, size_t occlusion_pair_count);
     // A recycled command context can switch native/degraded timestamp capability
     // only before recording its first query boundary.
     void
-    ConfigureTimestampCapabilityForRecording(uint32 _valid_bits, EVulkanTimestampQueryResetMode _reset_mode);
-    void RecordQuery(VulkanCommandList& _cmd_list, const QueryCmd& _cmd);
+    ConfigureTimestampCapabilityForRecording(uint32 valid_bits, EVulkanTimestampQueryResetMode reset_mode);
+    void RecordQuery(VulkanCommandList& cmd_list, const QueryCmd& cmd);
 
     [[nodiscard]] bool HasQueries() const noexcept {
         return !timestamp_query_records.empty() || !occlusion_query_records.empty();
@@ -82,14 +82,14 @@ public:
     // Prepare reads native results without publishing. The queue retires
     // submission signals and command context callbacks before publishing the batch,
     // then releases query callbacks only after every result is published.
-    [[nodiscard]] VkResult PrepareQueriesAfterGpuCompletion(const VulkanOperationContext& _context) noexcept;
+    [[nodiscard]] VkResult PrepareQueriesAfterGpuCompletion(const VulkanOperationContext& context) noexcept;
 
     void PublishQueriesAfterGpuCompletion(
-        QueryPublishBatch _batch,
-        bool              _gpu_success,
-        std::string_view  _failure_reason
+        QueryPublishBatch batch,
+        bool              gpu_success,
+        std::string_view  failure_reason
     ) noexcept;
-    void NotifyQueriesAfterGpuCompletion(QueryPublishBatch _batch) noexcept;
+    void NotifyQueriesAfterGpuCompletion(QueryPublishBatch batch) noexcept;
 
     // Clear CPU records after command-pool reset; retain native pools for reuse.
     void ClearRecords() noexcept;
@@ -130,36 +130,36 @@ private:
     };
 
     // Timestamp recording and completion.
-    TimestampQueryRecord* FindTimestampQueryRecord(uint64 _token_id) noexcept;
-    void                  EnsureTimestampQueryCapacity(size_t _required_count);
+    TimestampQueryRecord* FindTimestampQueryRecord(uint64 token_id) noexcept;
+    void                  EnsureTimestampQueryCapacity(size_t required_count);
     uint32                AllocateTimestampQuerySlot();
-    void                  RecordTimestampQuery(VulkanCommandList& _cmd_list, const QueryCmd& _cmd);
+    void                  RecordTimestampQuery(VulkanCommandList& cmd_list, const QueryCmd& cmd);
 
     [[nodiscard]] VkResult
-    PrepareTimestampQueriesAfterGpuCompletion(const VulkanOperationContext& _context) noexcept;
+    PrepareTimestampQueriesAfterGpuCompletion(const VulkanOperationContext& context) noexcept;
 
     void PublishTimestampQueriesAfterGpuCompletion(
-        QueryPublishBatch _batch,
-        bool              _gpu_success,
-        std::string_view  _failure_reason
+        QueryPublishBatch batch,
+        bool              gpu_success,
+        std::string_view  failure_reason
     ) noexcept;
-    void NotifyTimestampQueriesAfterGpuCompletion(QueryPublishBatch _batch) noexcept;
+    void NotifyTimestampQueriesAfterGpuCompletion(QueryPublishBatch batch) noexcept;
 
     // Occlusion recording and completion.
-    OcclusionQueryRecord* FindOcclusionQueryRecord(uint64 _token_id) noexcept;
-    void                  EnsureOcclusionQueryCapacity(size_t _required_count);
+    OcclusionQueryRecord* FindOcclusionQueryRecord(uint64 token_id) noexcept;
+    void                  EnsureOcclusionQueryCapacity(size_t required_count);
     uint32                AllocateOcclusionQuerySlot();
-    void                  RecordOcclusionQuery(VulkanCommandList& _cmd_list, const QueryCmd& _cmd);
+    void                  RecordOcclusionQuery(VulkanCommandList& cmd_list, const QueryCmd& cmd);
 
     [[nodiscard]] VkResult
-    PrepareOcclusionQueriesAfterGpuCompletion(const VulkanOperationContext& _context) noexcept;
+    PrepareOcclusionQueriesAfterGpuCompletion(const VulkanOperationContext& context) noexcept;
 
     void PublishOcclusionQueriesAfterGpuCompletion(
-        QueryPublishBatch _batch,
-        bool              _gpu_success,
-        std::string_view  _failure_reason
+        QueryPublishBatch batch,
+        bool              gpu_success,
+        std::string_view  failure_reason
     ) noexcept;
-    void NotifyOcclusionQueriesAfterGpuCompletion(QueryPublishBatch _batch) noexcept;
+    void NotifyOcclusionQueriesAfterGpuCompletion(QueryPublishBatch batch) noexcept;
 
     VulkanDevice& device;
     EQueueType    queue_type;
@@ -174,8 +174,8 @@ private:
     // Most recordings never contain an explicit Query command. Lazily creating
     // this pool avoids adding a native driver object to every ordinary,
     // parallel-worker, fallback, and Copy command context.
-    std::optional<VkNativeQueryPool> timestamp_pool;
-    std::optional<VkNativeQueryPool> occlusion_pool;
+    std::optional<VulkanNativeQueryPool> timestamp_pool;
+    std::optional<VulkanNativeQueryPool> occlusion_pool;
 };
 
 } // namespace Moer::Render

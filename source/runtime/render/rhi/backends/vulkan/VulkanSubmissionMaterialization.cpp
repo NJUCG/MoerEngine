@@ -16,12 +16,12 @@ struct VulkanOriginalSourceMaterialization {
 } // namespace
 
 VulkanSegmentMaterializationResult
-MaterializeMultiSegmentBatch(RHISubmissionBatch& _batch, const RHIQueueTopology& _queue_topology) {
+MaterializeMultiSegmentBatch(RHISubmissionBatch& batch, const RHIQueueTopology& queue_topology) {
     VulkanSegmentMaterializationResult result{};
-    result.original_source_count = _batch.submits.size();
+    result.original_source_count = batch.submits.size();
 
     size_t executable_source_count = 0;
-    for (const RHISourceSubmitPlan& source_plan : _batch.topology.source_plans) {
+    for (const RHISourceSubmitPlan& source_plan : batch.topology.source_plans) {
         result.changed              = result.changed || source_plan.segment_plan_count > 1;
         const size_t retained_count = source_plan.segment_plan_count > 1 ? source_plan.segment_plan_count : 1;
         if (retained_count > std::numeric_limits<size_t>::max() - executable_source_count) {
@@ -39,7 +39,7 @@ MaterializeMultiSegmentBatch(RHISubmissionBatch& _batch, const RHIQueueTopology&
 #endif
     if (!result.changed) {
 #if MOER_VULKAN_TEST_SUPPORT
-        for (size_t source_index = 0; source_index < _batch.submits.size(); ++source_index) {
+        for (size_t source_index = 0; source_index < batch.submits.size(); ++source_index) {
             result.sources.emplace_back(VulkanExecutableSourceMetadata{
                 .original_source_index = static_cast<uint32>(source_index),
                 .source_segment_index  = 0,
@@ -50,14 +50,14 @@ MaterializeMultiSegmentBatch(RHISubmissionBatch& _batch, const RHIQueueTopology&
         return result;
     }
 
-    Array<VulkanOriginalSourceMaterialization> source_materializations(_batch.submits.size());
+    Array<VulkanOriginalSourceMaterialization> source_materializations(batch.submits.size());
     Array<RHISubmissionRequest>                executable_sources{};
     executable_sources.reserve(executable_source_count);
 
-    for (size_t source_index = 0; source_index < _batch.submits.size(); ++source_index) {
-        RHISubmissionRequest&           source_entry  = _batch.submits[source_index];
+    for (size_t source_index = 0; source_index < batch.submits.size(); ++source_index) {
+        RHISubmissionRequest&           source_entry  = batch.submits[source_index];
         CmdSubmit&                      source_submit = source_entry.submit;
-        const RHISourceSubmitPlan&      source_plan   = _batch.topology.source_plans[source_index];
+        const RHISourceSubmitPlan&      source_plan   = batch.topology.source_plans[source_index];
 
         VulkanOriginalSourceMaterialization& materialization = source_materializations[source_index];
         materialization.executable_begin                     = executable_sources.size();
@@ -89,7 +89,7 @@ MaterializeMultiSegmentBatch(RHISubmissionBatch& _batch, const RHIQueueTopology&
 
         for (size_t segment_index = 0; segment_index < source_plan.segment_plan_count; ++segment_index) {
             const RHISubmissionSegmentPlan& segment_plan =
-                _batch.topology.segments[source_plan.segment_plan_begin + segment_index];
+                batch.topology.segments[source_plan.segment_plan_begin + segment_index];
             const RHISubmitSegment& descriptor    = segment_plan.segment;
             const size_t            command_count = descriptor.end - descriptor.begin;
 
@@ -151,10 +151,10 @@ MaterializeMultiSegmentBatch(RHISubmissionBatch& _batch, const RHIQueueTopology&
             bool cross_native_predecessor_wait = false;
             if (segment_index != 0) {
                 const RHISubmissionSegmentPlan& predecessor_plan =
-                    _batch.topology.segments[source_plan.segment_plan_begin + segment_index - 1];
+                    batch.topology.segments[source_plan.segment_plan_begin + segment_index - 1];
                 cross_native_predecessor_wait =
-                    _queue_topology.Resolve(predecessor_plan.segment.queue).native_queue_id !=
-                    _queue_topology.Resolve(descriptor.queue).native_queue_id;
+                    queue_topology.Resolve(predecessor_plan.segment.queue).native_queue_id !=
+                    queue_topology.Resolve(descriptor.queue).native_queue_id;
                 if (cross_native_predecessor_wait) {
                     const FenceRef& predecessor_outcome =
                         materialization.completion->SegmentOutcome(segment_index - 1);
@@ -189,8 +189,8 @@ MaterializeMultiSegmentBatch(RHISubmissionBatch& _batch, const RHIQueueTopology&
     // noexcept for the owned payload types.
     Array<RHISourceSubmitDescription> descriptions{};
     descriptions.reserve(executable_source_count);
-    for (size_t source_index = 0; source_index < _batch.submits.size(); ++source_index) {
-        const RHISubmissionRequest&                source_entry    = _batch.submits[source_index];
+    for (size_t source_index = 0; source_index < batch.submits.size(); ++source_index) {
+        const RHISubmissionRequest&                source_entry    = batch.submits[source_index];
         const VulkanOriginalSourceMaterialization& materialization = source_materializations[source_index];
         if (materialization.executable_count == 1) {
             descriptions.emplace_back(RHISourceSubmitDescription{
@@ -217,14 +217,14 @@ MaterializeMultiSegmentBatch(RHISubmissionBatch& _batch, const RHIQueueTopology&
         }
     }
 
-    RHISubmissionTopologyPlan executable_topology = BuildRHISubmissionTopology(descriptions, _batch.sequence);
+    RHISubmissionTopologyPlan executable_topology = BuildRHISubmissionTopology(descriptions, batch.sequence);
     if (!executable_topology.IsValid() ||
         executable_topology.source_plans.size() != executable_sources.size()) {
         throw std::runtime_error("multi-segment materialization produced an invalid executable topology");
     }
 
-    for (size_t source_index = 0; source_index < _batch.submits.size(); ++source_index) {
-        RHISubmissionRequest&                source_entry    = _batch.submits[source_index];
+    for (size_t source_index = 0; source_index < batch.submits.size(); ++source_index) {
+        RHISubmissionRequest&                source_entry    = batch.submits[source_index];
         VulkanOriginalSourceMaterialization& materialization = source_materializations[source_index];
         if (materialization.executable_count == 1) {
             executable_sources[materialization.executable_begin].submit = std::move(source_entry.submit);
@@ -235,10 +235,10 @@ MaterializeMultiSegmentBatch(RHISubmissionBatch& _batch, const RHIQueueTopology&
             std::move(source_entry.submit.callbacks), std::move(source_entry.submit.success_callbacks)
         );
 
-        const RHISourceSubmitPlan& source_plan = _batch.topology.source_plans[source_index];
+        const RHISourceSubmitPlan& source_plan = batch.topology.source_plans[source_index];
         for (size_t segment_index = 0; segment_index < materialization.executable_count; ++segment_index) {
             const RHISubmitSegment& descriptor =
-                _batch.topology.segments[source_plan.segment_plan_begin + segment_index].segment;
+                batch.topology.segments[source_plan.segment_plan_begin + segment_index].segment;
             CmdSubmit& executable_submit =
                 executable_sources[materialization.executable_begin + segment_index].submit;
             for (size_t command_index = descriptor.begin; command_index < descriptor.end; ++command_index) {
@@ -275,8 +275,8 @@ MaterializeMultiSegmentBatch(RHISubmissionBatch& _batch, const RHIQueueTopology&
         source_entry.submit.signal_rejection_keepalives.clear();
     }
 
-    _batch.submits  = std::move(executable_sources);
-    _batch.topology = std::move(executable_topology);
+    batch.submits  = std::move(executable_sources);
+    batch.topology = std::move(executable_topology);
     return result;
 }
 

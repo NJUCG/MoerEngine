@@ -1,7 +1,7 @@
 #include "rendergraph/RenderGraph.h"
 #include "rendergraph/RenderGraphLowering.h"
 #include "rhi/RHIResource.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include "profile/RdgDiagnostics.h"
 
 #include "misc/Types.h"

@@ -2,17 +2,15 @@
 #define RHI_RESOURCE_H
 
 #include "PixelFormat.h"
-#include "RHICommon.h"
 #include "math/Base.h"
 #include "math/Matrix.h"
 #include "misc/CountableRef.h"
 #include "misc/Hash.h"
-#include "misc/Types.h"
-
 #include "misc/STL.h"
 #include "misc/Traits.h"
+#include "misc/Types.h"
 #include "rhi/RHICommon.h"
-#include "rhi/RHIResourceInitilizer.h"
+#include "rhi/RHIPipelineState.h"
 #include "rhi/RHIWindowSurface.h"
 
 #include <atomic>
@@ -28,112 +26,8 @@
 #include <utility>
 #include <variant>
 
-static constexpr std::string_view default_name = "NoName";
-template<typename TStructuredParam>
-concept concept_is_shader_struct = requires(TStructuredParam t) {
-    std::is_same<typename TStructuredParam::TypeInfo::TParamPtr, TStructuredParam>();
-    t.GetStructMetadata();
-};
-// #pragma region forward definitions
-// class RHICommandListBase;
-// class RHITexture;
-// class RHIAmplificationShader;
-// class RHIBlendState;
-// class RHIShaderBoundStateInput;
-// class RHIBuffer;
-// class RHIGfxPso;
-// class RHIComputePso;
-// class RHIComputeShader;
-// class RHIDepthStencilState;
-// class RHIGeometryShader;
-// class RHIFence;
-// class RHIGraphicsPipelineState;
-// class RHIMeshShader;
-// class RHIPipelineBinaryDataLibrary;
-// class RHIFragmentShader;
-// class RHIRasterizationState;
-// class RHIRTPso;
-// class RHIRayTracingAccelerationStructure;
-// class RHIRayTracingBLAS;
-// class RHIRayTracingTLAS;
-// class RHIRayTracingShader;
-// class RHIRayGenShader;
-// class RHIRayMissShader;
-// class RHIRayClosestHitShader;
-// class RHIRayCallableShader;
-// class RHIRayIntersectionShader;
-// class RHIRayAnyhitShader;
-// class RHIRenderQuery;
-// class RHIRenderQueryPool;
-// class RHIResource;
-// class RHISampler;
-// class RHIMultisampleState;
-// class RHIShader;
-// class RHIShaderLibrary;
-// class RHISRV;
-// class RHICBV;
-// class RHIView;
-// class RHIConstantBufferView;
-// class RHITexture;
-// class RHITextureReference;
-// class RHIShaderRootParameterLayout;
-// class RHIUAV;
-// class RHIVertexInputState;
-// class RHIVertexShader;
-// class RHIViewableResource;
-// class RHIViewport;
-
-// template<concept_is_shader_struct TStructuredType>
-// class RHIStructuredBuffer;
-
-// using RHIAmplificationShaderRef = CountableRef<RHIAmplificationShader>;
-// using RHIBlendStateRef          = CountableRef<RHIBlendState>;
-// using RHIShaderBoundStateRef    = CountableRef<RHIShaderBoundStateInput>;
-// using RHIBufferRef              = CountableRef<RHIBuffer>;
-
-// template<concept_is_shader_struct TStructuredType>
-// using RHIStructuredBufferRef          = CountableRef<RHIStructuredBuffer<TStructuredType>>;
-// using RHIComputePsoRef                = CountableRef<RHIComputePso>;
-// using RHIComputeShaderRef             = CountableRef<RHIComputeShader>;
-// using RHIDepthStencilStateRef         = CountableRef<RHIDepthStencilState>;
-// using RHIGeometryShaderRef            = CountableRef<RHIGeometryShader>;
-// using RHIFenceRef                     = CountableRef<RHIFence>;
-// using RHIGfxPsoRef                    = CountableRef<RHIGfxPso>;
-// using RHIMeshShaderRef                = CountableRef<RHIMeshShader>;
-// using RHIPipelineBinaryDataLibraryRef = CountableRef<RHIPipelineBinaryDataLibrary>;
-// using RHIFragmentShaderRef            = CountableRef<RHIFragmentShader>;
-// using RHIRasterizationStateRef        = CountableRef<RHIRasterizationState>;
-// using RHIRayTracingBLASRef            = CountableRef<RHIRayTracingBLAS>;
-// using RHIRayTracingTLASRef            = CountableRef<RHIRayTracingTLAS>;
-// using RHIRTPsoRef                     = CountableRef<RHIRTPso>;
-// using RHIRayTracingShaderRef          = CountableRef<RHIRayTracingShader>;
-// using RHIRayGenShaderRef              = CountableRef<RHIRayGenShader>;
-// using RHIRayMissShaderRef             = CountableRef<RHIRayMissShader>;
-// using RHIRayClosestHitShaderRef       = CountableRef<RHIRayClosestHitShader>;
-// using RHIRayIntersectionShaderRef     = CountableRef<RHIRayIntersectionShader>;
-// using RHIRayAnyhitShaderRef           = CountableRef<RHIRayAnyhitShader>;
-// using RHIRayCallableShaderRef         = CountableRef<RHIRayCallableShader>;
-// using RHIRenderQueryRef               = CountableRef<RHIRenderQuery>;
-// using RHIRenderQueryPoolRef           = CountableRef<RHIRenderQueryPool>;
-// using RHIResourceRef                  = CountableRef<RHIResource>;
-// using RHISamplerRef                   = CountableRef<RHISampler>;
-// using RHIMultisampleStateRef          = CountableRef<RHIMultisampleState>;
-// using RHIShaderRef                    = CountableRef<RHIShader>;
-// using RHIShaderLibraryRef             = CountableRef<RHIShaderLibrary>;
-// using RHISRVRef                       = CountableRef<RHISRV>;
-// using RHICBVRef                       = CountableRef<RHICBV>;
-// using RHIViewRef                      = CountableRef<RHIView>;
-// using RHITextureRef                   = CountableRef<RHITexture>;
-// using RHITextureReferenceRef          = CountableRef<RHITextureReference>;
-// using RHIShaderRootParameterLayoutRef = CountableRef<RHIShaderRootParameterLayout>;
-// using RHIUAVRef                       = CountableRef<RHIUAV>;
-// using RHIVertexInputStateRef          = CountableRef<RHIVertexInputState>;
-// using RHIVertexShaderRef              = CountableRef<RHIVertexShader>;
-// using RHIViewableResourceRef          = CountableRef<RHIViewableResource>;
-// using RHIViewportRef                  = CountableRef<RHIViewport>;
-// #pragma endregion
-
 namespace Moer::Render {
+inline constexpr std::string_view kDefaultResourceName = "NoName";
 class Texture;
 class Buffer;
 class Fence;
@@ -189,24 +83,23 @@ struct DepthBufferWithHandleAndName {
 }; // namespace Moer::Render
 
 class Shader;
-class RHITextureBarrierInfo;
 
 #pragma region utils definition
 
-struct VertexAttrb {
+struct VertexAttribute {
     EVertexFormat format;
 };
 
 struct VertexBinding {
     EVertexInputRate input_rate = EVertexInputRate::VIR_VERTEX;
 
-    Moer::Array<VertexAttrb> vertex_elements;
+    Moer::Array<VertexAttribute> vertex_elements;
 
     VertexBinding() = default;
 
-    template<class... _Valty>
-        requires(std::is_same_v<std::remove_cvref_t<_Valty>, VertexAttrb> && ...)
-    VertexBinding(_Valty&&... _Val) : vertex_elements({std::forward<_Valty>(_Val)...}) {}
+    template<typename... TAttributes>
+        requires(std::is_same_v<std::remove_cvref_t<TAttributes>, VertexAttribute> && ...)
+    VertexBinding(TAttributes&&... attributes) : vertex_elements({std::forward<TAttributes>(attributes)...}) {}
 };
 
 struct VertexElement {
@@ -247,7 +140,7 @@ static_assert(sizeof(VertexElement) == 8, "VertexElement doesn't match cache lin
 
 class RENDER_API RHIResource {
 public:
-    explicit RHIResource(ERHIResourceType _type = ERHIResourceType::RRT_NONE) : type(_type) {}
+    explicit RHIResource(ERHIResourceType type = ERHIResourceType::RRT_NONE) : type(type) {}
     virtual ~RHIResource() = default;
 
 public:
@@ -285,12 +178,6 @@ public:
         return flags.IsValid(std::memory_order_relaxed);
     }
 
-    void Delete() {
-        if (flags.MarkToDelete(std::memory_order_acquire)) {
-            // delete this;
-        }
-    }
-
     ERHIResourceType GetResourceType() const {
         return type;
     }
@@ -323,41 +210,11 @@ private:
             return num_ref;
         }
 
-        bool MarkToDelete(std::memory_order memory_order) {
-            Moer::uint32 current_packed = packed.fetch_or(s_mark_for_delete_mask, memory_order);
-            assert((current_packed & s_is_deleting_mask) == 0 && "resource is deleting");
-            return (current_packed & s_mark_for_delete_mask) != 0;
-        }
-
-        bool UnMarkToDelete(std::memory_order memory_order) {
-            Moer::uint32 current_packed = packed.fetch_xor(s_mark_for_delete_mask, memory_order);
-            assert((current_packed & s_is_deleting_mask) == 0 && "resource is deleting");
-            bool current_mark_for_delete = (current_packed & s_mark_for_delete_mask) != 0;
-            assert(current_mark_for_delete && "resource is not marked for deleting");
-            return current_mark_for_delete;
-        }
-
-        bool IsDeleting() {
-            /* make sure packed data processing sequence handled correctly - acquire-rel */
-            Moer::uint32 current_packed = packed.load(std::memory_order_acquire);
-            assert((current_packed & s_mark_for_delete_mask) != 0 && "resource not marked for deleting");
-            assert((current_packed & s_is_deleting_mask) != 0 && "resource is currently deleting");
-            Moer::uint32 num_ref = current_packed & s_ref_count_mask;
-            if (num_ref == 0) {
-                return true;
-            }
-            UnMarkToDelete(std::memory_order_release);
-            return false;
-        }
-
         bool IsValid(std::memory_order memory_order) {
             Moer::uint32 current_packed = packed.load(memory_order);
             return (current_packed & s_mark_for_delete_mask) == 0 && (current_packed & s_ref_count_mask) > 0;
         }
 
-        bool IsMarkedForDeleting(std::memory_order memory_order) {
-            return (packed.load(memory_order) & s_mark_for_delete_mask) != 0;
-        }
         Moer::int32 GetRefCount(std::memory_order memory_order) {
             return packed.load(memory_order) & s_ref_count_mask;
         }
@@ -390,14 +247,14 @@ struct VertexBinding {
 
 struct VertexStream {
     Moer::Array<VertexBinding> bindings;
-    void                       Emplace(VertexBinding&& _binding) {
-        bindings.emplace_back(std::move(_binding));
+    void                       Emplace(VertexBinding&& binding) {
+        bindings.emplace_back(std::move(binding));
     }
-    void EmplacePerVertex(std::initializer_list<VertexElement> _elements) {
-        bindings.emplace_back(_elements, VIR_VERTEX);
+    void EmplacePerVertex(std::initializer_list<VertexElement> elements) {
+        bindings.emplace_back(elements, VIR_VERTEX);
     }
-    void EmplacePerInstance(std::initializer_list<VertexElement> _elements) {
-        bindings.emplace_back(_elements, VIR_INSTANCE);
+    void EmplacePerInstance(std::initializer_list<VertexElement> elements) {
+        bindings.emplace_back(elements, VIR_INSTANCE);
     }
 };
 
@@ -418,7 +275,7 @@ struct Sampler {
 class BufferView {
 public:
     BufferView() = default;
-    RENDER_API BufferView(Buffer* _buffer, EPixelFormat _fmt = PF_UNDEFINED);
+    RENDER_API BufferView(Buffer* buffer, EPixelFormat fmt = PF_UNDEFINED);
 
     BufferView(
         Buffer*      _buffer,
@@ -503,12 +360,12 @@ public:
         return info.format;
     }
     const std::string_view GetName() const {
-        return std::string_view(debug_name.has_value() ? debug_name.value().data() : default_name.data());
+        return debug_name.has_value() ? std::string_view(*debug_name) : kDefaultResourceName;
     }
 
-    RENDER_API BufferView GetView(uint64 _byte_offset = 0, uint64 _byte_size = UINT64_MAX);
-    RENDER_API BufferView GetView(EPixelFormat _fmt, uint64 _byte_offset = 0, uint64 _byte_size = UINT64_MAX);
-    virtual RENDER_API void SetName(const std::string_view _name) = 0;
+    RENDER_API BufferView GetView(uint64 byte_offset = 0, uint64 byte_size = UINT64_MAX);
+    RENDER_API BufferView GetView(EPixelFormat fmt, uint64 byte_offset = 0, uint64 byte_size = UINT64_MAX);
+    virtual RENDER_API void SetName(const std::string_view name) = 0;
     // Owning readback requires both payload materialization and a backend
     // completion path capable of publishing Ready. Backends must opt in
     // explicitly so CommandList never returns a Future that is guaranteed to
@@ -534,7 +391,7 @@ public:
     TextureView() = default;
     TextureView(class Texture*);
     TextureView(TextureRef);
-    TextureView(Texture* _texture, EPixelFormat _fmt, uint8 _mip_idx, uint8 _mip_cnt);
+    TextureView(Texture* texture, EPixelFormat fmt, uint8 mip_idx, uint8 mip_cnt);
     class Texture* texture;
     EPixelFormat   format;
     uint3          offset{};
@@ -562,11 +419,11 @@ struct TextureSubresourceKeyT {
 
 template<typename TTexture>
 struct TextureSubresourceKeyHashT {
-    size_t operator()(const TextureSubresourceKeyT<TTexture>& _key) const {
-        size_t hash = std::hash<uint64>()(reinterpret_cast<uint64>(_key.texture));
+    size_t operator()(const TextureSubresourceKeyT<TTexture>& key) const {
+        size_t hash = std::hash<uint64>()(reinterpret_cast<uint64>(key.texture));
         hash ^= std::hash<uint32>()(
-                    (uint32(_key.mip_level) << 24) | (uint32(_key.mip_count) << 16) |
-                    (uint32(_key.array_layer) << 8) | uint32(_key.array_count)
+                    (uint32(key.mip_level) << 24) | (uint32(key.mip_count) << 16) |
+                    (uint32(key.array_layer) << 8) | uint32(key.array_count)
                 ) +
                 0x9e3779b9 + (hash << 6) + (hash >> 2);
         return hash;
@@ -579,17 +436,17 @@ using TextureSubresourceKeyHash = TextureSubresourceKeyHashT<Texture>;
 inline constexpr uint8 kRemainingSubresource = 0xFF;
 
 inline void ValidateSubresourceRange(
-    Texture* _texture,
-    uint8    _mip_level,
-    uint8    _mip_count,
-    uint8    _array_layer,
-    uint8    _array_count
+    Texture* texture,
+    uint8    mip_level,
+    uint8    mip_count,
+    uint8    array_layer,
+    uint8    array_count
 );
 
 struct TextureInfo {
     TextureInfo() = default;
 
-    TextureInfo(ETextureDimension _dimension) : dimension(_dimension) {}
+    TextureInfo(ETextureDimension dimension) : dimension(dimension) {}
 
     TextureInfo(
         ETextureDimension  _dimension,
@@ -642,18 +499,12 @@ struct TextureInfo {
 
     std::optional<std::string> debug_name;
 
-    bool operator==(const TextureInfo& _other) const {
-        return dimension == _other.dimension && usage == _other.usage && format == _other.format &&
-               uav_format == _other.uav_format && extent == _other.extent && depth == _other.depth &&
-               array_size == _other.array_size && num_mips == _other.num_mips &&
-               num_samples == _other.num_samples && clear_attachment == _other.clear_attachment;
+    bool operator==(const TextureInfo& other) const {
+        return dimension == other.dimension && usage == other.usage && format == other.format &&
+               uav_format == other.uav_format && extent == other.extent && depth == other.depth &&
+               array_size == other.array_size && num_mips == other.num_mips &&
+               num_samples == other.num_samples && clear_attachment == other.clear_attachment;
     }
-
-    bool operator!=(const TextureInfo& _other) const {
-        return !(*this == _other);
-    }
-
-    TextureInfo& operator=(const TextureInfo& _other) = default;
 };
 
 class Texture : public RHIResource {
@@ -693,13 +544,13 @@ public:
     uint3 GetExtent() const {
         return uint3(info.extent.x, info.extent.y, info.depth);
     }
-    virtual uint32         GetMipByteSize(uint32 _mip_idx) const = 0;
+    virtual uint32         GetMipByteSize(uint32 mip_idx) const = 0;
     const std::string_view GetName() const {
-        return std::string_view(debug_name.has_value() ? debug_name.value().data() : default_name.data());
+        return debug_name.has_value() ? std::string_view(*debug_name) : kDefaultResourceName;
     }
-    RENDER_API TextureView  GetView(uint8 _mip_idx = 0u, uint8 _mip_num = 1u);
-    RENDER_API TextureView  GetView(EPixelFormat _format, uint8 _mip_idx = 0u, uint8 _mip_num = 1u);
-    virtual RENDER_API void SetName(const std::string_view _name) = 0;
+    RENDER_API TextureView  GetView(uint8 mip_idx = 0u, uint8 mip_num = 1u);
+    RENDER_API TextureView  GetView(EPixelFormat format, uint8 mip_idx = 0u, uint8 mip_num = 1u);
+    virtual RENDER_API void SetName(const std::string_view name) = 0;
     [[nodiscard]] virtual bool SupportsOwningReadback() const noexcept {
         return false;
     }
@@ -713,25 +564,25 @@ private:
 };
 
 inline void ValidateSubresourceRange(
-    Texture* _texture,
-    uint8    _mip_level,
+    Texture* texture,
+    uint8    mip_level,
     uint8    _mip_count,
-    uint8    _array_layer,
-    uint8    _array_count
+    uint8    array_layer,
+    uint8    array_count
 ) {
-    assert(_texture && "ValidateSubresourceRange requires a valid texture");
-    uint8 max_mips   = _texture->GetNumMips();
-    uint8 max_arrays = _texture->GetNumArray();
-    uint8 mip_count  = _mip_count == kRemainingSubresource ? uint8(max_mips - _mip_level) : _mip_count;
-    uint8 arr_count = _array_count == kRemainingSubresource ? uint8(max_arrays - _array_layer) : _array_count;
+    assert(texture && "ValidateSubresourceRange requires a valid texture");
+    uint8 max_mips   = texture->GetNumMips();
+    uint8 max_arrays = texture->GetNumArray();
+    uint8 mip_count  = _mip_count == kRemainingSubresource ? uint8(max_mips - mip_level) : _mip_count;
+    uint8 arr_count = array_count == kRemainingSubresource ? uint8(max_arrays - array_layer) : array_count;
 
-    assert(_mip_level < max_mips && "mip_level out of range");
+    assert(mip_level < max_mips && "mip_level out of range");
     assert(mip_count >= 1 && "mip_count must be >= 1");
-    assert(_mip_level + mip_count <= max_mips && "mip range out of bounds");
+    assert(mip_level + mip_count <= max_mips && "mip range out of bounds");
 
-    assert(_array_layer < max_arrays && "array_layer out of range");
+    assert(array_layer < max_arrays && "array_layer out of range");
     assert(arr_count >= 1 && "array_count must be >= 1");
-    assert(_array_layer + arr_count <= max_arrays && "array range out of bounds");
+    assert(array_layer + arr_count <= max_arrays && "array range out of bounds");
 }
 
 class DepthBuffer : public RHIResource {
@@ -775,8 +626,8 @@ public:
     RENDER_API TextureView GetView() {
         return tex_handle->GetView();
     }
-    RENDER_API void SetName(const std::string_view _name) {
-        tex_handle->SetName(_name);
+    RENDER_API void SetName(const std::string_view name) {
+        tex_handle->SetName(name);
     }
 
     TextureRef CastToTextureRef() {
@@ -859,11 +710,11 @@ public:
     BindlessArray();
     virtual ~BindlessArray() = default;
 
-    virtual uint32 AllocateTexture(const TextureView& _texture, Sampler _sampler) = 0;
-    virtual uint32 AllocateBuffer(BufferView _buffer)                             = 0;
+    virtual uint32 AllocateTexture(const TextureView& texture, Sampler sampler) = 0;
+    virtual uint32 AllocateBuffer(BufferView buffer)                             = 0;
 
-    virtual void UnbindTexture(uint32 _handle) = 0;
-    virtual void UnbindBuffer(uint32 _handle)  = 0;
+    virtual void UnbindTexture(uint32 handle) = 0;
+    virtual void UnbindBuffer(uint32 handle)  = 0;
 
     // Opaque backend token for command translation. It is not a shader index
     // or a portable GPU address; only the matching backend may interpret it.
@@ -875,7 +726,7 @@ protected:
 
     // Bindless membership changes travel through the command stream. A backend
     // finalizes or discards each update when submission succeeds or is dropped.
-    virtual UniquePtr<class Command> CreateUpdateCommand() = 0;
+    virtual UniquePtr<struct Command> CreateUpdateCommand() = 0;
     virtual void DiscardUpdateCommand(const Array<UpdateCmd>&) {}
 };
 
@@ -890,18 +741,18 @@ struct ArrayArgReference {
     auto operator<=>(const ArrayArgReference&) const = default;
 
     ArrayArgReference() = default;
-    ArrayArgReference(uint32 _handle) : handle(_handle) {}
-    ArrayArgReference(const ArrayArgReference& _other) : handle(_other.handle) {}
-    ArrayArgReference(ArrayArgReference&& _other) : handle(_other.handle) {
-        _other.handle = 0;
+    ArrayArgReference(uint32 handle) : handle(handle) {}
+    ArrayArgReference(const ArrayArgReference& other) : handle(other.handle) {}
+    ArrayArgReference(ArrayArgReference&& other) : handle(other.handle) {
+        other.handle = 0;
     }
-    ArrayArgReference& operator=(const ArrayArgReference& _other) {
-        handle = _other.handle;
+    ArrayArgReference& operator=(const ArrayArgReference& other) {
+        handle = other.handle;
         return *this;
     }
-    ArrayArgReference& operator=(ArrayArgReference&& _other) {
-        handle        = _other.handle;
-        _other.handle = 0;
+    ArrayArgReference& operator=(ArrayArgReference&& other) {
+        handle        = other.handle;
+        other.handle = 0;
         return *this;
     }
     ArrayArgReference& operator=(uint32 _handle) {
@@ -1016,8 +867,8 @@ public:
 
 public:
     virtual RaytracingInstance& AddInstance()                 = 0;
-    virtual void                FreeInstance(uint32 _array_idx) = 0;
-    virtual void                MarkModified(uint32 _array_idx) = 0;
+    virtual void                FreeInstance(uint32 array_idx) = 0;
+    virtual void                MarkModified(uint32 array_idx) = 0;
     virtual UniquePtr<Command>  UpdateScene()                 = 0;
     virtual void                AdvanceFrame()                = 0;
 
@@ -1025,8 +876,8 @@ public:
     virtual RaytracingTlasRef GetTlas() const     = 0;
     virtual RaytracingTlasRef GetPrevTlas() const = 0;
 
-    RENDER_API RaytracingInstance&       GetInstance(uint32 _array_idx);
-    RENDER_API const RaytracingInstance& GetInstance(uint32 _array_idx) const;
+    RENDER_API RaytracingInstance&       GetInstance(uint32 array_idx);
+    RENDER_API const RaytracingInstance& GetInstance(uint32 array_idx) const;
     RENDER_API uint32                    GetInstanceCount() const;
 
 protected:
@@ -1043,43 +894,25 @@ public:
 
     // Wait for GPU completion. False means rejected/failed, not completed.
     // CPU callbacks and resource retirement have separate completion boundaries.
-    virtual bool Wait(uint64 _value) = 0;
+    virtual bool Wait(uint64 value) = 0;
 
     // Native-submission acceptance is intentionally distinct from GPU
     // completion. A renderer history transaction may advance as soon as its
     // signal-owning submit has reached the native queue, but must not advance
     // merely because the frontend handoff accepted the CmdSubmit.
-    virtual void               MarkSubmitted(uint64 _value) = 0;
+    virtual void               MarkSubmitted(uint64 value) = 0;
     [[nodiscard]] virtual bool WaitSubmitted(
-        uint64                  _value,
-        const std::atomic_bool* _continue_waiting = nullptr
+        uint64                  value,
+        const std::atomic_bool* continue_waiting = nullptr
     )                                                          = 0;
-    [[nodiscard]] virtual bool IsRejected(uint64 _value) const = 0;
+    [[nodiscard]] virtual bool IsRejected(uint64 value) const = 0;
 
     // Terminalize a timeline value which can no longer be published because
     // its owning submission was rejected before reaching a GPU queue. This is
     // deliberately distinct from host-signalling the value: treating rejected
     // producer work as successfully complete could let dependent GPU work read
     // resources which were never written.
-    virtual void Reject(uint64 _value) noexcept = 0;
-};
-
-struct BackBufferInfo {
-    TextureRef texture;
-    FenceRef   fence;
-    bool       Valid() const {
-        return texture != nullptr;
-    }
-};
-
-class Viewport : public RHIResource {
-public:
-    Viewport() : RHIResource(RRT_VIEWPORT) {}
-    virtual ~Viewport() {}
-    virtual void* GetNativeWindow()                = 0;
-    virtual void  Present(FenceRef _present_fence) = 0;
-    virtual void  Resize(Extent2D)                 = 0;
-    // virtual BackBufferInfo GetBackBuffer()                  = 0;
+    virtual void Reject(uint64 value) noexcept = 0;
 };
 } // namespace Moer::Render
 
@@ -1095,16 +928,15 @@ struct RHIColorAttachmentInfo {
         Moer::Render::Blend     blend_mode = Moer::Render::Blend::NONE,
         Moer::Render::ClearMode clear_mode = Moer::Render::ClearMode::COLOR>
     static RHIColorAttachmentInfo Preset(
-        EPixelFormat       _pixel_format,
-        ETextureUsageFlags _usage_flags = ETextureUsageFlags::COLOR_ATTACHMENT
+        EPixelFormat       pixel_format,
+        ETextureUsageFlags usage_flags = ETextureUsageFlags::COLOR_ATTACHMENT
     ) {
         RHIColorAttachmentInfo info;
-        info.blend_state_info = std::move(RHIBlendAttachmentInfo::Preset<blend_mode>());
-        info.clear_attachment = std::move(RHIClearAttachment::Preset<clear_mode>());
-        info.pixel_format     = _pixel_format;
-        info.usage_flags      = ETextureUsageFlags::COLOR_ATTACHMENT;
-
-        return std::move(info);
+        info.blend_state_info = RHIBlendAttachmentInfo::Preset<blend_mode>();
+        info.clear_attachment = RHIClearAttachment::Preset<clear_mode>();
+        info.pixel_format     = pixel_format;
+        info.usage_flags      = usage_flags;
+        return info;
     }
 
     RHIColorAttachmentInfo& SetBlendStateInfo(RHIBlendAttachmentInfo&& _blend_state_info) {
@@ -1145,9 +977,7 @@ public:
         return state != nullptr;
     }
 
-    bool operator==(const PipelineHandle& other) const {
-        return state.Get() == other.state.Get();
-    }
+    bool operator==(const PipelineHandle&) const = default;
 
 private:
     CountableRef<PipelineState> state;
@@ -1247,50 +1077,38 @@ struct PipelineShaderInfo {
 };
 
 struct GfxPsoCreateInfo {
-    using RHIColorAttachmentInfoList = Moer::StaticArray<RHIColorAttachmentInfo, MAX_PASS_ATTACHMENT_COUNT>;
-
     GfxPsoCreateInfo(
         RHIRasterizeInfo              _rasterizer_info,
         VertexStream                  _vertex_stream,
         Array<RHIColorAttachmentInfo> _color_attachments_info,
         RHIDepthStencilStateInfo      _depth_stencil_info,
         EPixelFormat                  _depth_stencil_format,
-        EPrimitiveTopology            _primitive_topology                 = EPrimitiveTopology::TRIANGLE_LIST,
-        RHIMultisampleStateInfo       _multisample_info                   = RHIMultisampleStateInfo::Preset(),
-        uint8                         _multi_view_count                   = 1,
-        bool                          _b_has_fragment_density_attachments = false,
-        EVariousShadingRate           _shading_rate                       = EVariousShadingRate::VSR_1_1x1
+        EPrimitiveTopology            _primitive_topology = EPrimitiveTopology::TRIANGLE_LIST,
+        RHIMultisampleStateInfo       _multisample_info   = RHIMultisampleStateInfo::Preset(),
+        uint8                         _multi_view_count   = 1
     ) :
         rasterizer_info(std::move(_rasterizer_info)),
         vertex_stream(std::move(_vertex_stream)),
         multisample_info(std::move(_multisample_info)),
         depth_stencil_info(std::move(_depth_stencil_info)),
         primitive_topology(_primitive_topology),
-        color_attachments_info(_color_attachments_info),
-        color_attachment_count(_color_attachments_info.size()),
         depth_stencil_format(_depth_stencil_format),
-        multi_view_count(_multi_view_count),
-        b_has_fragment_density_attachments(_b_has_fragment_density_attachments),
-        shading_rate(_shading_rate),
-        hash_key(0) {}
+        color_attachments_info(std::move(_color_attachments_info)),
+        color_attachment_count(static_cast<uint32>(color_attachments_info.size())),
+        multi_view_count(_multi_view_count) {}
 
     GfxPsoCreateInfo(
-        RHIRasterizeInfo              _rasterizer_info,
-        VertexStream                  _vertex_stream,
-        Array<RHIColorAttachmentInfo> _color_attachments_info
+        RHIRasterizeInfo              rasterizer_info,
+        VertexStream                  vertex_stream,
+        Array<RHIColorAttachmentInfo> color_attachments_info
     ) :
-        rasterizer_info(std::move(_rasterizer_info)),
-        vertex_stream(std::move(_vertex_stream)),
-        multisample_info(RHIMultisampleStateInfo::Preset()),
-        depth_stencil_info(RHIDepthStencilStateInfo::Preset()),
-        primitive_topology(EPrimitiveTopology::TRIANGLE_LIST),
-        color_attachments_info(_color_attachments_info),
-        color_attachment_count(_color_attachments_info.size()),
-        depth_stencil_format(PF_UNDEFINED),
-        multi_view_count(1),
-        b_has_fragment_density_attachments(false),
-        shading_rate(VSR_1_1x1),
-        hash_key(0) {}
+        GfxPsoCreateInfo(
+            std::move(rasterizer_info),
+            std::move(vertex_stream),
+            std::move(color_attachments_info),
+            RHIDepthStencilStateInfo::Preset(),
+            PF_UNDEFINED
+        ) {}
 
     GfxPsoCreateInfo& SetPatchControlPoints(uint32 control_points) {
         patch_control_points = control_points;
@@ -1325,12 +1143,6 @@ struct GfxPsoCreateInfo {
     // Vulkan multiview view mask. This is intentionally independent from
     // multi_view_count, which controls the number of dynamic viewports/scissors.
     uint32 view_mask = 0;
-
-    //for VSR
-    bool                b_has_fragment_density_attachments;
-    EVariousShadingRate shading_rate;
-
-    uint64 hash_key;
 };
 }; // namespace Moer::Render
 
@@ -1347,7 +1159,7 @@ enum EAttachmentAction : Moer::uint8 {
     AC_NO_LOAD_STORE    = MAKE_COLOR_ACTION_MASK(NONE, STORE),
     AC_CLEAR_STORE      = MAKE_COLOR_ACTION_MASK(CLEAR, STORE),
     AC_CLEAR_RESOLVE    = MAKE_COLOR_ACTION_MASK(CLEAR, MULTISAMPLE_RESOLVE),
-    AC_LOAD_RESOLVE     = MAKE_COLOR_ACTION_MASK(CLEAR, MULTISAMPLE_RESOLVE),
+    AC_LOAD_RESOLVE     = MAKE_COLOR_ACTION_MASK(LOAD, MULTISAMPLE_RESOLVE),
 #undef MAKE_COLOR_ACTION_MASK
 
 #define MAKE_DEPTH_STENCIL_MASK(DEPTH, STENCIL)                                       \
@@ -1374,17 +1186,17 @@ enum EAttachmentAction : Moer::uint8 {
 #undef MAKE_DEPTH_STENCIL_MASK
 };
 
-FORCEINLINE EAttachmentAction GetDepthAction(EAttachmentAction _depth_stencil_action) {
-    return (EAttachmentAction)(_depth_stencil_action >> (Moer::uint32)INNER_DEPTH_MASK_OFFSET);
+FORCEINLINE EAttachmentAction GetDepthAction(EAttachmentAction depth_stencil_action) {
+    return (EAttachmentAction)(depth_stencil_action >> (Moer::uint32)INNER_DEPTH_MASK_OFFSET);
 }
-FORCEINLINE EAttachmentAction GetStencilAction(EAttachmentAction _depth_stencil_action) {
-    return (EAttachmentAction)(_depth_stencil_action & ((1 << (Moer::uint32)INNER_DEPTH_MASK_OFFSET) - 1));
+FORCEINLINE EAttachmentAction GetStencilAction(EAttachmentAction depth_stencil_action) {
+    return (EAttachmentAction)(depth_stencil_action & ((1 << (Moer::uint32)INNER_DEPTH_MASK_OFFSET) - 1));
 }
-FORCEINLINE EAttachmentLoadOp GetLoadOp(EAttachmentAction _load_store_action) {
-    return (EAttachmentLoadOp)(_load_store_action >> (Moer::uint32)EAttachmentStoreOp::NumBits);
+FORCEINLINE EAttachmentLoadOp GetLoadOp(EAttachmentAction load_store_action) {
+    return (EAttachmentLoadOp)(load_store_action >> (Moer::uint32)EAttachmentStoreOp::NumBits);
 }
-FORCEINLINE EAttachmentStoreOp GetStoreOp(EAttachmentAction _load_store_action) {
-    return (EAttachmentStoreOp)(_load_store_action & ((1 << (Moer::uint32)EAttachmentStoreOp::NumBits)) - 1);
+FORCEINLINE EAttachmentStoreOp GetStoreOp(EAttachmentAction load_store_action) {
+    return (EAttachmentStoreOp)(load_store_action & ((1 << (Moer::uint32)EAttachmentStoreOp::NumBits)) - 1);
 }
 
 namespace Moer::Render {
@@ -1410,7 +1222,7 @@ struct DepthAttachment {
         return target != nullptr;
     }
     DepthAttachment() = default;
-    DepthAttachment(Texture* _tex) : target(_tex) {}
+    DepthAttachment(Texture* tex) : target(tex) {}
     DepthAttachment(const TextureView& _view) :
         target(_view.GetTexture()),
         array_layer(_view.array_layer),

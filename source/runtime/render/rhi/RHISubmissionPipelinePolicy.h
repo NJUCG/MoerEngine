@@ -15,52 +15,52 @@ inline constexpr uint32 MinBatchWindow     = 1;
 inline constexpr uint32 MaxBatchWindow     = 8;
 
 [[nodiscard]] constexpr uint32 ClampBatchWindow(
-    uint32 _configured
+    uint32 configured
 ) noexcept {
-    return _configured < MinBatchWindow ? MinBatchWindow :
-           _configured > MaxBatchWindow ? MaxBatchWindow :
-                                          _configured;
+    return configured < MinBatchWindow ? MinBatchWindow :
+           configured > MaxBatchWindow ? MaxBatchWindow :
+                                          configured;
 }
 
 [[nodiscard]] constexpr bool GraphicsComputeShareNativeLane(
-    const RHIQueueTopology& _topology
+    const RHIQueueTopology& topology
 ) noexcept {
-    return _topology.graphics.available &&
-           _topology.compute.available &&
-           _topology.graphics.native_queue_id ==
-               _topology.compute.native_queue_id;
+    return topology.graphics.available &&
+           topology.compute.available &&
+           topology.graphics.native_queue_id ==
+               topology.compute.native_queue_id;
 }
 
 [[nodiscard]] constexpr bool HasAvailableNativeLaneAlias(
-    const RHIQueueTopology& _topology
+    const RHIQueueTopology& topology
 ) noexcept {
     const bool graphics_compute_alias =
-        _topology.graphics.available &&
-        _topology.compute.available &&
-        _topology.graphics.native_queue_id ==
-            _topology.compute.native_queue_id;
+        topology.graphics.available &&
+        topology.compute.available &&
+        topology.graphics.native_queue_id ==
+            topology.compute.native_queue_id;
     const bool graphics_copy_alias =
-        _topology.graphics.available &&
-        _topology.copy.available &&
-        _topology.graphics.native_queue_id ==
-            _topology.copy.native_queue_id;
+        topology.graphics.available &&
+        topology.copy.available &&
+        topology.graphics.native_queue_id ==
+            topology.copy.native_queue_id;
     const bool compute_copy_alias =
-        _topology.compute.available &&
-        _topology.copy.available &&
-        _topology.compute.native_queue_id ==
-            _topology.copy.native_queue_id;
+        topology.compute.available &&
+        topology.copy.available &&
+        topology.compute.native_queue_id ==
+            topology.copy.native_queue_id;
     return graphics_compute_alias ||
            graphics_copy_alias ||
            compute_copy_alias;
 }
 
 [[nodiscard]] constexpr uint32 ResolveEffectiveBatchWindow(
-    uint32                  _configured,
-    const RHIQueueTopology& _topology
+    uint32                  configured,
+    const RHIQueueTopology& topology
 ) noexcept {
-    return HasAvailableNativeLaneAlias(_topology) ?
+    return HasAvailableNativeLaneAlias(topology) ?
                MinBatchWindow :
-               ClampBatchWindow(_configured);
+               ClampBatchWindow(configured);
 }
 
 // A single atomic word owns both the sealed bit and outstanding Submission

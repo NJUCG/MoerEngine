@@ -134,36 +134,36 @@ VkResult CreateDevice(VkPhysicalDevice gpu, VkDeviceCreateInfo request, VulkanDe
         info.enabled_extensions.push_back(name);
         return true;
     };
-    caps.m_has_khr_maintenance5      = enable_feature(VK_KHR_MAINTENANCE_5_EXTENSION_NAME, maintenance5, maintenance5.maintenance5);
+    caps.has_khr_maintenance5      = enable_feature(VK_KHR_MAINTENANCE_5_EXTENSION_NAME, maintenance5, maintenance5.maintenance5);
     heap.descriptorHeapCaptureReplay = VK_FALSE;
-    caps.m_has_ext_descriptor_heap   = enable_feature(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME, heap, heap.descriptorHeap && caps.m_has_khr_maintenance5);
+    caps.has_ext_descriptor_heap   = enable_feature(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME, heap, heap.descriptorHeap && caps.has_khr_maintenance5);
     const bool push_descriptors      = enable_extension(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
     if (!push_descriptors)
         buffer.descriptorBufferPushDescriptors = VK_FALSE;
-    caps.m_has_ext_descriptor_buffer                       = enable_feature(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, buffer, buffer.descriptorBuffer);
-    caps.m_has_descriptor_buffer_push                      = caps.m_has_ext_descriptor_buffer && buffer.descriptorBufferPushDescriptors;
-    caps.m_has_memory_priority                             = enable_feature(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME, priority, priority.memoryPriority);
-    caps.m_has_pageable_device_local_memory                = enable_feature(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME, pageable, pageable.pageableDeviceLocalMemory && caps.m_has_memory_priority);
-    caps.m_has_khr_cooperative_matrix                      = enable_feature(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, matrix, matrix.cooperativeMatrix);
-    caps.m_has_khr_cooperative_matrix_robust_buffer_access = caps.m_has_khr_cooperative_matrix && matrix.cooperativeMatrixRobustBufferAccess;
-    caps.m_has_nv_cooperative_vector                       = enable_feature(VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME, vector, vector.cooperativeVector);
-    caps.m_has_nv_cooperative_vector_training              = caps.m_has_nv_cooperative_vector && vector.cooperativeVectorTraining;
+    caps.has_ext_descriptor_buffer                       = enable_feature(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, buffer, buffer.descriptorBuffer);
+    caps.has_descriptor_buffer_push                      = caps.has_ext_descriptor_buffer && buffer.descriptorBufferPushDescriptors;
+    caps.has_memory_priority                             = enable_feature(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME, priority, priority.memoryPriority);
+    caps.has_pageable_device_local_memory                = enable_feature(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME, pageable, pageable.pageableDeviceLocalMemory && caps.has_memory_priority);
+    caps.has_khr_cooperative_matrix                      = enable_feature(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, matrix, matrix.cooperativeMatrix);
+    caps.has_khr_cooperative_matrix_robust_buffer_access = caps.has_khr_cooperative_matrix && matrix.cooperativeMatrixRobustBufferAccess;
+    caps.has_nv_cooperative_vector                       = enable_feature(VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME, vector, vector.cooperativeVector);
+    caps.has_nv_cooperative_vector_training              = caps.has_nv_cooperative_vector && vector.cooperativeVectorTraining;
 #if PLATFORM_WINDOWS
     const bool deferred_host              = enable_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
-    caps.m_has_khr_acceleration_structure = enable_feature(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, acceleration, deferred_host && acceleration.accelerationStructure && acceleration.descriptorBindingAccelerationStructureUpdateAfterBind);
-    caps.m_has_khr_ray_tracing_pipeline   = enable_feature(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME, ray_pipeline, caps.m_has_khr_acceleration_structure && ray_pipeline.rayTracingPipeline && ray_pipeline.rayTraversalPrimitiveCulling);
-    caps.m_has_khr_ray_query              = enable_feature(VK_KHR_RAY_QUERY_EXTENSION_NAME, ray_query, caps.m_has_khr_acceleration_structure && ray_query.rayQuery);
+    caps.has_khr_acceleration_structure = enable_feature(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, acceleration, deferred_host && acceleration.accelerationStructure && acceleration.descriptorBindingAccelerationStructureUpdateAfterBind);
+    caps.has_khr_ray_tracing_pipeline   = enable_feature(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME, ray_pipeline, caps.has_khr_acceleration_structure && ray_pipeline.rayTracingPipeline && ray_pipeline.rayTraversalPrimitiveCulling);
+    caps.has_khr_ray_query              = enable_feature(VK_KHR_RAY_QUERY_EXTENSION_NAME, ray_query, caps.has_khr_acceleration_structure && ray_query.rayQuery);
 #endif
 
     const auto& core11_snapshot                        = info.core_features.GetCore11Features();
     const auto& core12_snapshot                        = info.core_features.GetCore12Features();
-    caps.m_has_shader_float16                          = core12_snapshot.shaderFloat16;
-    caps.m_has_shader_int8                             = core12_snapshot.shaderInt8;
-    caps.m_has_vulkan_memory_model                     = core12_snapshot.vulkanMemoryModel;
-    caps.m_has_storage_buffer_16bit_access             = core11_snapshot.storageBuffer16BitAccess;
-    caps.m_has_uniform_and_storage_buffer_16bit_access = core11_snapshot.uniformAndStorageBuffer16BitAccess;
-    caps.m_has_storage_buffer_8bit_access              = core12_snapshot.storageBuffer8BitAccess;
-    caps.m_has_uniform_and_storage_buffer_8bit_access  = core12_snapshot.uniformAndStorageBuffer8BitAccess;
+    caps.has_shader_float16                          = core12_snapshot.shaderFloat16;
+    caps.has_shader_int8                             = core12_snapshot.shaderInt8;
+    caps.has_vulkan_memory_model                     = core12_snapshot.vulkanMemoryModel;
+    caps.has_storage_buffer_16bit_access             = core11_snapshot.storageBuffer16BitAccess;
+    caps.has_uniform_and_storage_buffer_16bit_access = core11_snapshot.uniformAndStorageBuffer16BitAccess;
+    caps.has_storage_buffer_8bit_access              = core12_snapshot.storageBuffer8BitAccess;
+    caps.has_uniform_and_storage_buffer_8bit_access  = core12_snapshot.uniformAndStorageBuffer8BitAccess;
 
     VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
     const auto                  query_property = [&](auto& property, VkStructureType type, bool enabled) {
@@ -174,22 +174,22 @@ VkResult CreateDevice(VkPhysicalDevice gpu, VkDeviceCreateInfo request, VulkanDe
         }
     };
     auto& optional = info.optional_properties;
-    query_property(optional.descriptor_heap_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT, caps.m_has_ext_descriptor_heap);
-    query_property(optional.descriptor_buffer_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT, caps.m_has_ext_descriptor_buffer);
+    query_property(optional.descriptor_heap_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT, caps.has_ext_descriptor_heap);
+    query_property(optional.descriptor_buffer_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT, caps.has_ext_descriptor_buffer);
     query_property(optional.push_descriptor_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR, push_descriptors);
-    query_property(optional.acceleration_structure_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR, caps.m_has_khr_acceleration_structure);
-    query_property(optional.ray_tracing_pipeline_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR, caps.m_has_khr_ray_tracing_pipeline);
-    query_property(optional.cooperative_matrix_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR, caps.m_has_khr_cooperative_matrix);
-    query_property(optional.cooperative_vector_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_PROPERTIES_NV, caps.m_has_nv_cooperative_vector);
+    query_property(optional.acceleration_structure_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR, caps.has_khr_acceleration_structure);
+    query_property(optional.ray_tracing_pipeline_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR, caps.has_khr_ray_tracing_pipeline);
+    query_property(optional.cooperative_matrix_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR, caps.has_khr_cooperative_matrix);
+    query_property(optional.cooperative_vector_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_PROPERTIES_NV, caps.has_nv_cooperative_vector);
     vkGetPhysicalDeviceProperties2(gpu, &properties);
     for (auto* node = static_cast<VkBaseOutStructure*>(properties.pNext); node;) {
         auto* next  = node->pNext;
         node->pNext = nullptr;
         node        = next;
     }
-    if (caps.m_has_khr_cooperative_matrix)
+    if (caps.has_khr_cooperative_matrix)
         QueryCooperativeModes(gpu, vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR, optional.cooperative_matrix_supports, VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR);
-    if (caps.m_has_nv_cooperative_vector)
+    if (caps.has_nv_cooperative_vector)
         QueryCooperativeModes(gpu, vkGetPhysicalDeviceCooperativeVectorPropertiesNV, optional.cooperative_vector_supports, VK_STRUCTURE_TYPE_COOPERATIVE_VECTOR_PROPERTIES_NV);
 
     auto core11                     = info.core_features.GetCore11Features();

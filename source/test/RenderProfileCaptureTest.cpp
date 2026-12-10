@@ -4,7 +4,7 @@
 #include "profile/ProfileDumpTemplates.h"
 #include "profile/RenderProfileCapture.h"
 #include "rhi/RHICommand.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIQuery.h"
 
 #include "misc/Types.h"

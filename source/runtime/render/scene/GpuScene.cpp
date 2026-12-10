@@ -1,7 +1,7 @@
 #include "GpuScene.h"
 #include "misc/Types.h"
 #include "rendergraph/RenderGraphUpload.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 
 #include "RenderThread.h"
 #include "log/LogSystem.h"

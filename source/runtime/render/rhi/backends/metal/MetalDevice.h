@@ -1,7 +1,7 @@
 #pragma once
 
 #include "misc/Types.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include "taskgraph/Event.h"
 
 #include <memory>

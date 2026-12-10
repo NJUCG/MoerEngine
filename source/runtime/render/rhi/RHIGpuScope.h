@@ -123,14 +123,14 @@ public:
     [[nodiscard]] bool Valid() const noexcept;
     [[nodiscard]] uint64 ScopeId() const noexcept;
 
-    void Resolve(const QueryResult& _result) const noexcept;
-    void Fail(std::string_view _reason) const noexcept;
+    void Resolve(const QueryResult& result) const noexcept;
+    void Fail(std::string_view reason) const noexcept;
 
 private:
     GpuScopeCompletionTicket(
-        std::shared_ptr<GpuScopeDetail::FrameState> _frame,
-        uint32                                      _slot,
-        uint64                                      _scope_id
+        std::shared_ptr<GpuScopeDetail::FrameState> frame,
+        uint32                                      slot,
+        uint64                                      scope_id
     ) noexcept;
 
     std::shared_ptr<GpuScopeDetail::FrameState> frame_{};
@@ -158,13 +158,13 @@ public:
 
 private:
     explicit GpuScopeRecorder(
-        std::shared_ptr<GpuScopeDetail::RecorderState> _state
+        std::shared_ptr<GpuScopeDetail::RecorderState> state
     ) noexcept;
 
     [[nodiscard]] GpuScopeCompletionTicket TryBeginScope(
-        std::string_view _name,
-        uint64           _parent_scope_id,
-        uint32           _depth
+        std::string_view name,
+        uint64           parent_scope_id,
+        uint32           depth
     ) const noexcept;
     void RecordSuppressedScope() const noexcept;
     [[nodiscard]] bool IsBound() const noexcept;
@@ -184,13 +184,13 @@ public:
     [[nodiscard]] uint64 FrameId() const noexcept;
 
     [[nodiscard]] GpuScopeRecorder CreateRecorder(
-        RHIQueueBinding _queue_binding,
-        uint64          _source_order
+        RHIQueueBinding queue_binding,
+        uint64          source_order
     ) const noexcept;
 
 private:
     explicit GpuScopeFrameHandle(
-        std::shared_ptr<GpuScopeDetail::FrameState> _state
+        std::shared_ptr<GpuScopeDetail::FrameState> state
     ) noexcept;
 
     std::shared_ptr<GpuScopeDetail::FrameState> state_{};
@@ -201,21 +201,21 @@ private:
 class RENDER_API GpuScopeStream {
 public:
     explicit GpuScopeStream(
-        const GpuScopeStreamConfig& _config = {}
+        const GpuScopeStreamConfig& config = {}
     );
     ~GpuScopeStream();
 
     GpuScopeStream(const GpuScopeStream&) = delete;
     GpuScopeStream& operator=(const GpuScopeStream&) = delete;
-    GpuScopeStream(GpuScopeStream&& _other) noexcept;
-    GpuScopeStream& operator=(GpuScopeStream&& _other) noexcept;
+    GpuScopeStream(GpuScopeStream&& other) noexcept;
+    GpuScopeStream& operator=(GpuScopeStream&& other) noexcept;
 
     [[nodiscard]] bool Valid() const noexcept;
     [[nodiscard]] GpuScopeFrameHandle BeginFrame(
-        uint64 _frame_id
+        uint64 frame_id
     ) noexcept;
     [[nodiscard]] bool SealFrame(
-        const GpuScopeFrameHandle& _frame
+        const GpuScopeFrameHandle& frame
     ) noexcept;
 
     // Seal is a linearizable producer boundary: admissions that started
@@ -226,7 +226,7 @@ public:
     // Hierarchy construction and exclusive-time calculation happen here on
     // the consumer, not on Completion/rejection owners.
     [[nodiscard]] bool TryPopFrame(
-        ResolvedGpuScopeFrame& _frame
+        ResolvedGpuScopeFrame& frame
     );
 
     [[nodiscard]] GpuScopeStreamStats GetStats() const noexcept;
@@ -245,8 +245,8 @@ private:
 // compile this gate.
 namespace GpuScopeTesting {
 RENDER_API void InstallAdmissionPause(
-    std::atomic<uint32>& _entered_count,
-    std::atomic_bool&    _release
+    std::atomic<uint32>& entered_count,
+    std::atomic_bool&    release
 ) noexcept;
 RENDER_API void ClearAdmissionPause() noexcept;
 } // namespace GpuScopeTesting

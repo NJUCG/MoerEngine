@@ -1,7 +1,7 @@
 #include "misc/Types.h"
 #include "renderer/raster/RasterTool.h"
 #include "rhi/RHICommand.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 
 #include <algorithm>
 #include <iostream>

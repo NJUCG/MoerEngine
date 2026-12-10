@@ -10,6 +10,8 @@
 #include "misc/STL.h"
 #include "misc/Traits.h"
 #include "misc/Types.h"
+#include "rhi/RHIQueueTopology.h"
+#include "rhi/RHIShaderReflection.h"
 #include "shaderheaders/shared/ShaderParameters.h"
 #include <limits>
 #include <optional>
@@ -32,94 +34,27 @@ enum {
     MAX_TEXTURE_MIP_COUNT = 0xff
 };
 
-/** Maximum number of static/skeletal mesh LODs */
-enum {
-    MAX_MESH_LOD_COUNT = 8
-};
-
-/** The maximum number of vertex elements which can be used by a vertex declaration. */
-enum {
-    MAX_VERTEX_ELEMENT_COUNT         = 17,
-    MAX_VERTEX_ELEMENT_COUNT_NumBits = 5,
-};
 enum : Moer::uint8 {
     MAX_PASS_ATTACHMENT_COUNT = 8
 };
-enum : Moer::uint64 {
-    MAX_WAIT_TIME = std::numeric_limits<Moer::uint64>::max()
-};
+
 enum class ERHIZBuffer {
-    // Before changing this, make sure all math & shader assumptions are correct! Also wrap your C++ assumptions with
-    //		static_assert(ERHIZBuffer::IsInvertedZBuffer(), ...);
-    // Shader-wise, make sure to update Definitions.usf, HAS_INVERTED_Z_BUFFER
     FarPlane  = 0,
     NearPlane = 1,
 
     // 'bool' for knowing if the API is using Inverted Z buffer
     IsInverted = (FarPlane < ERHIZBuffer::NearPlane),
 };
-
-namespace EShadingPath {
-enum {
-    Deferred,
-    Forward,
-    Num
-};
-} // namespace EShadingPath
 #pragma endregion
 
-#pragma region Descriptors Regulation
-
-enum class ERHIDescriptorHeapType : Moer::uint8 {
-    STANDARD,
-    SAMPLER,
-    ATTACHMENT,
-    DEPTH_STENCIL,
-    Num,
-    INVALID = 0xff
-};
-
-//todo: bindless handle
-//struct RHIDescriptorHandle {
-//    RHIDescriptorHandle() = default;
-//    RHIDescriptorHandle(ERHIDescriptorHeapType InType, uint32_t InIndex)
-//        : Index(InIndex)
-//          , Type((uint8_t)InType)
-//    {
-//    }
-//    RHIDescriptorHandle(uint8_t InType, uint32_t InIndex)
-//        : Index(InIndex)
-//          , Type(InType)
-//    {
-//    }
-//
-//    inline uint32_t                 GetIndex() const { return Index; }
-//    inline ERHIDescriptorHeapType GetType() const { return (ERHIDescriptorHeapType)Type; }
-//    inline uint8_t                  GetRawType() const { return Type; }
-//
-//    inline bool IsValid() const { return Index != 0xffffffff && Type != (uint8_t)ERHIDescriptorHeapType::Invalid; }
-//
-//private:
-//    uint32_t    Index{ 0xffffffff };
-//    uint8_t     Type{ (uint8_t)ERHIDescriptorHeapType::INVALID };
-//};
-
-/** The alignment in bytes between elements of array shader parameters. */
-enum {
-    ShaderArrayElementAlignBytes = 16
-};
-
-/** The number of render-targets that may be simultaneously written to. */
-enum {
-    MaxSimultaneousColorAttachments         = 8,
-    MaxSimultaneousColorAttachments_NumBits = 3,
-};
+#pragma region Geometry Types
 
 struct Offset2D {
     Moer::int32 x;
     Moer::int32 y;
-    bool    operator==(const Offset2D&) const = default;
+    bool        operator==(const Offset2D&) const = default;
 };
+
 struct Extent2D {
     union {
         Moer::uint32 width;
@@ -145,12 +80,6 @@ struct Extent2D {
     };
 };
 
-struct Offset3D {
-    Moer::int32 x;
-    Moer::int32 y;
-    Moer::int32 z;
-    bool    operator==(const Offset3D&) const = default;
-};
 struct Extent3D {
     union {
         Moer::uint32 width;
@@ -271,20 +200,6 @@ enum ECompareOption : Moer::uint8 {
     CO_DEPTH_FARTHER = (Moer::uint32)(ERHIZBuffer::IsInverted) != 0 ? CO_LESS : CO_GREATER,
 };
 static_assert(CO_Num <= (1 << CO_NumBits), "CO_Num will not fit on CO_NumBits");
-
-enum EStencilMask {
-    SM_Default,
-    SM_255,
-    SM_1,
-    SM_2,
-    SM_4,
-    SM_8,
-    SM_16,
-    SM_32,
-    SM_64,
-    SM_128,
-    SM_Count
-};
 
 enum EStencilOp : Moer::uint8 {
     SO_KEEP,
@@ -422,35 +337,6 @@ enum class ETextureDimension : Moer::uint8 {
     NumBits = 5
 };
 
-enum class EParamaterType : Moer::uint8 {
-    UNDEFINED,
-    SAMPLER,
-    TEXTURE,
-    UNIFORM,
-    COMBINED,
-};
-
-/*from UE*/
-enum class EGPUVenderId {
-    Unknown    = -1,
-    NotQueried = 0,
-
-    Amd         = 0x1002,
-    ImgTec      = 0x1010,
-    Nvidia      = 0x10DE,
-    Arm         = 0x13B5,
-    Broadcom    = 0x14E4,
-    Qualcomm    = 0x5143,
-    Intel       = 0x8086,
-    Apple       = 0x106B,
-    Vivante     = 0x7a05,
-    VeriSilicon = 0x1EB1,
-
-    Kazan    = 0x10003, // VkVendorId
-    Codeplay = 0x10004, // VkVendorId
-    Mesa     = 0x10005, // VkVendorId
-};
-
 enum ERHIResourceType {
     RRT_NONE,
 
@@ -558,29 +444,8 @@ enum class ERHIPipelineStageFlags : Moer::uint32 {
 ENUM_BIT_OP_IMPL(ERHIPipelineStageFlags, FLAG)
 #pragma endregion
 
-#pragma region pixel format
+#pragma region Barrier & Access Flags
 
-//temporarily only have effects in vulkan rhi
-enum class EBarrierDependencyScope : Moer::uint8 {
-    /* for barrier happens between stages in
-     * PS_FRAGMENT_SHADER
-     * PS_EARLY_FRAGMENT_TESTS
-     * PS_LATE_FRAGMENT_TESTS
-     * PS_COLOR_ATTACHMENT_OUTPUT
-     * Dependency scope can be called framebuffer local or framebuffer global.
-     * In vulkan, it means barriers only guarantees ordering between corresponding framebuffer regions
-     * between stages above, which can be used to avoid resource flush during multi-subpass in TBR archs.
-     *
-     * not set means framebuffer global
-     */
-    BY_REGION,
-
-    // not set means view-global in multi-view rendering
-    VIEW_LOCAL,
-
-    // not set means device-local
-    NON_DEVICE_LOCAL
-};
 enum class ERHIAccessFlags : Moer::uint32 {
     UNDEFINED              = 0ULL,
     INDIRECT_COMMAND_READ  = 1 << 0,
@@ -650,18 +515,6 @@ enum ETextureLayout : Moer::uint32 {
     TEXTURE_LAYOUT_Num
 };
 
-enum EBufferRuntimeUsageFlags : Moer::uint32 {
-    UNDEFINED              = 0,
-    NO_CHAGNE              = 1 << 0,
-    READ                   = 1 << 1,
-    WRITE                  = 1 << 2,
-    COMMON                 = 1 << 3,
-    INDIRECT_COMMAND_READ  = 1 << 4,
-    INDIRECT_COMMAND_WRITE = 1 << 5,
-    TRANSFER_READ          = 1 << 6,
-    TRANSFER_WRITE         = 1 << 7,
-};
-
 namespace Moer::Render {
 //one state a time
 enum class EBufferState : uint32 {
@@ -693,8 +546,6 @@ enum class EPassType {
     Raytracing,
     Copy
 };
-
-ENUM_BIT_OP_IMPL(EBufferRuntimeUsageFlags, FLAG)
 
 #pragma endregion
 
@@ -779,6 +630,7 @@ enum EVertexInputRate : Moer::uint8 {
     VIR_NumBits = 2
 };
 static_assert(VIR_Num < (1 << VIR_NumBits), "VIR_Num will not fit on VIR_NumBits");
+
 enum ECubeFace {
     CUBE_FACE_PX = 0,
     CUBE_FACE_NX,
@@ -788,9 +640,8 @@ enum ECubeFace {
     CUBE_FACE_NZ,
     CUBE_FACE_Num
 };
-#pragma region Shader Resources
 
-#define ENUM_STR(Enum)
+#pragma region Shader Resources
 
 enum class EShaderCodeResourceBindingType : Moer::uint8 {
     INVALID,
@@ -929,25 +780,6 @@ enum class ED3D12ShaderVariableType : Moer::uint32 { // ref D3D_SHADER_VARIABLE_
     RWTexture3D,
     Sampler,
     RaytracingAccelerationStructure,
-    // no legacy append/consume buffer, as well as uav counter
-    // TODO ROV?  e.g. RasterizerOrderedTexture2D
-};
-using GlobalBufferStaticBindingPoint = Moer::uint8;
-
-enum {
-    /** The maximum number of static slots allowed. */
-    MAX_GLOBAL_BUFFER_GLOBAL_BINDING_POINT = 255
-};
-
-/** Returns whether a static global buffer slot index is valid. */
-inline bool IsGlobalBindingPointValid(const GlobalBufferStaticBindingPoint binding_point_) {
-    return binding_point_ < MAX_GLOBAL_BUFFER_GLOBAL_BINDING_POINT;
-}
-
-enum EGlobalBufferLifeScope {
-    SINGLE_DRAW,
-    SINGLE_FRAME,
-    MULTI_FRAME
 };
 
 enum class ETextureUsageFlags : Moer::uint32 {
@@ -964,7 +796,7 @@ enum class ETextureUsageFlags : Moer::uint32 {
     COLOR_ATTACHMENT         = 1 << 9,
     RESOLVE_ATTACHMENT       = 1 << 10,
     DEPTH_STENCIL_ATTACHMENT = 1 << 11,
-    TRANSIENT_ATTACHMENT     = 1 << 12, //MARK... not supportted yet
+    TRANSIENT_ATTACHMENT     = 1 << 12,
 
     VIDEO_DECODE = 1 << 13,
 
@@ -977,28 +809,10 @@ enum class ETextureUsageFlags : Moer::uint32 {
      * usage bit: native image usage is still supplied by TRANSFER_SRC, while
      * backends keep the idle/preferred state compatible with presentation.
      */
-    // SRGB    = 1 << 18, // 这个Enum貌似没用
     PRESENT = 1 << 19,
     Num     = 20
 };
 ENUM_BIT_OP_IMPL(ETextureUsageFlags, FLAG)
-
-enum ETextureStateFlags : Moer::uint32 {
-    TS_UNDEFINED = 0ULL,
-    // TS_ATTACHMENT_LOAD    = 1 << 0,
-    // TS_ATTACHMENT_CLEAR   = 1 << 1,
-    // TS_ATTACHMENT_STORE   = 1 << 2,
-    TS_TRANSFER_SRC       = 1 << 5,
-    TS_TRANSFER_DST       = 1 << 6,
-    TS_SAMPLED            = 1 << 7,
-    TS_UNORDERED_READ     = 1 << 8,
-    TS_UNORDERED_WRITE    = 1 << 9,
-    TS_COLOR_ATTACHMENT   = 1 << 10,
-    TS_RESOLVE_ATTACHMENT = 1 << 11,
-    TS_DEPTH_STENCIL      = 1 << 12,
-    TS_PRESENT            = 1 << 13
-};
-ENUM_BIT_OP_IMPL(ETextureStateFlags, FLAG)
 
 //for barriers
 enum class ETextureAspectFlags : Moer::uint32 {
@@ -1042,39 +856,6 @@ GetPixelFormatAspectFlags(EPixelFormat format) noexcept {
             return ETextureAspectFlags::COLOR;
     }
 }
-
-/* various shading rate palette, VSR_{fragment_invocation_count}_{region_size}
- * @fragment_invocation_count means fragment shading invocation per region
- * @region_size means one shading result will be used to color ${regions_size} pixels
- * */
-enum EVariousShadingRate : Moer::uint8 {
-    VSR_NONE,
-    VSR_16_1x1,
-    VSR_8_1x1,
-    VSR_4_1x1,
-    VSR_2_1x1,
-    VSR_1_1x1,
-    VSR_1_1x2,
-    VSR_1_2x1,
-    VSR_1_2x2,
-    VSR_1_2x4,
-    VSR_1_4x2,
-    VSR_1_4x4
-};
-enum EVRSRateCombinerOp : Moer::uint8 {
-    VRSRB_KEEP,
-    VRSRB_OVERRIDE,
-    VRSRB_MIN,
-    VRSRB_MAX,
-    VRSRB_MUL
-};
-enum ERenderQueryType {
-    RQT_UNDEFINED,
-    // Result is the number of samples that are not culled (divide by MSAACount to get pixels)
-    RQT_OCCLUSION,
-    // Result is current time in micro seconds = 1/1000 ms = 1/1000000 sec (not a duration).
-    RQT_ABSOLUTE_TIME,
-};
 
 #pragma endregion
 
@@ -1144,22 +925,6 @@ enum class EShaderParameterType : Moer::uint8 {
     Num,
     NumBits = 4
 };
-inline bool IsParameterResource(EShaderParameterType _base_type) {
-
-    switch (_base_type) {
-
-        case EShaderParameterType::CBV:
-        case EShaderParameterType::SAMPLER:
-        case EShaderParameterType::SRV:
-        case EShaderParameterType::UAV:
-            return true;
-        case EShaderParameterType::BINDLESS_RESOURCE_INDEX:
-        case EShaderParameterType::BINDLESS_SAMPLER_INDEX:
-        default:
-            break;
-    }
-    return false;
-}
 BEGIN_ENUM_STR_DEFINITION(EShaderParameterType)
 
 ENUM_STR_ELEMENT(UNKNOWN)
@@ -1186,44 +951,6 @@ struct ParameterInfo {
 
 #pragma endregion
 
-enum class ECommandQueueType {
-    UNDEFINED,
-    GRAPHICS,
-    COMPUTE,
-    COPY,
-    RAYTRACING,
-};
-
-enum class ECommandListType {
-    GRAPHICS,
-    SECENDARY,
-    COMPUTE,
-    COPY,
-    VIDEO_ENCODE,
-    VIDEO_PROCESS,
-    VIDEO_DECODE,
-    RAY_TRACING,
-    Num
-};
-
-enum class EPrimitiveType : Moer::uint8 {
-    // don't change the enums values (made to match GL)
-    POINTS         = 0, //!< points
-    LINES          = 1, //!< lines
-    LINE_STRIP     = 3, //!< line strip
-    TRIANGLES      = 4, //!< triangles
-    TRIANGLE_STRIP = 5  //!< triangle strip
-};
-
-enum class ESamplerType : Moer::uint8 {
-    SAMPLER_2D,            //!< 2D texture
-    SAMPLER_2D_ARRAY,      //!< 2D array texture
-    SAMPLER_CUBEMAP,       //!< Cube map texture
-    SAMPLER_EXTERNAL,      //!< External texture
-    SAMPLER_3D,            //!< 3D texture
-    SAMPLER_CUBEMAP_ARRAY, //!< Cube map array texture (feature level 2)
-};
-
 #pragma region utils
 struct Rect2D {
     Offset2D offset;
@@ -1239,236 +966,6 @@ struct Rect2D {
         return offset.x >= 0 && offset.y >= 0 && extent.width > 0 && extent.height > 0;
     }
 };
-
-struct SubpassSettings {
-
-    bool operator==(const SubpassSettings&) const = default;
-    enum Type : Moer::uint8 {
-        NONE,
-        DEFERRED
-    } type        = NONE;
-    Moer::uint8 index = 0;
-};
-static_assert(sizeof(SubpassSettings) == 2);
-
-struct ViewPort {
-    float x;
-    float y;
-    float width;
-    float height;
-    float min_depth;
-    float max_depth;
-};
-
-// struct MeshInfo {
-//     Moer::Vector3f center;
-//     uint32_t       vertex_offset;
-//     Moer::Vector3f extent;
-//     uint32_t       index_offset;
-//     uint32_t       vertex_count;
-//     uint32_t       index_count;
-//     uint32_t       meshlet_offset;
-//     uint32_t       meshlet_count;
-// };
-struct MeshBoundInfo {
-    Moer::Vector3f center;
-    float          padding;
-    Moer::Vector3f extent;
-    float          padding2;
-};
-
-class ShaderCompiler;
-class DXCompiler;
-namespace Moer::Render {
-
-enum class EQueueType : uint8 {
-    Graphics,
-    Compute,
-    Copy,
-    Num,
-    Ignore
-};
-
-/**
- * Backend-neutral physical queue identity. native_queue_id distinguishes
- * independently ordered native queues; family_id distinguishes explicit
- * queue-family ownership domains (Vulkan) and may be shared by otherwise
- * independent queues.
- */
-struct RHIQueueBinding {
-    EQueueType queue           = EQueueType::Ignore;
-    uint32     native_queue_id = 0;
-    uint32     family_id       = 0;
-    /** False when the backend does not expose this logical submission role. */
-    bool       available       = true;
-
-    friend bool operator==(const RHIQueueBinding&, const RHIQueueBinding&) = default;
-};
-
-struct RHIQueueTopology {
-    RHIQueueBinding graphics{EQueueType::Graphics, 0, 0};
-    RHIQueueBinding compute{EQueueType::Compute, 0, 0};
-    RHIQueueBinding copy{EQueueType::Copy, 0, 0};
-
-    [[nodiscard]] constexpr RHIQueueBinding Resolve(EQueueType _queue) const {
-        switch (_queue) {
-            case EQueueType::Graphics:
-                return graphics;
-            case EQueueType::Compute:
-                return compute;
-            case EQueueType::Copy:
-                return copy;
-            case EQueueType::Num:
-            case EQueueType::Ignore:
-                return {};
-        }
-        return {};
-    }
-
-    friend bool operator==(const RHIQueueTopology&, const RHIQueueTopology&) = default;
-};
-
-struct ReflectParamInfo {
-    struct CustomFlags {
-        uint32 active : 1;
-        uint32 padding : 31;
-    };
-    struct Resource {
-        uint32       set;
-        uint32       binding;
-        uint32       sampled;
-        uint32       desc_type;
-        uint32       resource_type;
-        uint32       count;
-        CustomFlags  custom_flag;
-        EPixelFormat format;
-    };
-    struct Constant {
-        uint32      offset;
-        uint32      size;
-        uint32      padded_size;
-        CustomFlags custom_flag;
-    };
-    static constexpr std::string_view bdls_name = "bdls_114514";
-    static constexpr std::string_view constants_name = "moer_constants";
-    static constexpr std::string_view bindless_index_address_name = "moer_bindless_index_address";
-    struct Bindless {
-        uint32      set;
-        uint32      binding;
-        uint32      count;
-        uint32      desc_type;
-        uint32      resource_type;
-        uint32      stage_bits = 0;
-        CustomFlags custom_flag;
-    };
-    struct BindlessArray {
-        // Vulkan: address of the plain index table in push constants.
-        std::optional<Constant> index_table_address;
-        // Metal/DXIL: the index table is still a descriptor-backed resource.
-        std::optional<Bindless> array;
-        std::optional<Bindless> buffer;
-        std::optional<Bindless> image;
-        std::optional<Bindless> sampler;
-        std::optional<Bindless> acceleration_structure;
-    };
-    struct SpirvParameterReflection {
-        uint32                                          stage_bits = 0;
-        std::variant<Resource, Constant, BindlessArray> data       = Resource{};
-
-        const Resource* TryGetResource() const {
-            return std::get_if<Resource>(&data);
-        }
-        const Constant* TryGetConstant() const {
-            return std::get_if<Constant>(&data);
-        }
-        const BindlessArray* TryGetBindlessArray() const {
-            return std::get_if<BindlessArray>(&data);
-        }
-
-        template<typename T>
-        const T& Get(std::string_view parameter_name, std::string_view expected_type) const {
-            const auto* value = std::get_if<T>(&data);
-            if (value == nullptr) {
-                throw std::invalid_argument(
-                    "Shader parameter type mismatch for '" + std::string(parameter_name) + "': expected " +
-                    std::string(expected_type)
-                );
-            }
-            return *value;
-        }
-    };
-    struct DxilParameterReflection {
-        uint32 slot;
-        uint32 space;
-        uint32 count;
-        uint32 type : 16;      // for common resource, see EShaderVariableType
-        uint32 byte_size : 16; // padded size, size for root constant
-        uint32 byte_offset{0}; // logical member offset inside a DXIL constant buffer
-
-        bool IsBindless() const {
-            return count == 0;
-        }
-    };
-    std::variant<SpirvParameterReflection, DxilParameterReflection> backend_data = SpirvParameterReflection{};
-
-    SpirvParameterReflection& GetSpirvReflection() {
-        return std::get<SpirvParameterReflection>(backend_data);
-    }
-    const SpirvParameterReflection& GetSpirvReflection() const {
-        return std::get<SpirvParameterReflection>(backend_data);
-    }
-    DxilParameterReflection& GetDxilReflection() {
-        return std::get<DxilParameterReflection>(backend_data);
-    }
-    const DxilParameterReflection& GetDxilReflection() const {
-        return std::get<DxilParameterReflection>(backend_data);
-    }
-
-    RENDER_API Moer::OutputStream& operator<<(Moer::OutputStream& stream) const;
-    RENDER_API Moer::InputStream& operator>>(Moer::InputStream& stream);
-};
-struct MeshletDesc {
-    uint32 vertex_offset;
-    uint32 vertex_count;
-    uint32 primitive_offset;
-    uint32 primitive_count;
-};
-
-struct MeshletBound {
-    /* bounding sphere, useful for frustum and occlusion culling */
-    Vector3f center;
-    float    radius;
-
-    /* normal cone axis and cutoff, stored in 8-bit SNORM format; decode using x/127.0 */
-    int8 cone_axis_s8[3];
-    int8 cone_cutoff; /* = cos(angle/2) */
-
-    /* bool reject = dot(center - camera_position, cone_axis) >= cone_cutoff* length(center - camera_position) + radius; */
-    uint32 padding[3];
-};
-struct DrawInstanceCmd {
-    uint32 index_count;
-    uint32 instance_count;
-    uint32 first_index;
-    uint32 vertex_offset;
-    uint32 first_instance;
-    uint32 padding[3];
-};
-struct ShaderParametersInfoMap {
-    friend class ::ShaderCompiler;
-    friend class ::DXCompiler;
-
-public:
-    // const Moer::UnorderedMap<std::string, ParameterInfo>& GetShaderParameterInfoMap() const {
-    //     return param_map;
-    // }
-
-    // private:
-    // Moer::UnorderedMap<std::string, ParameterInfo>          param_map;
-    Moer::UnorderedMap<std::string, ReflectParamInfo> reflect_map;
-    uint3 compute_local_size{0, 0, 0};
-};
-} // namespace Moer::Render
 
 #pragma endregion
 

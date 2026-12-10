@@ -1,14 +1,14 @@
 #ifndef VULKAN_CUSTOM_COMMAND_H
 #define VULKAN_CUSTOM_COMMAND_H
 
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 
 #include "VulkanPipelineArgument.h"
 #include "VulkanPlatform.h"
 
 namespace Moer::Render {
 
-struct VkCustomDispatchCmd : public CustomDispatchCmd {
+struct VulkanCustomDispatchCmd : public CustomDispatchCmd {
 public:
     struct ResourceUsage {
         TArg               resource;
@@ -35,7 +35,7 @@ public:
         }
     }
 
-    struct VkDispatchContext {
+    struct VulkanDispatchContext {
         VkInstance       instance;
         VkPhysicalDevice gpu;
         VkDevice         device;
@@ -43,10 +43,10 @@ public:
     };
 
 public:
-    VkCustomDispatchCmd()  = default;
-    ~VkCustomDispatchCmd() = default;
+    VulkanCustomDispatchCmd()  = default;
+    ~VulkanCustomDispatchCmd() = default;
 
-    virtual void Execute(const VkDispatchContext& _context) const = 0;
+    virtual void Execute(const VulkanDispatchContext& context) const = 0;
 };
 
 } // namespace Moer::Render

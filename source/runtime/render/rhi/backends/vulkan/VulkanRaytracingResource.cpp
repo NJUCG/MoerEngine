@@ -21,24 +21,24 @@ static constexpr std::string_view s_tlas_scratch_buffer_name    = "VkRaytracing:
 static constexpr std::string_view s_tlas_instance_buffer_name   = "VkRaytracing::TLASInstanceBuffer";
 
 static void BuildRaytracingGeometryInfo(
-    Array<VkAccelerationStructureGeometryKHR>&       _build_info,
-    Array<uint32>&                                   _primitive_counts,
-    Array<VkAccelerationStructureBuildRangeInfoKHR>& _build_ranges,
-    const RaytracingGeometryInfo&                    _info
+    Array<VkAccelerationStructureGeometryKHR>&       build_info,
+    Array<uint32>&                                   primitive_counts,
+    Array<VkAccelerationStructureBuildRangeInfoKHR>& build_ranges,
+    const RaytracingGeometryInfo&                    info
 ) {
 
-    _build_info.reserve(_info.segments.size());
-    _build_ranges.reserve(_info.segments.size());
-    _primitive_counts.reserve(_info.segments.size());
+    build_info.reserve(info.segments.size());
+    build_ranges.reserve(info.segments.size());
+    primitive_counts.reserve(info.segments.size());
 
-    assert(_info.segments.size() > 0 && "No segment to build");
+    assert(info.segments.size() > 0 && "No segment to build");
 
-    const VkFormat vertex_format = ToVulkanVertexFormat(_info.vertex_format);
+    const VkFormat vertex_format = ToVulkanVertexFormat(info.vertex_format);
     if (vertex_format == VK_FORMAT_UNDEFINED) {
         throw std::invalid_argument("Invalid Vulkan ray tracing vertex format");
     }
 
-    for (const auto& segment : _info.segments) {
+    for (const auto& segment : info.segments) {
         //TODO: currently only support triangle
         assert(segment.type == RTGT_TRIANGLES && "Unsupported geometry type");
 
@@ -57,21 +57,21 @@ static void BuildRaytracingGeometryInfo(
         // maxVertex: Vulkan spec 要求为 vertexData 中可被寻址的最高顶点索引。
         // 由于 firstVertex 会加到每个 index 上，最高绝对索引 = first_vertex + vertex_count - 1。
         geometry.geometry.triangles.maxVertex = segment.first_vertex + segment.vertex_count - 1;
-        geometry.geometry.triangles.indexType = VulkanEnumTranslator::METoVKIndexType(_info.index_type);
+        geometry.geometry.triangles.indexType = VulkanEnumTranslator::METoVKIndexType(info.index_type);
         geometry.geometry.triangles.indexData.deviceAddress     = idx_addr + segment.index_offset;
         geometry.geometry.triangles.transformData.deviceAddress = 0;
 
-        _build_info.push_back(geometry);
-        _primitive_counts.push_back(segment.primitive_count);
+        build_info.push_back(geometry);
+        primitive_counts.push_back(segment.primitive_count);
 
         VkAccelerationStructureBuildRangeInfoKHR range{};
         range.firstVertex = segment.first_vertex;
         range.primitiveOffset =
-            segment.first_primitive * 3 * (_info.index_type == EIndexElementType::IET_UINT16 ? 2 : 4);
+            segment.first_primitive * 3 * (info.index_type == EIndexElementType::IET_UINT16 ? 2 : 4);
         range.primitiveCount  = segment.primitive_count;
         range.transformOffset = 0;
 
-        _build_ranges.push_back(range);
+        build_ranges.push_back(range);
     }
 }
 
@@ -80,7 +80,7 @@ VulkanRaytracingGeometry::VulkanRaytracingGeometry(
     VulkanDevice*                 _device
 ) :
     RaytracingGeometry(_info),
-    m_device(_device) {
+    device(_device) {
 
     VkAccelerationStructureBuildTypeKHR         build_type = VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR;
     VkAccelerationStructureBuildGeometryInfoKHR build_info{
@@ -93,13 +93,13 @@ VulkanRaytracingGeometry::VulkanRaytracingGeometry(
     build_info.geometryCount = build_geometries.size();
     build_info.pGeometries   = build_geometries.data();
     vkGetAccelerationStructureBuildSizesKHR(
-        m_device->GetDevice(), build_type, &build_info, primitive_counts.data(), &build_sizes_info
+        device->GetDevice(), build_type, &build_info, primitive_counts.data(), &build_sizes_info
     );
 
     underlying_buffer = MoerNew(VulkanBuffer)(
         s_blas_underlying_buffer_name,
         BufferInfo{build_sizes_info.accelerationStructureSize, 1, EBufferUsageFlags::ACCELERATION_STRUCTURE},
-        *m_device,
+        *device,
         VulkanBufferAllocationInfo{
             .vk_usage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
@@ -117,19 +117,19 @@ VulkanRaytracingGeometry::VulkanRaytracingGeometry(
     create_info.offset        = 0;
     create_info.size          = underlying_buffer->GetByteSize();
 
-    VK_CHECK_RESULT(vkCreateAccelerationStructureKHR(m_device->GetDevice(), &create_info, nullptr, &acc));
+    VK_CHECK_RESULT(vkCreateAccelerationStructureKHR(device->GetDevice(), &create_info, nullptr, &acc));
     VkAccelerationStructureDeviceAddressInfoKHR address_info{
         VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR
     };
     address_info.accelerationStructure = acc;
-    blas_address = vkGetAccelerationStructureDeviceAddressKHR(m_device->GetDevice(), &address_info);
+    blas_address = vkGetAccelerationStructureDeviceAddressKHR(device->GetDevice(), &address_info);
 }
 
 VulkanAccelerationStructure::VulkanAccelerationStructure(VulkanDevice& device) : device(device) {}
 
 VulkanRaytracingGeometry::~VulkanRaytracingGeometry() {
     if (acc != VK_NULL_HANDLE) {
-        vkDestroyAccelerationStructureKHR(m_device->GetDevice(), acc, VK_NULL_HANDLE);
+        vkDestroyAccelerationStructureKHR(device->GetDevice(), acc, VK_NULL_HANDLE);
         acc = VK_NULL_HANDLE;
     }
 
@@ -147,8 +147,8 @@ VulkanAccelerationStructure::~VulkanAccelerationStructure() {
     if (underlying_buffer) {
         underlying_buffer = nullptr;
     }
-    if (m_descriptor_cache_slot >= 0) {
-        device.GetGlobalDescriptorHeap().FreeAccelerationStructureDescriptorSlot(m_descriptor_cache_slot);
+    if (descriptor_cache_slot >= 0) {
+        device.GetGlobalDescriptorHeap().FreeAccelerationStructureDescriptorSlot(descriptor_cache_slot);
     }
 }
 
@@ -156,7 +156,7 @@ void VulkanAccelerationStructure::Destroy() {
     device.EnqueueDeferredRelease(this);
 }
 
-VulkanRaytracingScene::VulkanRaytracingScene(VulkanDevice* device) : m_device(device) {
+VulkanRaytracingScene::VulkanRaytracingScene(VulkanDevice* device) : device(device) {
     instance_buffer = CreateInstanceBuffer(instance_capacity);
 }
 
@@ -171,24 +171,24 @@ void VulkanRaytracingScene::FreeInstance(uint32 array_index) {
     MarkModified(array_index);
 }
 
-void VulkanRaytracingScene::MarkModified(uint32 _array_idx) {
-    auto res = modified_instance_indices.emplace(_array_idx);
+void VulkanRaytracingScene::MarkModified(uint32 array_idx) {
+    auto res = modified_instance_indices.emplace(array_idx);
     if (res.second) {
-        pending_instance_indices.emplace_back(_array_idx);
+        pending_instance_indices.emplace_back(array_idx);
     }
 }
 
 static VkGeometryInstanceFlagsKHR
-ToVulkanInstanceFlags(const RaytracingSegment& _segment) {
+ToVulkanInstanceFlags(const RaytracingSegment& segment) {
     VkGeometryInstanceFlagsKHR flags = 0;
-    if ((EnumHasAllFlag(_segment.flags, ERayTracingGeometryFlags::GEOMETRY_OPAQUE)) &&
-        _segment.b_force_opaque) {
+    if ((EnumHasAllFlag(segment.flags, ERayTracingGeometryFlags::GEOMETRY_OPAQUE)) &&
+        segment.b_force_opaque) {
         flags |= VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
     }
-    if (_segment.b_flip_face) {
+    if (segment.b_flip_face) {
         flags |= VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR;
     }
-    if (!_segment.b_cull_back_face) {
+    if (!segment.b_cull_back_face) {
         flags |= VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
     }
     return flags;
@@ -318,7 +318,7 @@ VulkanBufferRef VulkanRaytracingScene::CreateInstanceBuffer(uint32 capacity) {
     return MoerNew(VulkanBuffer)(
         s_tlas_instance_buffer_name,
         BufferInfo{byte_size, 1, EBufferUsageFlags::ACCELERATION_STRUCTURE},
-        *m_device,
+        *device,
         VulkanBufferAllocationInfo{
             .vk_usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
                         VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
@@ -364,7 +364,7 @@ RaytracingSizeInfos VulkanRaytracingScene::CalculateSizeInfos() {
 
     uint32 instance_cnt = instances.size();
     vkGetAccelerationStructureBuildSizesKHR(
-        m_device->GetDevice(),
+        device->GetDevice(),
         VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
         &build_info,
         &instance_cnt,
@@ -373,7 +373,7 @@ RaytracingSizeInfos VulkanRaytracingScene::CalculateSizeInfos() {
 
     // reserve more space for buffer device address alignment
     const uint64 alignment =
-        m_device->GetOptionalProperties()
+        device->GetOptionalProperties()
             .acceleration_structure_properties.minAccelerationStructureScratchOffsetAlignment;
     build_sizes_info.buildScratchSize =
         Moer::AlignUp(build_sizes_info.buildScratchSize + alignment, alignment);
@@ -401,7 +401,7 @@ bool VulkanRaytracingScene::EnsureAccelerationStructureStorage() {
         next_scratch = MoerNew(VulkanBuffer)(
             s_tlas_scratch_buffer_name,
             BufferInfo{required.build_scratch_size, 1, EBufferUsageFlags::ACCELERATION_STRUCTURE},
-            *m_device,
+            *device,
             VulkanBufferAllocationInfo{
                 .vk_usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                 .memory_usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
@@ -409,11 +409,11 @@ bool VulkanRaytracingScene::EnsureAccelerationStructureStorage() {
         );
     }
     if (grow_tlas) {
-        UniquePtr<VulkanAccelerationStructure> replacement = MakeUnique<VulkanAccelerationStructure>(*m_device);
+        UniquePtr<VulkanAccelerationStructure> replacement = MakeUnique<VulkanAccelerationStructure>(*device);
         replacement->underlying_buffer = MoerNew(VulkanBuffer)(
             s_tlas_underlying_buffer_name,
             BufferInfo{required.result_size, 1, EBufferUsageFlags::ACCELERATION_STRUCTURE},
-            *m_device,
+            *device,
             VulkanBufferAllocationInfo{
                 .vk_usage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
                             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
@@ -428,7 +428,7 @@ bool VulkanRaytracingScene::EnsureAccelerationStructureStorage() {
             .type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
         };
         VK_CHECK_RESULT(vkCreateAccelerationStructureKHR(
-            m_device->GetDevice(), &create_info, nullptr, &replacement->handle
+            device->GetDevice(), &create_info, nullptr, &replacement->handle
         ));
         next_tlas = replacement.release();
     }

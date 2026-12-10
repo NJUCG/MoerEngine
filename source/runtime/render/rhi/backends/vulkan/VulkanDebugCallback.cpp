@@ -26,25 +26,25 @@ static std::atomic_bool                          s_logged_unknown_coop_matrix_la
 static std::atomic_bool                          s_logged_unknown_coop_vector_layer{false};
 static std::atomic_bool                          s_suppress_device_loader_callstack{false};
 
-void LogUnknownCooperativeLayerInfo(std::atomic_bool& _once_flag, const char* _extension_name) {
+void LogUnknownCooperativeLayerInfo(std::atomic_bool& once_flag, const char* extension_name) {
     bool expected = false;
-    if (_once_flag.compare_exchange_strong(expected, true)) {
+    if (once_flag.compare_exchange_strong(expected, true)) {
         LOG_INFO(
             "VulkanRHI: Validation layer does not recognize {}. Consider updating VulkanSDK to 1.4 or newer "
             "for accurate validation results.",
-            _extension_name
+            extension_name
         );
     }
 }
 
-bool TryHandleKnownCooperativeLayerWarning(const VkDebugUtilsMessengerCallbackDataEXT* _callback_data) {
-    if (_callback_data == nullptr || _callback_data->pMessage == nullptr) {
+bool TryHandleKnownCooperativeLayerWarning(const VkDebugUtilsMessengerCallbackDataEXT* callback_data) {
+    if (callback_data == nullptr || callback_data->pMessage == nullptr) {
         return false;
     }
 
-    const std::string_view message(_callback_data->pMessage);
+    const std::string_view message(callback_data->pMessage);
     const std::string_view message_id_name(
-        _callback_data->pMessageIdName != nullptr ? _callback_data->pMessageIdName : ""
+        callback_data->pMessageIdName != nullptr ? callback_data->pMessageIdName : ""
     );
     if (message.find("is not supported by this layer") == std::string_view::npos) {
         const bool is_unknown_pnext_struct =
@@ -87,14 +87,14 @@ bool TryHandleKnownCooperativeLayerWarning(const VkDebugUtilsMessengerCallbackDa
     return false;
 }
 
-bool TryHandleRedundantLoaderMessage(const VkDebugUtilsMessengerCallbackDataEXT* _callback_data) {
-    if (_callback_data == nullptr || _callback_data->pMessage == nullptr) {
+bool TryHandleRedundantLoaderMessage(const VkDebugUtilsMessengerCallbackDataEXT* callback_data) {
+    if (callback_data == nullptr || callback_data->pMessage == nullptr) {
         return false;
     }
 
-    const std::string_view message(_callback_data->pMessage);
+    const std::string_view message(callback_data->pMessage);
     const std::string_view message_id_name(
-        _callback_data->pMessageIdName != nullptr ? _callback_data->pMessageIdName : ""
+        callback_data->pMessageIdName != nullptr ? callback_data->pMessageIdName : ""
     );
     if (message_id_name != "Loader Message") {
         return false;

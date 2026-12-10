@@ -1,4 +1,4 @@
-#include "RHIImpl.h"
+#include "RHIDeviceImpl.h"
 #include "PixelFormat.h"
 #include "misc/Types.h"
 #include "rhi/RHI.h"
@@ -13,92 +13,92 @@
 #include <stdexcept>
 
 namespace Moer::Render {
-PipelineHandle RenderDevice::CreatePipeline(GfxPsoCreateInfo&& _pso_info, PipelineShaderInfo&& _shaders) {
+PipelineHandle RenderDevice::CreatePipeline(GfxPsoCreateInfo&& pso_info, PipelineShaderInfo&& shaders) {
     ValidateRHICommandAccess("RenderDevice::CreatePipeline");
-    return impl->CreatePipeline(std::move(_pso_info), std::move(_shaders));
+    return impl->CreatePipeline(std::move(pso_info), std::move(shaders));
 }
 
-PipelineHandle RenderDevice::CreatePipeline(PipelineShaderInfo&& _shaders) {
+PipelineHandle RenderDevice::CreatePipeline(PipelineShaderInfo&& shaders) {
     ValidateRHICommandAccess("RenderDevice::CreatePipeline");
-    return impl->CreatePipeline(std::move(_shaders));
+    return impl->CreatePipeline(std::move(shaders));
 }
 
 TextureRef RenderDevice::CreateTexture(
-    Extent2D           _size,
-    EPixelFormat       _format,
-    ETextureUsageFlags _usage,
-    uint32             _mip_cnt,
-    uint32             _array_size
+    Extent2D           size,
+    EPixelFormat       format,
+    ETextureUsageFlags usage,
+    uint32             mip_cnt,
+    uint32             array_size
 ) {
     ValidateRHICommandAccess("RenderDevice::CreateTexture");
-    ETextureDimension dim = _array_size > 1 ? ETextureDimension::TEX_2D_ARRAY : ETextureDimension::TEX_2D;
+    ETextureDimension dim = array_size > 1 ? ETextureDimension::TEX_2D_ARRAY : ETextureDimension::TEX_2D;
 
-    return impl->CreateTexture("User2DTexture", dim, _size, _format, _usage, _mip_cnt, _array_size);
+    return impl->CreateTexture("User2DTexture", dim, size, format, usage, mip_cnt, array_size);
 }
 
 TextureRef RenderDevice::CreateTexture(
-    Extent3D           _size,
-    EPixelFormat       _format,
-    ETextureUsageFlags _usage,
-    uint32             _mip_cnt,
-    uint32             _array_size
+    Extent3D           size,
+    EPixelFormat       format,
+    ETextureUsageFlags usage,
+    uint32             mip_cnt,
+    uint32             array_size
 ) {
     ValidateRHICommandAccess("RenderDevice::CreateTexture");
     ETextureDimension dim =
-        _size.z > 1 ? ETextureDimension::TEX_3D :
-                      (_array_size > 1 ? ETextureDimension::TEX_2D_ARRAY : ETextureDimension::TEX_2D);
+        size.z > 1 ? ETextureDimension::TEX_3D :
+                      (array_size > 1 ? ETextureDimension::TEX_2D_ARRAY : ETextureDimension::TEX_2D);
 
-    return impl->CreateTexture("UserTexture", dim, _size, _format, _usage, _mip_cnt, _array_size);
+    return impl->CreateTexture("UserTexture", dim, size, format, usage, mip_cnt, array_size);
 }
 
 TextureRef RenderDevice::CreateTexture(
-    std::string_view   _name,
-    Extent3D           _size,
-    EPixelFormat       _format,
-    ETextureUsageFlags _usage,
-    uint32             _mip_cnt,
-    uint32             _array_size
+    std::string_view   name,
+    Extent3D           size,
+    EPixelFormat       format,
+    ETextureUsageFlags usage,
+    uint32             mip_cnt,
+    uint32             array_size
 ) {
     ValidateRHICommandAccess("RenderDevice::CreateTexture");
     ETextureDimension dim =
-        _size.z > 1 ? ETextureDimension::TEX_3D :
-                      (_array_size > 1 ? ETextureDimension::TEX_2D_ARRAY : ETextureDimension::TEX_2D);
+        size.z > 1 ? ETextureDimension::TEX_3D :
+                      (array_size > 1 ? ETextureDimension::TEX_2D_ARRAY : ETextureDimension::TEX_2D);
 
-    return impl->CreateTexture(_name, dim, _size, _format, _usage, _mip_cnt, _array_size);
+    return impl->CreateTexture(name, dim, size, format, usage, mip_cnt, array_size);
 }
 
 TextureRef
-RenderDevice::CreateTexture(std::string_view _name, const TextureInfo& _info) {
+RenderDevice::CreateTexture(std::string_view name, const TextureInfo& info) {
     ValidateRHICommandAccess("RenderDevice::CreateTexture");
-    return impl->CreateTexture(_name, _info);
+    return impl->CreateTexture(name, info);
 }
 
 TextureRef RenderDevice::CreateCubeMap(
-    std::string_view   _name,
-    Extent2D           _size,
-    EPixelFormat       _format,
-    ETextureUsageFlags _usage,
-    uint32             _mip_cnt
+    std::string_view   name,
+    Extent2D           size,
+    EPixelFormat       format,
+    ETextureUsageFlags usage,
+    uint32             mip_cnt
 ) {
     ValidateRHICommandAccess("RenderDevice::CreateCubeMap");
     ETextureDimension dim = ETextureDimension::TEX_CUBE; // TODO:未来支持CUBE_ARRAY
-    return impl->CreateTexture(_name, dim, _size, _format, _usage, _mip_cnt, 1);
+    return impl->CreateTexture(name, dim, size, format, usage, mip_cnt, 1);
 }
 
 DepthBufferRef RenderDevice::CreateDepthBuffer(
-    std::string_view   _name,
-    Extent2D           _size,
-    EPixelFormat       _format,
-    uint32             _array_size,
-    ETextureUsageFlags _usage
+    std::string_view   name,
+    Extent2D           size,
+    EPixelFormat       format,
+    uint32             array_size,
+    ETextureUsageFlags usage
 ) {
     ValidateRHICommandAccess("RenderDevice::CreateDepthBuffer");
-    return impl->CreateDepthBuffer(_name, _size, _format, _array_size, _usage);
+    return impl->CreateDepthBuffer(name, size, format, array_size, usage);
 }
 
-BindlessArrayRef RenderDevice::CreateBindlessArray(uint32 _max_size) {
+BindlessArrayRef RenderDevice::CreateBindlessArray(uint32 max_size) {
     ValidateRHICommandAccess("RenderDevice::CreateBindlessArray");
-    return impl->CreateBindlessArray(_max_size);
+    return impl->CreateBindlessArray(max_size);
 }
 
 FenceRef RenderDevice::CreateFence() {
@@ -110,32 +110,32 @@ RHIQueueTopology RenderDevice::GetQueueTopology() const {
     return impl->GetQueueTopology();
 }
 
-SwapchainRef RenderDevice::CreateSwapchain(const SwapchainCreateInfo& _info) {
+SwapchainRef RenderDevice::CreateSwapchain(const SwapchainCreateInfo& info) {
     ValidateRHICommandAccess("RenderDevice::CreateSwapchain");
-    return impl->CreateSwapchain(_info);
+    return impl->CreateSwapchain(info);
 }
 
 BufferRef RenderDevice::CreateBuffer(
-    std::string_view  _name,
-    uint32            _element_cnt,
-    uint32            _stride,
-    EBufferUsageFlags _usage,
-    EPixelFormat      _format
+    std::string_view  name,
+    uint32            element_cnt,
+    uint32            stride,
+    EBufferUsageFlags usage,
+    EPixelFormat      format
 ) {
     ValidateRHICommandAccess("RenderDevice::CreateBuffer");
-    return impl->CreateBuffer(_name, _element_cnt, _stride, _usage, _format);
+    return impl->CreateBuffer(name, element_cnt, stride, usage, format);
 }
 
-BufferRef RenderDevice::CreateBuffer(std::string_view _name, const BufferInfo& _info) {
-    if (_info.size > std::numeric_limits<uint32>::max()) {
+BufferRef RenderDevice::CreateBuffer(std::string_view name, const BufferInfo& info) {
+    if (info.size > std::numeric_limits<uint32>::max()) {
         throw std::out_of_range("buffer element count exceeds the current RHI limit");
     }
     return CreateBuffer(
-        _name,
-        static_cast<uint32>(_info.size),
-        _info.stride,
-        _info.usage,
-        _info.format
+        name,
+        static_cast<uint32>(info.size),
+        info.stride,
+        info.usage,
+        info.format
     );
 }
 
@@ -168,9 +168,9 @@ bool RenderDevice::SupportsRaytracingAccelerationStructures() const {
     return impl && impl->SupportsRaytracingAccelerationStructures();
 }
 
-RaytracingGeometryRef RenderDevice::CreateRaytracingGeometry(const RaytracingGeometryInfo& _init) {
+RaytracingGeometryRef RenderDevice::CreateRaytracingGeometry(const RaytracingGeometryInfo& init) {
     ValidateRHICommandAccess("RenderDevice::CreateRaytracingGeometry");
-    return impl->CreateRaytracingGeometry(_init);
+    return impl->CreateRaytracingGeometry(init);
 }
 
 RaytracingSceneRef RenderDevice::CreateRaytracingScene() {
@@ -193,11 +193,11 @@ const CooperativeExtensionInfo& RenderDevice::GetCooperativeExtensionInfo() cons
 }
 
 bool RenderDevice::TryConvertCooperativeVectorMatrix(
-    const CooperativeVectorConversionDesc& _desc,
-    std::span<const byte>                  _src_data,
-    std::span<byte>                        _dst_data
+    const CooperativeVectorConversionDesc& desc,
+    std::span<const byte>                  src_data,
+    std::span<byte>                        dst_data
 ) const {
-    return impl && impl->TryConvertCooperativeVectorMatrix(_desc, _src_data, _dst_data);
+    return impl && impl->TryConvertCooperativeVectorMatrix(desc, src_data, dst_data);
 }
 
 void RenderDevice::FlushDebugMessages() const {

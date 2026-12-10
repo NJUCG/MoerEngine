@@ -55,18 +55,18 @@ struct SubmissionKey {
 };
 
 struct SourceSubmitKeyHash {
-    size_t operator()(const SourceSubmitKey& _key) const noexcept {
-        size_t hash = std::hash<uint64>{}(_key.op_seq);
-        hash ^= std::hash<uint32>{}(_key.submit_idx) + 0x9e3779b9u + (hash << 6u) +
+    size_t operator()(const SourceSubmitKey& key) const noexcept {
+        size_t hash = std::hash<uint64>{}(key.op_seq);
+        hash ^= std::hash<uint32>{}(key.submit_idx) + 0x9e3779b9u + (hash << 6u) +
                 (hash >> 2u);
         return hash;
     }
 };
 
 struct SubmissionKeyHash {
-    size_t operator()(const SubmissionKey& _key) const noexcept {
-        size_t hash = std::hash<uint64>{}(_key.op_seq);
-        hash ^= std::hash<uint32>{}(_key.submit_idx) + 0x9e3779b9u + (hash << 6u) +
+    size_t operator()(const SubmissionKey& key) const noexcept {
+        size_t hash = std::hash<uint64>{}(key.op_seq);
+        hash ^= std::hash<uint32>{}(key.submit_idx) + 0x9e3779b9u + (hash << 6u) +
                 (hash >> 2u);
         return hash;
     }
@@ -141,38 +141,38 @@ struct RHISubmissionTopologyPlan {
 
 namespace RHISubmissionTopologyDetail {
 
-[[nodiscard]] inline constexpr bool IsValidQueue(EQueueType _queue) noexcept {
-    return _queue == EQueueType::Graphics || _queue == EQueueType::Compute ||
-           _queue == EQueueType::Copy;
+[[nodiscard]] inline constexpr bool IsValidQueue(EQueueType queue) noexcept {
+    return queue == EQueueType::Graphics || queue == EQueueType::Compute ||
+           queue == EQueueType::Copy;
 }
 
 [[nodiscard]] inline constexpr bool
-IsValidExecutionClass(ERHITranslateExecutionClass _execution_class) noexcept {
-    return _execution_class == ERHITranslateExecutionClass::Parallel ||
-           _execution_class == ERHITranslateExecutionClass::SerialControl;
+IsValidExecutionClass(ERHITranslateExecutionClass execution_class) noexcept {
+    return execution_class == ERHITranslateExecutionClass::Parallel ||
+           execution_class == ERHITranslateExecutionClass::SerialControl;
 }
 
 inline void AppendUnique(
-    std::vector<SubmissionKey>& _dependencies,
-    const SubmissionKey&        _key
+    std::vector<SubmissionKey>& dependencies,
+    const SubmissionKey&        key
 ) {
-    for (const SubmissionKey& dependency : _dependencies) {
-        if (dependency == _key) {
+    for (const SubmissionKey& dependency : dependencies) {
+        if (dependency == key) {
             return;
         }
     }
-    _dependencies.emplace_back(_key);
+    dependencies.emplace_back(key);
 }
 
 [[nodiscard]] inline RHISubmissionTopologyPlan Fail(
-    ERHISubmissionTopologyError _error,
-    size_t                      _source_index,
-    size_t                      _segment_index = RHISubmissionTopologyPlan::NoErrorIndex
+    ERHISubmissionTopologyError error,
+    size_t                      source_index,
+    size_t                      segment_index = RHISubmissionTopologyPlan::NoErrorIndex
 ) {
     RHISubmissionTopologyPlan result{};
-    result.error               = _error;
-    result.error_source_index  = _source_index;
-    result.error_segment_index = _segment_index;
+    result.error               = error;
+    result.error_source_index  = source_index;
+    result.error_segment_index = segment_index;
     return result;
 }
 
@@ -182,23 +182,23 @@ inline void AppendUnique(
 // Source keys use the input index; translated submission keys use one stable,
 // monotonically increasing index across every retained segment.
 [[nodiscard]] inline RHISubmissionTopologyPlan BuildRHISubmissionTopology(
-    std::span<const RHISourceSubmitDescription> _descriptions,
-    uint64                                      _op_seq_base
+    std::span<const RHISourceSubmitDescription> descriptions,
+    uint64                                      op_seq_base
 ) {
     using namespace RHISubmissionTopologyDetail;
 
-    if (_descriptions.size() > std::numeric_limits<uint32>::max()) {
+    if (descriptions.size() > std::numeric_limits<uint32>::max()) {
         return Fail(ERHISubmissionTopologyError::IndexOverflow, 0);
     }
 
     RHISubmissionTopologyPlan result{};
-    result.source_plans.reserve(_descriptions.size());
+    result.source_plans.reserve(descriptions.size());
 
     std::vector<SubmissionKey> parallel_frontier{};
     std::optional<SubmissionKey> last_serial_control{};
 
-    for (size_t source_index = 0; source_index < _descriptions.size(); ++source_index) {
-        const RHISourceSubmitDescription& description = _descriptions[source_index];
+    for (size_t source_index = 0; source_index < descriptions.size(); ++source_index) {
+        const RHISourceSubmitDescription& description = descriptions[source_index];
         if (!IsValidQueue(description.root_queue)) {
             return Fail(ERHISubmissionTopologyError::InvalidRootQueue, source_index);
         }
@@ -257,7 +257,7 @@ inline void AppendUnique(
 
         RHISourceSubmitPlan source_plan{
             .source_key = SourceSubmitKey{
-                _op_seq_base,
+                op_seq_base,
                 static_cast<uint32>(source_index),
             },
             .root_queue         = description.root_queue,
@@ -279,7 +279,7 @@ inline void AppendUnique(
 
             for (size_t segment_index = 0; segment_index < source_segments.size(); ++segment_index) {
                 const SubmissionKey key{
-                    _op_seq_base,
+                    op_seq_base,
                     static_cast<uint32>(result.segments.size()),
                 };
                 RHISubmissionSegmentPlan segment_plan{

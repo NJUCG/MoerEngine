@@ -1,5 +1,5 @@
 #include "rhi/RHICommand.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIReadback.h"
 #include "rhi/RHIThreadOwnership.h"
 #include "renderer/raster/CullingReadbackState.h"

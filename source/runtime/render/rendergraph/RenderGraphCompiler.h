@@ -99,21 +99,23 @@ private:
         CellUsage&                              usage,
         const NormalizedAccess&                 access
     );
-    void AddBarrier(
-        uint32                                          resource_index,
-        const AtomicCell&                               cell,
-        RenderGraph::PassHandle                         dst_pass,
-        RenderGraph::ResourceState                      next_state,
-        RenderGraph::ExecutionDomain                    next_domain,
-        RenderGraph::AccessMode                         next_mode,
-        bool                                            state_transition,
-        bool                                            memory_dependency,
-        bool                                            queue_ownership,
-        bool                                            import_boundary,
-        bool                                            export_boundary,
-        bool                                            source_state_unknown,
-        std::vector<RenderGraph::CompiledBarrierSource> sources
-    );
+    struct BarrierDesc {
+        uint32                                          resource_index = RenderGraph::InvalidIndex;
+        const AtomicCell*                               cell           = nullptr;
+        RenderGraph::PassHandle                         dst_pass{};
+        RenderGraph::ResourceState                      next_state{};
+        RenderGraph::ExecutionDomain                    next_domain{};
+        RenderGraph::AccessMode                         next_mode            = RenderGraph::AccessMode::None;
+        bool                                            state_transition     = false;
+        bool                                            memory_dependency    = false;
+        bool                                            queue_ownership      = false;
+        bool                                            import_boundary      = false;
+        bool                                            export_boundary      = false;
+        bool                                            source_state_unknown = false;
+        std::vector<RenderGraph::CompiledBarrierSource> sources{};
+    };
+
+    void AddBarrier(BarrierDesc desc);
     template<typename MakeReason>
     void AddEdge(uint32 src, uint32 dst, MakeReason&& make_reason);
     void SortEdges();

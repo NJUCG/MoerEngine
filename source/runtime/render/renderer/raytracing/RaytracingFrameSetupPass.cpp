@@ -1,6 +1,6 @@
 #include "RaytracingFrameSetupPass.h"
 #include "misc/Types.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 
 #include <algorithm>
 #include <cassert>

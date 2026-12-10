@@ -9,11 +9,11 @@ namespace Moer::Render {
 namespace {
 
 bool InvokeCompletionCallbacksNoexcept(
-    Array<std::function<void()>>& _callbacks,
-    std::string_view              _owner
+    Array<std::function<void()>>& callbacks,
+    std::string_view              owner
 ) noexcept {
     bool succeeded = true;
-    for (auto& callback : _callbacks) {
+    for (auto& callback : callbacks) {
         try {
             if (callback) {
                 callback();
@@ -21,52 +21,52 @@ bool InvokeCompletionCallbacksNoexcept(
         } catch (const std::exception& error) {
             succeeded = false;
             try {
-                LOG_ERROR("[RHIExecutor][Vulkan] {} completion callback threw: {}", _owner, error.what());
+                LOG_ERROR("[RHIExecutor][Vulkan] {} completion callback threw: {}", owner, error.what());
             } catch (...) {
             }
         } catch (...) {
             succeeded = false;
             try {
-                LOG_ERROR("[RHIExecutor][Vulkan] {} completion callback threw", _owner);
+                LOG_ERROR("[RHIExecutor][Vulkan] {} completion callback threw", owner);
             } catch (...) {
             }
         }
     }
-    _callbacks.clear();
+    callbacks.clear();
     return succeeded;
 }
 
 } // namespace
 
 VulkanCommandContext::VulkanCommandContext(VulkanDevice* _device, EQueueType _type) :
-    m_device(_device),
+    device(_device),
     queue_type(_type),
     command_pool(_device, _type),
     cmd_list(command_pool),
     queries(*_device, _type) {}
 
 bool VulkanCommandContext::ResetCommandPool() {
-    if (m_device->IsDeviceLost()) {
-        m_device->RecordSkippedCommandPoolReset();
+    if (device->IsDeviceLost()) {
+        device->RecordSkippedCommandPoolReset();
         return false;
     }
 
     VkQueue queue = VK_NULL_HANDLE;
     switch (queue_type) {
         case EQueueType::Graphics:
-            queue = m_device->GetGraphicsQueue();
+            queue = device->GetGraphicsQueue();
             break;
         case EQueueType::Compute:
-            queue = m_device->GetComputeQueue();
+            queue = device->GetComputeQueue();
             break;
         case EQueueType::Copy:
-            queue = m_device->GetTransferQueue();
+            queue = device->GetTransferQueue();
             break;
         default:
             break;
     }
 
-    const VkResult result = m_device->ResetCommandPool(
+    const VkResult result = device->ResetCommandPool(
         command_pool.GetHandle(),
         VulkanOperationContext{
             .operation  = EVulkanFaultOperation::CommandPoolReset,
@@ -86,24 +86,24 @@ bool VulkanCommandContext::ResetAbandoned() {
     return Reset();
 }
 
-void VulkanCommandContext::EnsureQueryCapacity(size_t _timestamp_slot_count, size_t _occlusion_pair_count) {
-    queries.EnsureQueryCapacity(_timestamp_slot_count, _occlusion_pair_count);
+void VulkanCommandContext::EnsureQueryCapacity(size_t timestamp_slot_count, size_t occlusion_pair_count) {
+    queries.EnsureQueryCapacity(timestamp_slot_count, occlusion_pair_count);
 }
 
 void VulkanCommandContext::ConfigureTimestampCapabilityForRecording(
-    uint32                         _valid_bits,
-    EVulkanTimestampQueryResetMode _reset_mode
+    uint32                         valid_bits,
+    EVulkanTimestampQueryResetMode reset_mode
 ) {
-    queries.ConfigureTimestampCapabilityForRecording(_valid_bits, _reset_mode);
+    queries.ConfigureTimestampCapabilityForRecording(valid_bits, reset_mode);
 }
 
-void VulkanCommandContext::RecordQuery(VulkanCommandList& _cmd_list, const QueryCmd& _cmd) {
-    queries.RecordQuery(_cmd_list, _cmd);
+void VulkanCommandContext::RecordQuery(VulkanCommandList& cmd_list, const QueryCmd& cmd) {
+    queries.RecordQuery(cmd_list, cmd);
 }
 
-VkResult VulkanCommandContext::PrepareQueriesAfterGpuCompletion(const VulkanOperationContext& _context
+VkResult VulkanCommandContext::PrepareQueriesAfterGpuCompletion(const VulkanOperationContext& context
 ) noexcept {
-    return queries.PrepareQueriesAfterGpuCompletion(_context);
+    return queries.PrepareQueriesAfterGpuCompletion(context);
 }
 
 bool VulkanCommandContext::CompleteSuccessCallbacks() noexcept {
@@ -112,15 +112,15 @@ bool VulkanCommandContext::CompleteSuccessCallbacks() noexcept {
 }
 
 void VulkanCommandContext::PublishQueriesAfterGpuCompletion(
-    QueryPublishBatch _batch,
-    bool              _gpu_success,
-    std::string_view  _failure_reason
+    QueryPublishBatch batch,
+    bool              gpu_success,
+    std::string_view  failure_reason
 ) noexcept {
-    queries.PublishQueriesAfterGpuCompletion(_batch, _gpu_success, _failure_reason);
+    queries.PublishQueriesAfterGpuCompletion(batch, gpu_success, failure_reason);
 }
 
-void VulkanCommandContext::NotifyQueriesAfterGpuCompletion(QueryPublishBatch _batch) noexcept {
-    queries.NotifyQueriesAfterGpuCompletion(_batch);
+void VulkanCommandContext::NotifyQueriesAfterGpuCompletion(QueryPublishBatch batch) noexcept {
+    queries.NotifyQueriesAfterGpuCompletion(batch);
 }
 
 bool VulkanCommandContext::Reset() {
@@ -140,10 +140,10 @@ VkSemaphore VulkanCommandContext::GetImageReadySemaphore() {
     }
     VkSemaphoreCreateInfo semaphore_info{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     const VkResult        result =
-        vkCreateSemaphore(m_device->GetDevice(), &semaphore_info, VK_NULL_HANDLE, &image_ready_semaphore);
+        vkCreateSemaphore(device->GetDevice(), &semaphore_info, VK_NULL_HANDLE, &image_ready_semaphore);
     if (result != VK_SUCCESS) {
         image_ready_semaphore = VK_NULL_HANDLE;
-        m_device->TryLatchFirstFault(
+        device->TryLatchFirstFault(
             VulkanOperationContext{
                 .operation  = EVulkanFaultOperation::SwapchainSemaphoreCreate,
                 .queue_type = queue_type,
@@ -153,13 +153,13 @@ VkSemaphore VulkanCommandContext::GetImageReadySemaphore() {
         throw std::runtime_error("failed to create Vulkan present context image-ready semaphore");
     }
     try {
-        m_device->SetResourceName(
+        device->SetResourceName(
             uint64(image_ready_semaphore),
             VK_OBJECT_TYPE_SEMAPHORE,
             "CommandContextImageReadySemaphore_" + std::to_string(reinterpret_cast<uintptr_t>(this))
         );
     } catch (...) {
-        vkDestroySemaphore(m_device->GetDevice(), image_ready_semaphore, VK_NULL_HANDLE);
+        vkDestroySemaphore(device->GetDevice(), image_ready_semaphore, VK_NULL_HANDLE);
         image_ready_semaphore = VK_NULL_HANDLE;
         throw;
     }
@@ -168,7 +168,7 @@ VkSemaphore VulkanCommandContext::GetImageReadySemaphore() {
 
 VulkanCommandContext::~VulkanCommandContext() {
     if (image_ready_semaphore != VK_NULL_HANDLE) {
-        vkDestroySemaphore(m_device->GetDevice(), image_ready_semaphore, VK_NULL_HANDLE);
+        vkDestroySemaphore(device->GetDevice(), image_ready_semaphore, VK_NULL_HANDLE);
         image_ready_semaphore = VK_NULL_HANDLE;
     }
 }

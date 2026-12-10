@@ -56,7 +56,7 @@ public:
     void             DiscardSubmissionClock(uint64 value) noexcept;
     VulkanQueueClock GetSubmissionClock(uint64 value) const;
     VkSemaphore     GetSemaphore() const noexcept {
-        return m_timeline;
+        return timeline;
     }
 
 private:
@@ -64,17 +64,17 @@ private:
     VkResult RefreshGpuCompletedValue(uint64 target_value);
     VkResult HandleGpuOperationFailure(VkResult result, uint64 value, EVulkanFaultOperation operation);
 
-    VulkanDevice*           m_device;
-    VkSemaphore             m_timeline{VK_NULL_HANDLE};
-    mutable std::mutex      m_state_mutex;
-    uint64                  m_cached_gpu_completed_value{0};
-    std::condition_variable m_submission_cv;
-    uint64                  m_submitted_value{0};
-    UnorderedSet<uint64>     m_rejected_values;
-    bool                    m_is_failed{false};
-    VkResult                m_failure_result{VK_SUCCESS};
-    std::map<uint64, VulkanQueueClock> m_submission_clocks;
-    VulkanQueueClock                   m_completed_clock{};
+    VulkanDevice*           device;
+    VkSemaphore             timeline{VK_NULL_HANDLE};
+    mutable std::mutex      state_mutex;
+    uint64                  cached_gpu_completed_value{0};
+    std::condition_variable submission_cv;
+    uint64                  submitted_value{0};
+    UnorderedSet<uint64>     rejected_values;
+    bool                    is_failed{false};
+    VkResult                failure_result{VK_SUCCESS};
+    std::map<uint64, VulkanQueueClock> submission_clocks;
+    VulkanQueueClock                   completed_clock{};
 };
 
 using VulkanTimelineRef = CountableRef<VulkanTimeline>;

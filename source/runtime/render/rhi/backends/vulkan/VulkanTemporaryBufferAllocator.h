@@ -12,7 +12,7 @@ namespace Moer::Render {
 class VulkanDevice;
 class VulkanBuffer;
 
-enum class EVkInternalBufferUsage {
+enum class EVulkanInternalBufferUsage {
     Upload,
     Readback,
     Scratch,
@@ -22,17 +22,17 @@ enum class EVkInternalBufferUsage {
 // Buffers used by one command recording. The owner decides when GPU use has ended.
 class VulkanTemporaryBufferAllocator {
 public:
-    explicit VulkanTemporaryBufferAllocator(VulkanDevice& _device);
+    explicit VulkanTemporaryBufferAllocator(VulkanDevice& device);
     ~VulkanTemporaryBufferAllocator();
     VulkanTemporaryBufferAllocator(const VulkanTemporaryBufferAllocator&)            = delete;
     VulkanTemporaryBufferAllocator& operator=(const VulkanTemporaryBufferAllocator&) = delete;
     VulkanTemporaryBufferAllocator(VulkanTemporaryBufferAllocator&&)                 = delete;
     VulkanTemporaryBufferAllocator& operator=(VulkanTemporaryBufferAllocator&&)      = delete;
 
-    BufferView AllocateUploadBuffer(uint64 _size, uint32 _alignment);
-    BufferView AllocateReadbackBuffer(uint64 _size, uint32 _alignment);
-    BufferView AllocateScratch(uint64 _size);
-    BufferView AllocateShaderBuffer(uint64 _size);
+    BufferView AllocateUploadBuffer(uint64 size, uint32 alignment);
+    BufferView AllocateReadbackBuffer(uint64 size, uint32 alignment);
+    BufferView AllocateScratch(uint64 size);
+    BufferView AllocateShaderBuffer(uint64 size);
 
     // Call only after GPU completion or abandonment of an unsubmitted recording.
     void Reset();
@@ -53,12 +53,12 @@ private:
         };
 
         LinearBufferAllocator(
-            VulkanDevice&          _device,
-            EVkInternalBufferUsage _buffer_usage,
-            uint64                 _initial_capacity,
-            double                 _growth_factor
+            VulkanDevice&          device,
+            EVulkanInternalBufferUsage buffer_usage,
+            uint64                 initial_capacity,
+            double                 growth_factor
         );
-        BufferSlice Allocate(uint64 _size, uint32 _alignment);
+        BufferSlice Allocate(uint64 size, uint32 alignment);
         void        Reset();
 
     private:
@@ -68,11 +68,11 @@ private:
             uint64             used_bytes;
         };
 
-        TemporaryBufferPtr CreateBufferBlock(uint64 _size);
+        TemporaryBufferPtr CreateBufferBlock(uint64 size);
         std::string        MakeBufferName();
 
         VulkanDevice&          device;
-        EVkInternalBufferUsage buffer_usage;
+        EVulkanInternalBufferUsage buffer_usage;
         Array<BufferBlock>     allocated_buffers;
         uint64                 next_block_capacity;
         uint64                 next_buffer_name_id{0};

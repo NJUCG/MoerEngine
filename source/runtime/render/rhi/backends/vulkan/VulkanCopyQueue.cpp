@@ -95,7 +95,7 @@ void VulkanCopyQueue::ReleaseRuntimeOwnership() noexcept {
     assert(released && "only the owning Vulkan runtime may release Copy");
 }
 
-WaitEvent VulkanCopyQueue::Execute(CmdSubmit&& _evt) {
+WaitEvent VulkanCopyQueue::Execute(CmdSubmit&& evt) {
     try {
         LOG_ERROR(
             "[RHIExecutor][Vulkan] direct Copy Execute is unsupported; "
@@ -103,16 +103,16 @@ WaitEvent VulkanCopyQueue::Execute(CmdSubmit&& _evt) {
         );
     } catch (...) {
     }
-    RejectForRuntime(std::move(_evt), VK_ERROR_UNKNOWN, true);
+    RejectForRuntime(std::move(evt), VK_ERROR_UNKNOWN, true);
     return {0, 0};
 }
 
-VulkanPendingSubmission VulkanCopyQueue::ReserveSubmission(CmdSubmit&& _submit) noexcept {
+VulkanPendingSubmission VulkanCopyQueue::ReserveSubmission(CmdSubmit&& submit) noexcept {
     assert(executor_claimed.load(std::memory_order_acquire));
     assert(GetCurrentRHIThreadRole() == ERHIThreadRole::Translate);
     auto                    execution_lease = runtime_execution_gate.Acquire();
     VulkanPendingSubmission recorded{
-        std::move(_submit),
+        std::move(submit),
         VulkanOperationContext{
             .operation  = EVulkanFaultOperation::QueueSubmit,
             .queue_type = EQueueType::Copy,
@@ -150,7 +150,7 @@ VulkanPendingSubmission VulkanCopyQueue::ReserveSubmission(CmdSubmit&& _submit) 
     return recorded;
 }
 
-VulkanSubmissionResult VulkanCopyQueue::SubmitRecordedForRuntime(VulkanPendingSubmission& _recorded) noexcept {
+VulkanSubmissionResult VulkanCopyQueue::SubmitRecordedForRuntime(VulkanPendingSubmission& recorded) noexcept {
     assert(
         executor_claimed.load(std::memory_order_acquire) &&
         "runtime Copy submit requires an exclusively claimed queue"
@@ -160,64 +160,64 @@ VulkanSubmissionResult VulkanCopyQueue::SubmitRecordedForRuntime(VulkanPendingSu
         "runtime Copy submit must run on the Submission owner"
     );
     assert(
-        _recorded.execution_lease.OwnsGate() &&
+        recorded.execution_lease.OwnsGate() &&
         "runtime Copy packet must retain queue execution ownership"
     );
 
-    if (_recorded.timeline == 0 &&
-        _recorded.completion_enqueued) {
+    if (recorded.timeline == 0 &&
+        recorded.completion_enqueued) {
         return {
-            .outcome = *_recorded.submission_outcome,
+            .outcome = *recorded.submission_outcome,
         };
     }
 
-    assert(_recorded.context.queue_type == EQueueType::Copy);
-    if (!_recorded.submission_outcome.has_value()) {
+    assert(recorded.context.queue_type == EQueueType::Copy);
+    if (!recorded.submission_outcome.has_value()) {
         try {
             std::unique_lock<std::mutex> execution_lock(exec_mutex);
             if (!WaitForSubmittedDependencies(
                     device,
-                    _recorded.submit.wait_events,
+                    recorded.submit.wait_events,
                     EQueueType::Copy,
                     &dependency_waits_enabled
                 )) {
                 device.RecordRejectedSubmit();
-                _recorded.submission_outcome = VulkanOperationResult{
+                recorded.submission_outcome = VulkanOperationResult{
                     EVulkanOperationStatus::Rejected,
                     GetRejectedSubmitResult(device)
                 };
-                _recorded.recoverable_rejection =
+                recorded.recoverable_rejection =
                     !device.IsFaulted();
             } else {
                 std::optional<
                     VulkanResourceStateValidator>
                            resource_validation{};
                 const auto reject_resource_validation =
-                    [&](const VulkanOperationResult& _outcome,
-                        std::string_view             _reason) {
+                    [&](const VulkanOperationResult& outcome,
+                        std::string_view             reason) {
                         try {
                             LOG_ERROR(
                                 "[RHIExecutor][Vulkan] Copy rejected "
                                 "before native submit: timeline={} "
                                 "reason={} VkResult={}",
-                                _recorded.timeline,
-                                _reason,
-                                static_cast<int32>(_outcome.result)
+                                recorded.timeline,
+                                reason,
+                                static_cast<int32>(outcome.result)
                             );
                         } catch (...) {
                         }
                         device.RecordRejectedSubmit();
-                        _recorded.submission_outcome = _outcome;
-                        _recorded.recoverable_rejection =
-                            _outcome.status ==
+                        recorded.submission_outcome = outcome;
+                        recorded.recoverable_rejection =
+                            outcome.status ==
                                 EVulkanOperationStatus::Rejected &&
                             !device.IsFaulted() &&
-                            _outcome.result !=
+                            outcome.result !=
                                 VK_ERROR_DEVICE_LOST;
                     };
                 try {
                     resource_validation.emplace(
-                        device, EQueueType::Copy, _recorded.resource_state_program, &_recorded.submit, timeline.Get(), _recorded.timeline
+                        device, EQueueType::Copy, recorded.resource_state_program, &recorded.submit, timeline.Get(), recorded.timeline
                     );
                 } catch (const std::logic_error& error) {
                     reject_resource_validation(
@@ -254,14 +254,14 @@ VulkanSubmissionResult VulkanCopyQueue::SubmitRecordedForRuntime(VulkanPendingSu
                     );
                 }
 
-                if (!_recorded.submission_outcome.has_value()) {
+                if (!recorded.submission_outcome.has_value()) {
                     queue.Signal(
                         timeline,
-                        _recorded.timeline,
+                        recorded.timeline,
                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
                     );
                     for (auto& event :
-                         _recorded.submit.wait_events) {
+                         recorded.submit.wait_events) {
                         queue.Wait(
                             reinterpret_cast<VulkanTimeline*>(
                                 event.timeline_handle
@@ -270,7 +270,7 @@ VulkanSubmissionResult VulkanCopyQueue::SubmitRecordedForRuntime(VulkanPendingSu
                         );
                     }
                     for (auto& event :
-                         _recorded.submit.signal_events) {
+                         recorded.submit.signal_events) {
                         queue.Signal(
                             reinterpret_cast<VulkanTimeline*>(
                                 event.timeline_handle
@@ -280,16 +280,16 @@ VulkanSubmissionResult VulkanCopyQueue::SubmitRecordedForRuntime(VulkanPendingSu
                         );
                     }
 
-                    assert(_recorded.command_context && "Copy Translate must retain its command context");
-                    auto& vk_command_context = *_recorded.command_context;
-                    _recorded.submission_outcome =
-                        queue.Submit(vk_command_context.GetCommandList(), _recorded.context);
-                    if (_recorded.submission_outcome->Succeeded()) {
+                    assert(recorded.command_context && "Copy Translate must retain its command context");
+                    auto& vk_command_context = *recorded.command_context;
+                    recorded.submission_outcome =
+                        queue.Submit(vk_command_context.GetCommandList(), recorded.context);
+                    if (recorded.submission_outcome->Succeeded()) {
                         resource_validation->Commit();
                         MarkSubmissionAccepted(
                             timeline.Get(),
-                            _recorded.timeline,
-                            _recorded.submit.signal_events
+                            recorded.timeline,
+                            recorded.submit.signal_events
                         );
                     }
                 }
@@ -312,78 +312,78 @@ VulkanSubmissionResult VulkanCopyQueue::SubmitRecordedForRuntime(VulkanPendingSu
         }
     }
 
-    if (!_recorded.submission_outcome.has_value()) {
+    if (!recorded.submission_outcome.has_value()) {
         queue.DiscardPendingSubmitState();
         device.RecordRejectedSubmit();
-        _recorded.submission_outcome =
+        recorded.submission_outcome =
             MakeUnsubmittedOutcome(VK_ERROR_UNKNOWN, false);
-        _recorded.recoverable_rejection = false;
+        recorded.recoverable_rejection = false;
     }
     VulkanSubmissionResult runtime_result{
-        .outcome               = *_recorded.submission_outcome,
-        .recoverable_rejection = _recorded.recoverable_rejection,
+        .outcome               = *recorded.submission_outcome,
+        .recoverable_rejection = recorded.recoverable_rejection,
     };
-    if (_recorded.submission_outcome->Succeeded()) {
+    if (recorded.submission_outcome->Succeeded()) {
         runtime_result.completion =
             WaitEvent{
                 uint64(timeline.Get()),
-                _recorded.timeline
+                recorded.timeline
             };
     }
     return runtime_result;
 }
 
 void VulkanCopyQueue::RejectRecordedForRuntime(
-    VulkanPendingSubmission&& _recorded,
-    VkResult                  _result,
-    bool                      _recoverable
+    VulkanPendingSubmission&& recorded,
+    VkResult                  result,
+    bool                      recoverable
 ) noexcept {
     assert(
-        _recorded.execution_lease.OwnsGate() &&
+        recorded.execution_lease.OwnsGate() &&
         "a failed Copy Translate -> Submission handoff must retain ownership"
     );
-    if (!_recorded.submission_outcome.has_value()) {
+    if (!recorded.submission_outcome.has_value()) {
         queue.DiscardPendingSubmitState();
         device.RecordRejectedSubmit();
-        _recorded.submission_outcome =
-            MakeUnsubmittedOutcome(_result, _recoverable);
-        _recorded.recoverable_rejection = _recoverable;
+        recorded.submission_outcome =
+            MakeUnsubmittedOutcome(result, recoverable);
+        recorded.recoverable_rejection = recoverable;
     }
-    if (!_recorded.completion_enqueued) {
+    if (!recorded.completion_enqueued) {
         CommitRuntimeSubmitCompletion(
-            _recorded, *_recorded.submission_outcome
+            recorded, *recorded.submission_outcome
         );
     }
 }
 void VulkanCopyQueue::RejectForRuntime(
-    CmdSubmit&& _submit,
-    VkResult    _result,
-    bool        _recoverable
+    CmdSubmit&& submit,
+    VkResult    result,
+    bool        recoverable
 ) noexcept {
     device.RecordRejectedSubmit();
-    VulkanPendingSubmission rejected{std::move(_submit)};
+    VulkanPendingSubmission rejected{std::move(submit)};
     rejected.context = VulkanOperationContext{
         .operation  = EVulkanFaultOperation::QueueSubmit,
         .queue_type = EQueueType::Copy,
         .queue      = queue.GetHandle(),
     };
     rejected.submission_outcome =
-        MakeUnsubmittedOutcome(_result, _recoverable);
-    rejected.recoverable_rejection = _recoverable;
+        MakeUnsubmittedOutcome(result, recoverable);
+    rejected.recoverable_rejection = recoverable;
     CommitRuntimeSubmitCompletion(
         rejected, *rejected.submission_outcome
     );
 }
 
 void VulkanCopyQueue::CommitRuntimeSubmitCompletion(
-    VulkanPendingSubmission&     _recorded,
-    const VulkanOperationResult& _outcome
+    VulkanPendingSubmission&     recorded,
+    const VulkanOperationResult& outcome
 ) noexcept {
-    assert(!_recorded.completion_enqueued);
+    assert(!recorded.completion_enqueued);
     try {
-        if (!_outcome.Succeeded()) {
+        if (!outcome.Succeeded()) {
             PublishUnsubmittedSubmissionErrors(
-                device, _recorded.timeline != 0 ? timeline.Get() : nullptr, _recorded, _outcome,
+                device, recorded.timeline != 0 ? timeline.Get() : nullptr, recorded, outcome,
                 "Vulkan Copy submission was rejected before GPU completion"
             );
         }
@@ -391,26 +391,26 @@ void VulkanCopyQueue::CommitRuntimeSubmitCompletion(
         std::unique_lock<std::mutex> lock(event_mutex);
         const uint64                 retirement_serial = retirement_enqueued_serial + 1;
         event_queue.emplace_back(
-            _recorded.timeline,
+            recorded.timeline,
             retirement_serial,
-            _outcome,
-            _recorded.context,
-            _outcome.Succeeded(),
-            _recorded.timeline != 0,
-            std::move(_recorded.submit),
-            std::move(_recorded.command_context),
+            outcome,
+            recorded.context,
+            outcome.Succeeded(),
+            recorded.timeline != 0,
+            std::move(recorded.submit),
+            std::move(recorded.command_context),
             VulkanDescriptorBufferLease{},
             Array<RHIResource*>{}
         );
         retirement_enqueued_serial    = retirement_serial;
-        _recorded.completion_enqueued = true;
+        recorded.completion_enqueued = true;
     } catch (...) {
         std::terminate();
     }
     queue_cv.notify_one();
 }
 
-void VulkanCopyQueue::Sync(uint64 _timeline) {
+void VulkanCopyQueue::Sync(uint64 timeline) {
     if (GetCurrentRHIThreadRole() == ERHIThreadRole::Completion) {
         try {
             LOG_ERROR(
@@ -421,7 +421,7 @@ void VulkanCopyQueue::Sync(uint64 _timeline) {
         }
         return;
     }
-    CompleteAll(_timeline);
+    CompleteAll(timeline);
 }
 
 FenceRef VulkanCopyQueue::GetFenceHandle() {
@@ -460,11 +460,11 @@ void VulkanCopyQueue::CompletionThreadMain() {
     }
 }
 
-void VulkanCopyQueue::CompleteAll(uint64 _timeline) {
+void VulkanCopyQueue::CompleteAll(uint64 timeline) {
     std::unique_lock lock(event_mutex);
     const uint64     target_retirement_serial = retirement_enqueued_serial;
-    settled_cv.wait(lock, [this, _timeline, target_retirement_serial] {
-        return cpu_retired_timeline >= _timeline &&
+    settled_cv.wait(lock, [this, timeline, target_retirement_serial] {
+        return cpu_retired_timeline >= timeline &&
                retirement_settled_serial >= target_retirement_serial;
     });
 }

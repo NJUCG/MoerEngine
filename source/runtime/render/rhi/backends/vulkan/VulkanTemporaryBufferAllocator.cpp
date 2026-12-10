@@ -13,31 +13,31 @@ namespace Moer::Render {
 
 namespace {
 
-VulkanBufferAllocationInfo BuildTemporaryBufferAllocationInfo(EVkInternalBufferUsage _usage) {
+VulkanBufferAllocationInfo BuildTemporaryBufferAllocationInfo(EVulkanInternalBufferUsage _usage) {
     VkBufferUsageFlags       usage{};
     VmaAllocationCreateFlags flags{};
     VmaMemoryUsage           mem_usage      = VMA_MEMORY_USAGE_AUTO;
     switch (_usage) {
 
-        case EVkInternalBufferUsage::Upload: {
+        case EVulkanInternalBufferUsage::Upload: {
             usage     = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
             flags     = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
             mem_usage = VMA_MEMORY_USAGE_AUTO;
             break;
         }
-        case EVkInternalBufferUsage::Readback: {
+        case EVulkanInternalBufferUsage::Readback: {
             usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
             flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
             break;
         }
-        case EVkInternalBufferUsage::Scratch: {
+        case EVulkanInternalBufferUsage::Scratch: {
             usage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
             flags          = VMA_ALLOCATION_CREATE_STRATEGY_BEST_FIT_BIT;
             mem_usage      = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
             break;
         }
-        case EVkInternalBufferUsage::ShaderBuffer: {
+        case EVulkanInternalBufferUsage::ShaderBuffer: {
             usage          = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
             flags          = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
             mem_usage      = VMA_MEMORY_USAGE_AUTO;
@@ -64,16 +64,16 @@ VulkanBufferAllocationInfo BuildTemporaryBufferAllocationInfo(EVkInternalBufferU
 #endif
 
 MOER_TEMP_BUFFER_NOINLINE VulkanBuffer* CreateTemporaryBuffer(
-    VulkanDevice&          _device,
-    uint64                 _size,
-    std::string_view       _name,
-    EVkInternalBufferUsage _usage
+    VulkanDevice&          device,
+    uint64                 size,
+    std::string_view       name,
+    EVulkanInternalBufferUsage usage
 ) {
     const EBufferUsageFlags info_usage =
-        _usage == EVkInternalBufferUsage::Upload || _usage == EVkInternalBufferUsage::Readback ?
+        usage == EVulkanInternalBufferUsage::Upload || usage == EVulkanInternalBufferUsage::Readback ?
             EBufferUsageFlags::CPU_VISIBLE :
             EBufferUsageFlags::NONE;
-    const BufferInfo info(_size, 1, info_usage);
+    const BufferInfo info(size, 1, info_usage);
     // MoerNew's placement delete does not free storage if construction throws.
     void* storage = Memory::Malloc(sizeof(VulkanBuffer));
     if (!storage) {
@@ -81,15 +81,15 @@ MOER_TEMP_BUFFER_NOINLINE VulkanBuffer* CreateTemporaryBuffer(
     }
     try {
         return MoerPlacementNew(storage)
-            VulkanBuffer(_name, info, _device, BuildTemporaryBufferAllocationInfo(_usage));
+            VulkanBuffer(name, info, device, BuildTemporaryBufferAllocationInfo(usage));
     } catch (...) {
         Memory::Free(storage);
         throw;
     }
 }
 
-MOER_TEMP_BUFFER_NOINLINE void DestroyTemporaryBuffer(VulkanBuffer* _buffer) {
-    MoerDelete(_buffer);
+MOER_TEMP_BUFFER_NOINLINE void DestroyTemporaryBuffer(VulkanBuffer* buffer) {
+    MoerDelete(buffer);
 }
 
 #undef MOER_TEMP_BUFFER_NOINLINE
@@ -100,7 +100,7 @@ void VulkanTemporaryBufferAllocator::TemporaryBufferDeleter::operator()(VulkanBu
 
 VulkanTemporaryBufferAllocator::LinearBufferAllocator::LinearBufferAllocator(
     VulkanDevice&          _device,
-    EVkInternalBufferUsage _buffer_usage,
+    EVulkanInternalBufferUsage _buffer_usage,
     uint64                 _initial_capacity,
     double                 _growth_factor
 ) :
@@ -112,17 +112,17 @@ VulkanTemporaryBufferAllocator::LinearBufferAllocator::LinearBufferAllocator(
 }
 
 VulkanTemporaryBufferAllocator::LinearBufferAllocator::BufferSlice
-VulkanTemporaryBufferAllocator::LinearBufferAllocator::Allocate(uint64 _size, uint32 _alignment) {
+VulkanTemporaryBufferAllocator::LinearBufferAllocator::Allocate(uint64 size, uint32 alignment) {
 
-    const uint64 align_size        = std::max(_alignment, 16u);
-    const uint64 required_capacity = std::max(align_size, _size);
+    const uint64 align_size        = std::max(alignment, 16u);
+    const uint64 required_capacity = std::max(align_size, size);
     if (required_capacity > max_block_size) {
         throw std::invalid_argument("linear Vulkan buffer allocation exceeds the maximum block size");
     }
     for (auto& block : allocated_buffers) {
         auto offset = Moer::AlignUp(block.used_bytes, align_size);
-        if (offset <= block.size_bytes && block.size_bytes - offset >= _size) {
-            block.used_bytes = offset + _size;
+        if (offset <= block.size_bytes && block.size_bytes - offset >= size) {
+            block.used_bytes = offset + size;
             return {block.buffer.get(), offset};
         }
     }
@@ -156,8 +156,8 @@ void VulkanTemporaryBufferAllocator::LinearBufferAllocator::Reset() {
 }
 
 VulkanTemporaryBufferAllocator::TemporaryBufferPtr
-VulkanTemporaryBufferAllocator::LinearBufferAllocator::CreateBufferBlock(uint64 _size) {
-    return TemporaryBufferPtr{CreateTemporaryBuffer(device, _size, MakeBufferName(), buffer_usage)};
+VulkanTemporaryBufferAllocator::LinearBufferAllocator::CreateBufferBlock(uint64 size) {
+    return TemporaryBufferPtr{CreateTemporaryBuffer(device, size, MakeBufferName(), buffer_usage)};
 }
 
 std::string VulkanTemporaryBufferAllocator::LinearBufferAllocator::MakeBufferName() {
@@ -166,54 +166,54 @@ std::string VulkanTemporaryBufferAllocator::LinearBufferAllocator::MakeBufferNam
 
 VulkanTemporaryBufferAllocator::VulkanTemporaryBufferAllocator(VulkanDevice& _device) :
     device(_device),
-    upload_allocator(_device, EVkInternalBufferUsage::Upload, small_block_size, 1.5),
-    readback_allocator(_device, EVkInternalBufferUsage::Readback, small_block_size, 1.5) {}
+    upload_allocator(_device, EVulkanInternalBufferUsage::Upload, small_block_size, 1.5),
+    readback_allocator(_device, EVulkanInternalBufferUsage::Readback, small_block_size, 1.5) {}
 
 VulkanTemporaryBufferAllocator::~VulkanTemporaryBufferAllocator() = default;
 
-BufferView VulkanTemporaryBufferAllocator::AllocateUploadBuffer(uint64 _size, uint32 _alignment) {
-    _size = std::max<uint64>(_size, _alignment);
-    if (_size < small_block_size) {
-        const LinearBufferAllocator::BufferSlice slice = upload_allocator.Allocate(_size, _alignment);
-        return {slice.buffer, slice.byte_offset, _size, 1u};
+BufferView VulkanTemporaryBufferAllocator::AllocateUploadBuffer(uint64 size, uint32 alignment) {
+    size = std::max<uint64>(size, alignment);
+    if (size < small_block_size) {
+        const LinearBufferAllocator::BufferSlice slice = upload_allocator.Allocate(size, alignment);
+        return {slice.buffer, slice.byte_offset, size, 1u};
     }
     TemporaryBufferPtr buffer{CreateTemporaryBuffer(
-        device, _size, std::format("VkBackend::LargeUploadBuffer_{}", _size), EVkInternalBufferUsage::Upload
+        device, size, std::format("VkBackend::LargeUploadBuffer_{}", size), EVulkanInternalBufferUsage::Upload
     )};
     temporary_buffers.push_back(std::move(buffer));
-    return {temporary_buffers.back().get(), 0, _size, 1u};
+    return {temporary_buffers.back().get(), 0, size, 1u};
 }
 
-BufferView VulkanTemporaryBufferAllocator::AllocateReadbackBuffer(uint64 _size, uint32 _alignment) {
-    _size = std::max<uint64>(_size, _alignment);
-    if (_size < small_block_size) {
-        const LinearBufferAllocator::BufferSlice slice = readback_allocator.Allocate(_size, _alignment);
-        return {slice.buffer, slice.byte_offset, _size, 1u};
+BufferView VulkanTemporaryBufferAllocator::AllocateReadbackBuffer(uint64 size, uint32 alignment) {
+    size = std::max<uint64>(size, alignment);
+    if (size < small_block_size) {
+        const LinearBufferAllocator::BufferSlice slice = readback_allocator.Allocate(size, alignment);
+        return {slice.buffer, slice.byte_offset, size, 1u};
     }
     TemporaryBufferPtr buffer{CreateTemporaryBuffer(
         device,
-        _size,
-        std::format("VkBackend::LargeReadbackBuffer_{}", _size),
-        EVkInternalBufferUsage::Readback
+        size,
+        std::format("VkBackend::LargeReadbackBuffer_{}", size),
+        EVulkanInternalBufferUsage::Readback
     )};
     temporary_buffers.push_back(std::move(buffer));
-    return {temporary_buffers.back().get(), 0, _size, 1u};
+    return {temporary_buffers.back().get(), 0, size, 1u};
 }
 
-BufferView VulkanTemporaryBufferAllocator::AllocateScratch(uint64 _size) {
+BufferView VulkanTemporaryBufferAllocator::AllocateScratch(uint64 size) {
     TemporaryBufferPtr buffer{
-        CreateTemporaryBuffer(device, _size, "VkBackend::Scratch", EVkInternalBufferUsage::Scratch)
+        CreateTemporaryBuffer(device, size, "VkBackend::Scratch", EVulkanInternalBufferUsage::Scratch)
     };
     temporary_buffers.push_back(std::move(buffer));
-    return {temporary_buffers.back().get(), 0, _size, 1u};
+    return {temporary_buffers.back().get(), 0, size, 1u};
 }
 
-BufferView VulkanTemporaryBufferAllocator::AllocateShaderBuffer(uint64 _size) {
+BufferView VulkanTemporaryBufferAllocator::AllocateShaderBuffer(uint64 size) {
     TemporaryBufferPtr buffer{
-        CreateTemporaryBuffer(device, _size, "VkBackend::ShaderBuffer", EVkInternalBufferUsage::ShaderBuffer)
+        CreateTemporaryBuffer(device, size, "VkBackend::ShaderBuffer", EVulkanInternalBufferUsage::ShaderBuffer)
     };
     temporary_buffers.push_back(std::move(buffer));
-    return {temporary_buffers.back().get(), 0, _size, 1u};
+    return {temporary_buffers.back().get(), 0, size, 1u};
 }
 
 void VulkanTemporaryBufferAllocator::Reset() {

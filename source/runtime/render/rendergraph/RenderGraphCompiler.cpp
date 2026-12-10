@@ -1,79 +1,17 @@
-#include "rendergraph/RenderGraphCompiler.h"
-#include "misc/Types.h"
-#include "profile/ProfileScope.h"
-#include "profile/RdgDiagnostics.h"
+#include "rendergraph/RenderGraphCompilerInternal.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cassert>
-#include <functional>
-#include <queue>
 #include <sstream>
-#include <tuple>
+#include <utility>
 
 namespace Moer::Render {
 
+using namespace RenderGraphCompilerDetail;
+
 namespace {
-
-using ResourceKind  = RenderGraph::ResourceKind;
-using TextureAspect = RenderGraph::TextureAspect;
-using ResourceRange = RenderGraph::ResourceRange;
-
-[[nodiscard]] constexpr uint8 AspectMask(TextureAspect aspect) {
-    return static_cast<uint8>(aspect);
-}
-
-[[nodiscard]] bool HasAspect(TextureAspect mask, TextureAspect aspect) {
-    return (AspectMask(mask) & AspectMask(aspect)) != 0;
-}
-
-template<typename T, typename Allocator>
-void SortUnique(std::vector<T, Allocator>& values) {
-    std::sort(values.begin(), values.end());
-    values.erase(std::unique(values.begin(), values.end()), values.end());
-}
-
-[[nodiscard]] auto OutgoingEdges(const std::vector<RenderGraph::CompiledEdge>& edges, uint32 pass_index) {
-    // Both callers consume the canonical edge order (source, then destination).
-    return std::ranges::equal_range(edges, pass_index, {}, [](const auto& edge) {
-        return edge.src.pass_id;
-    });
-}
-
-[[nodiscard]] auto RangeSortKey(const ResourceRange& range) {
-    // Keep resource-kind ordering independent of the variant's alternative order.
-    return std::tuple<ResourceKind, const ResourceRange&>{RenderGraph::GetRangeKind(range), range};
-}
-
-[[nodiscard]] bool
-ReasonLess(const RenderGraph::CompiledEdgeReason& lhs, const RenderGraph::CompiledEdgeReason& rhs) {
-    const auto lhs_key =
-        std::tuple{static_cast<uint8>(lhs.kind), lhs.resource.resource_id, lhs.input_version, lhs.output_version};
-    const auto rhs_key =
-        std::tuple{static_cast<uint8>(rhs.kind), rhs.resource.resource_id, rhs.input_version, rhs.output_version};
-    if (lhs_key != rhs_key) {
-        return lhs_key < rhs_key;
-    }
-    return RangeSortKey(lhs.range) < RangeSortKey(rhs.range);
-}
-
-[[nodiscard]] RenderGraph::AccessMode ToAccessMode(bool read, bool write) {
-    if (read && write) {
-        return RenderGraph::AccessMode::ReadWrite;
-    }
-    return write ? RenderGraph::AccessMode::Write : RenderGraph::AccessMode::Read;
-}
-
-[[nodiscard]] bool HasRead(RenderGraph::AccessMode mode) {
-    return mode == RenderGraph::AccessMode::Unknown || mode == RenderGraph::AccessMode::Read ||
-           mode == RenderGraph::AccessMode::ReadWrite;
-}
-
-[[nodiscard]] bool HasWrite(RenderGraph::AccessMode mode) {
-    return mode == RenderGraph::AccessMode::Unknown || mode == RenderGraph::AccessMode::Write ||
-           mode == RenderGraph::AccessMode::ReadWrite;
-}
 
 [[nodiscard]] bool TextureAccessSupports(RenderGraph::TextureAccessType type, RenderGraph::AccessMode mode) {
     using Type = RenderGraph::TextureAccessType;
@@ -160,46 +98,6 @@ ReasonLess(const RenderGraph::CompiledEdgeReason& lhs, const RenderGraph::Compil
     return RenderGraph::IsUndefined(state);
 }
 
-[[nodiscard]] bool StatesCompatible(
-    const RenderGraph::ResourceState& previous,
-    const RenderGraph::ResourceState& next
-) {
-    return previous == next && !RenderGraph::IsUnspecified(previous);
-}
-
-[[nodiscard]] RenderGraph::ResourceState CanonicalCompatibleState(
-    const RenderGraph::ResourceState& lhs,
-    const RenderGraph::ResourceState& rhs
-) {
-    if (lhs == rhs) {
-        return lhs;
-    }
-    assert(StatesCompatible(lhs, rhs));
-    return lhs;
-}
-
-template<typename ResourceDeclaration>
-[[nodiscard]] bool IsExclusive(const ResourceDeclaration& resource) {
-    return resource.kind == ResourceKind::Texture ?
-               resource.texture_desc.sharing_mode == RenderGraph::SharingMode::Exclusive :
-           resource.kind == ResourceKind::Buffer ?
-               resource.buffer_desc.sharing_mode == RenderGraph::SharingMode::Exclusive :
-               false;
-}
-
-void RetainCurrentOwnerFamilySources(
-    std::vector<RenderGraph::CompiledBarrierSource>& sources,
-    const RenderGraph::QueueTopology&                topology,
-    RenderGraph::QueueRole                           owner_queue
-) {
-    assert(owner_queue != RenderGraph::QueueRole::None);
-    const uint32 owner_family = topology.Resolve(owner_queue).family_id;
-    std::erase_if(sources, [&](const RenderGraph::CompiledBarrierSource& source) {
-        return source.domain.queue == RenderGraph::QueueRole::None ||
-               topology.Resolve(source.domain.queue).family_id != owner_family;
-    });
-}
-
 } // namespace
 
 bool RenderGraphCompiler::Compile() {
@@ -212,10 +110,6 @@ bool RenderGraphCompiler::Compile() {
         graph.compiled_plan.dependency_reasons.emplace();
     }
     edge_keys.clear();
-    for (auto& resource : graph.resources) {
-        resource.first_use = RenderGraph::InvalidIndex;
-        resource.last_use  = RenderGraph::InvalidIndex;
-    }
 
     if (!graph.declaration_errors.empty()) {
         return Fail(graph.declaration_errors.front());
@@ -958,21 +852,21 @@ bool RenderGraphCompiler::BuildSemanticDependencies() {
                 if (physical_resource &&
                     (state_transition || memory_dependency || queue_ownership ||
                      (import_boundary && cell.has_explicit_initial_state))) {
-                    AddBarrier(
-                        resource_index,
-                        cell,
-                        RenderGraph::PassHandle{pass_index, graph.graph_id},
-                        next_state,
-                        pass.domain,
-                        access_mode,
-                        state_transition,
-                        memory_dependency,
-                        queue_ownership,
-                        import_boundary,
-                        false,
-                        source_state_unknown,
-                        std::move(barrier_sources)
-                    );
+                    AddBarrier(BarrierDesc{
+                        .resource_index       = resource_index,
+                        .cell                 = &cell,
+                        .dst_pass             = RenderGraph::PassHandle{pass_index, graph.graph_id},
+                        .next_state           = next_state,
+                        .next_domain          = pass.domain,
+                        .next_mode            = access_mode,
+                        .state_transition     = state_transition,
+                        .memory_dependency    = memory_dependency,
+                        .queue_ownership      = queue_ownership,
+                        .import_boundary      = import_boundary,
+                        .export_boundary      = false,
+                        .source_state_unknown = source_state_unknown,
+                        .sources              = std::move(barrier_sources),
+                    });
                 }
                 if (source_state_unknown && usage.explicit_state) {
                     graph.compiled_plan.state_plan_complete = false;
@@ -1109,19 +1003,7 @@ bool RenderGraphCompiler::BuildSemanticDependencies() {
             const bool has_gpu_access = std::any_of(cells.begin(), cells.end(), [](const AtomicCell& cell) {
                 return cell.last_access != RenderGraph::InvalidIndex;
             });
-            const bool has_opaque_reference = std::any_of(
-                graph.passes.begin(),
-                graph.passes.end(),
-                [&](const RenderGraph::PassDeclaration& pass) {
-                    return std::any_of(
-                        pass.references.begin(),
-                        pass.references.end(),
-                        [&](RenderGraph::ResourceHandle reference) {
-                            return reference.resource_id == resource_index;
-                        }
-                    );
-                }
-            );
+            const bool has_opaque_reference = HasOpaqueReference(graph.passes, resource_index);
             if (has_gpu_access || has_opaque_reference) {
                 return Fail("transient resource has no producer: " + resource.name);
             }
@@ -1179,7 +1061,6 @@ bool RenderGraphCompiler::MergeCellState(
                             "' requests conflicting states for one atomic cell of resource '" +
                             resource.name + "'");
             }
-            usage.state = CanonicalCompatibleState(usage.state, access.state);
         } else {
             usage.state          = access.state;
             usage.explicit_state = true;
@@ -1202,46 +1083,35 @@ bool RenderGraphCompiler::MergeCellState(
     return true;
 }
 
-void RenderGraphCompiler::AddBarrier(
-    uint32                                          resource_index,
-    const AtomicCell&                               cell,
-    RenderGraph::PassHandle                         dst_pass,
-    RenderGraph::ResourceState                      next_state,
-    RenderGraph::ExecutionDomain                    next_domain,
-    RenderGraph::AccessMode                         next_mode,
-    bool                                            state_transition,
-    bool                                            memory_dependency,
-    bool                                            queue_ownership,
-    bool                                            import_boundary,
-    bool                                            export_boundary,
-    bool                                            source_state_unknown,
-    std::vector<RenderGraph::CompiledBarrierSource> sources
-) {
-    MOER_RDG_COUNT(BarrierSources, sources.size());
+
+void RenderGraphCompiler::AddBarrier(BarrierDesc desc) {
+    assert(desc.cell != nullptr);
+    const AtomicCell& cell = *desc.cell;
+    MOER_RDG_COUNT(BarrierSources, desc.sources.size());
     const auto primary_source = std::max_element(
-        sources.begin(),
-        sources.end(),
+        desc.sources.begin(),
+        desc.sources.end(),
         [](const RenderGraph::CompiledBarrierSource& lhs,
            const RenderGraph::CompiledBarrierSource& rhs) {
             return lhs.pass.pass_id < rhs.pass.pass_id;
         }
     );
-    const auto src_pass = primary_source == sources.end() ? RenderGraph::PassHandle{} :
-                                                            primary_source->pass;
-    const auto src_domain = primary_source == sources.end() ? cell.last_domain :
-                                                              primary_source->domain;
-    const auto src_access = primary_source == sources.end() ? cell.last_mode :
-                                                              primary_source->access;
-    const bool execution_dependency = dst_pass.IsValid() && !sources.empty();
+    const auto src_pass = primary_source == desc.sources.end() ? RenderGraph::PassHandle{} :
+                                                                 primary_source->pass;
+    const auto src_domain = primary_source == desc.sources.end() ? cell.last_domain :
+                                                                   primary_source->domain;
+    const auto src_access = primary_source == desc.sources.end() ? cell.last_mode :
+                                                                   primary_source->access;
+    const bool execution_dependency = desc.dst_pass.IsValid() && !desc.sources.empty();
     bool       queue_dependency     = false;
-    if (next_domain.queue != RenderGraph::QueueRole::None) {
-        const auto dst_native = graph.queue_topology.Resolve(next_domain.queue).native_queue_id;
-        if (sources.empty()) {
+    if (desc.next_domain.queue != RenderGraph::QueueRole::None) {
+        const auto dst_native = graph.queue_topology.Resolve(desc.next_domain.queue).native_queue_id;
+        if (desc.sources.empty()) {
             queue_dependency = cell.last_domain.queue != RenderGraph::QueueRole::None &&
                                graph.queue_topology.Resolve(cell.last_domain.queue).native_queue_id !=
                                    dst_native;
         } else {
-            for (const auto& source : sources) {
+            for (const auto& source : desc.sources) {
                 if (source.domain.queue != RenderGraph::QueueRole::None &&
                     graph.queue_topology.Resolve(source.domain.queue).native_queue_id != dst_native) {
                     queue_dependency = true;
@@ -1251,26 +1121,26 @@ void RenderGraphCompiler::AddBarrier(
         }
     }
     graph.compiled_plan.barriers.push_back(RenderGraph::CompiledBarrier{
-        .resource             = RenderGraph::ResourceHandle{resource_index, graph.graph_id},
-        .range                = cell.range,
-        .src_pass             = src_pass,
-        .dst_pass             = dst_pass,
-        .before_state         = cell.state,
-        .after_state          = next_state,
-        .before_access        = src_access,
-        .after_access         = next_mode,
-        .src_domain           = src_domain,
-        .dst_domain           = next_domain,
-        .state_transition     = state_transition,
-        .memory_dependency    = memory_dependency,
-        .execution_dependency = execution_dependency,
-        .queue_dependency     = queue_dependency,
-        .queue_ownership      = queue_ownership,
+        .resource                  = RenderGraph::ResourceHandle{desc.resource_index, graph.graph_id},
+        .range                     = cell.range,
+        .src_pass                  = src_pass,
+        .dst_pass                  = desc.dst_pass,
+        .before_state              = cell.state,
+        .after_state               = desc.next_state,
+        .before_access             = src_access,
+        .after_access              = desc.next_mode,
+        .src_domain                = src_domain,
+        .dst_domain                = desc.next_domain,
+        .state_transition          = desc.state_transition,
+        .memory_dependency         = desc.memory_dependency,
+        .execution_dependency      = execution_dependency,
+        .queue_dependency          = queue_dependency,
+        .queue_ownership           = desc.queue_ownership,
         .discard_previous_contents = cell.state_known && RenderGraph::IsUndefined(cell.state),
-        .import_boundary      = import_boundary,
-        .export_boundary      = export_boundary,
-        .source_state_unknown = source_state_unknown,
-        .sources              = std::move(sources)
+        .import_boundary           = desc.import_boundary,
+        .export_boundary           = desc.export_boundary,
+        .source_state_unknown      = desc.source_state_unknown,
+        .sources                   = std::move(desc.sources)
     });
 }
 
@@ -1338,21 +1208,21 @@ bool RenderGraphCompiler::BuildFinalBarriers() {
             const bool memory_dependency =
                 final->boundary_access != RenderGraph::AccessMode::None &&
                 (source_write || boundary_source_write || HasWrite(final->boundary_access));
-            AddBarrier(
-                resource_index,
-                cell,
-                RenderGraph::PassHandle{},
-                final->state,
-                RenderGraph::ExecutionDomain{final->queue, RenderGraph::GpuWorkType::None},
-                final->boundary_access,
-                state_transition,
-                memory_dependency,
-                queue_ownership,
-                false,
-                true,
-                source_state_unknown,
-                std::move(sources)
-            );
+            AddBarrier(BarrierDesc{
+                .resource_index       = resource_index,
+                .cell                 = &cell,
+                .dst_pass             = RenderGraph::PassHandle{},
+                .next_state           = final->state,
+                .next_domain          = RenderGraph::ExecutionDomain{final->queue, RenderGraph::GpuWorkType::None},
+                .next_mode            = final->boundary_access,
+                .state_transition     = state_transition,
+                .memory_dependency    = memory_dependency,
+                .queue_ownership      = queue_ownership,
+                .import_boundary      = false,
+                .export_boundary      = true,
+                .source_state_unknown = source_state_unknown,
+                .sources              = std::move(sources),
+            });
             if (source_state_unknown) {
                 graph.compiled_plan.state_plan_complete = false;
             }
@@ -1389,874 +1259,6 @@ void RenderGraphCompiler::AuditStatePlanCompleteness() {
     }
 }
 
-template<typename MakeReason>
-void RenderGraphCompiler::AddEdge(uint32 src, uint32 dst, MakeReason&& make_reason) {
-    MOER_RDG_COUNT(AddEdgeCalls, 1);
-    if (src == dst || src == RenderGraph::InvalidIndex ||
-        dst == RenderGraph::InvalidIndex) {
-        return;
-    }
-    const RenderGraph::CompiledEdge edge{
-        {src, graph.graph_id}, {dst, graph.graph_id}
-    };
-    const uint64 key = (uint64{src} << 32) | dst;
-    if (edge_keys.insert(key).second) {
-        graph.compiled_plan.edges.push_back(edge);
-    }
-    if (auto& reasons = graph.compiled_plan.dependency_reasons) {
-        MOER_RDG_COUNT(ReasonAppends, 1);
-        MOER_RDG_COUNT(ReasonGrowths, reasons->size() == reasons->capacity());
-        reasons->push_back({edge, make_reason()});
-    }
-}
-
-void RenderGraphCompiler::SortEdges() {
-    MOER_RDG_PHASE("RenderGraph.Compiler.SortEdges");
-    std::sort(
-        graph.compiled_plan.edges.begin(),
-        graph.compiled_plan.edges.end(),
-        [](const RenderGraph::CompiledEdge& lhs, const RenderGraph::CompiledEdge& rhs) {
-            return lhs.src.pass_id < rhs.src.pass_id ||
-                   (lhs.src.pass_id == rhs.src.pass_id && lhs.dst.pass_id < rhs.dst.pass_id);
-        }
-    );
-    if (auto& reasons = graph.compiled_plan.dependency_reasons) {
-        std::sort(reasons->begin(), reasons->end(), [](const auto& lhs, const auto& rhs) {
-            const auto lhs_endpoints = std::pair{lhs.edge.src.pass_id, lhs.edge.dst.pass_id};
-            const auto rhs_endpoints = std::pair{rhs.edge.src.pass_id, rhs.edge.dst.pass_id};
-            return lhs_endpoints < rhs_endpoints ||
-                   (lhs_endpoints == rhs_endpoints && ReasonLess(lhs.reason, rhs.reason));
-        });
-        reasons->erase(std::unique(reasons->begin(), reasons->end()), reasons->end());
-    }
-}
-
-bool RenderGraphCompiler::BuildExecutionOrder() {
-    MOER_PROFILE_SCOPE("RenderGraph.Compiler.BuildExecutionOrder");
-    MOER_RDG_PHASE("RenderGraph.Compiler.BuildExecutionOrder");
-    SortEdges();
-    std::pmr::vector<uint32> indegree(graph.passes.size(), 0, &scratch_memory);
-    for (const auto& edge : graph.compiled_plan.edges) {
-        ++indegree[edge.dst.pass_id];
-    }
-
-    // Preserve the lowest declaration index tie-break without rescanning all passes.
-    std::priority_queue<uint32, std::pmr::vector<uint32>, std::greater<>> ready{
-        std::greater<>{}, std::pmr::vector<uint32>{&scratch_memory}
-    };
-    for (uint32 pass_index = 0; pass_index < graph.passes.size(); ++pass_index) {
-        if (indegree[pass_index] == 0) {
-            ready.push(pass_index);
-        }
-    }
-    execution_position.assign(graph.passes.size(), RenderGraph::InvalidIndex);
-    graph.compiled_plan.execution_order.reserve(graph.passes.size());
-    while (!ready.empty()) {
-        const uint32 next = ready.top();
-        ready.pop();
-        execution_position[next] = static_cast<uint32>(graph.compiled_plan.execution_order.size());
-        graph.compiled_plan.execution_order.push_back(RenderGraph::PassHandle{next, graph.graph_id});
-        for (const auto& edge : OutgoingEdges(graph.compiled_plan.edges, next)) {
-            assert(indegree[edge.dst.pass_id] > 0);
-            if (--indegree[edge.dst.pass_id] == 0) {
-                ready.push(edge.dst.pass_id);
-            }
-        }
-    }
-    if (graph.compiled_plan.execution_order.size() != graph.passes.size()) {
-        return Fail("pass dependency cycle detected");
-    }
-    return true;
-}
-
-void RenderGraphCompiler::BuildQueuePlan() {
-    MOER_PROFILE_SCOPE("RenderGraph.Compiler.BuildQueuePlan");
-    MOER_RDG_PHASE("RenderGraph.Compiler.BuildQueuePlan");
-    std::pmr::vector<uint32> pass_to_batch(
-        graph.passes.size(), RenderGraph::InvalidIndex, &scratch_memory
-    );
-    for (const auto pass_handle : graph.compiled_plan.execution_order) {
-        const auto& pass    = graph.passes[pass_handle.pass_id];
-        const auto  binding = graph.queue_topology.Resolve(pass.domain.queue);
-        if (graph.compiled_plan.queue_batches.empty() ||
-            graph.compiled_plan.queue_batches.back().queue.role != binding.role) {
-            const uint32 batch_id =
-                static_cast<uint32>(graph.compiled_plan.queue_batches.size());
-            graph.compiled_plan.queue_batches.push_back(RenderGraph::CompiledQueueBatch{
-                .id = batch_id,
-                .queue = binding,
-            });
-        }
-        auto& batch = graph.compiled_plan.queue_batches.back();
-        batch.passes.push_back(pass_handle);
-        pass_to_batch[pass_handle.pass_id] = batch.id;
-    }
-
-    graph.compiled_plan.pass_barriers.reserve(graph.passes.size());
-    for (uint32 pass_index = 0; pass_index < graph.passes.size(); ++pass_index) {
-        graph.compiled_plan.pass_barriers.push_back(RenderGraph::CompiledPassBarriers{
-            .pass = RenderGraph::PassHandle{pass_index, graph.graph_id},
-        });
-    }
-
-    auto add_batch_dependency = [&](
-                                    uint32 signal_batch,
-                                    uint32 wait_batch,
-                                    bool   gpu_wait_required,
-                                    uint32 edge_index
-                                ) -> RenderGraph::CompiledQueueSync& {
-        auto existing = std::find_if(
-            graph.compiled_plan.queue_syncs.begin(),
-            graph.compiled_plan.queue_syncs.end(),
-            [&](const RenderGraph::CompiledQueueSync& sync) {
-                return sync.signal_batch == signal_batch && sync.wait_batch == wait_batch;
-            }
-        );
-        if (existing != graph.compiled_plan.queue_syncs.end()) {
-            existing->gpu_wait_required |= gpu_wait_required;
-            if (edge_index != RenderGraph::InvalidIndex &&
-                std::find(
-                    existing->dependency_edges.begin(),
-                    existing->dependency_edges.end(),
-                    edge_index
-                ) == existing->dependency_edges.end()) {
-                existing->dependency_edges.push_back(edge_index);
-            }
-            return *existing;
-        }
-
-        auto& producer = graph.compiled_plan.queue_batches[signal_batch];
-        auto& consumer = graph.compiled_plan.queue_batches[wait_batch];
-        const uint32 sync_id  = static_cast<uint32>(graph.compiled_plan.queue_syncs.size());
-        graph.compiled_plan.queue_syncs.push_back(RenderGraph::CompiledQueueSync{
-            .id                = sync_id,
-            .signal_pass       = producer.passes.back(),
-            .wait_pass         = consumer.passes.front(),
-            .signal_queue      = producer.queue,
-            .wait_queue        = consumer.queue,
-            .signal_batch      = signal_batch,
-            .wait_batch        = wait_batch,
-            .gpu_wait_required = gpu_wait_required,
-            .dependency_edges  = edge_index == RenderGraph::InvalidIndex ? std::vector<uint32>{} : std::vector<uint32>{edge_index},
-        });
-        producer.signal_syncs.push_back(sync_id);
-        consumer.wait_syncs.push_back(sync_id);
-        return graph.compiled_plan.queue_syncs.back();
-    };
-
-    for (uint32 edge_index = 0; edge_index < graph.compiled_plan.edges.size(); ++edge_index) {
-        const auto& edge = graph.compiled_plan.edges[edge_index];
-        const uint32 signal_batch = pass_to_batch[edge.src.pass_id];
-        const uint32 wait_batch   = pass_to_batch[edge.dst.pass_id];
-        if (signal_batch == RenderGraph::InvalidIndex ||
-            wait_batch == RenderGraph::InvalidIndex) {
-            continue;
-        }
-        if (signal_batch == wait_batch) {
-            continue;
-        }
-        const auto& producer = graph.compiled_plan.queue_batches[signal_batch];
-        const auto& consumer = graph.compiled_plan.queue_batches[wait_batch];
-        add_batch_dependency(
-            signal_batch,
-            wait_batch,
-            producer.queue.native_queue_id != consumer.queue.native_queue_id,
-            edge_index
-        );
-    }
-
-    for (uint32 wait_batch = 0; wait_batch < graph.compiled_plan.queue_batches.size(); ++wait_batch) {
-        const auto native_queue_id =
-            graph.compiled_plan.queue_batches[wait_batch].queue.native_queue_id;
-        for (uint32 candidate = wait_batch; candidate > 0; --candidate) {
-            const uint32 signal_batch = candidate - 1;
-            if (graph.compiled_plan.queue_batches[signal_batch].queue.native_queue_id ==
-                native_queue_id) {
-                add_batch_dependency(
-                    signal_batch,
-                    wait_batch,
-                    false,
-                    RenderGraph::InvalidIndex
-                );
-                break;
-            }
-        }
-    }
-
-    for (uint32 barrier_index = 0; barrier_index < graph.compiled_plan.barriers.size();
-         ++barrier_index) {
-        const auto& barrier = graph.compiled_plan.barriers[barrier_index];
-        if (barrier.import_boundary && !barrier.src_pass.IsValid()) {
-            graph.compiled_plan.prologue_barriers.push_back(barrier_index);
-        }
-        if (barrier.export_boundary && !barrier.dst_pass.IsValid()) {
-            graph.compiled_plan.epilogue_barriers.push_back(barrier_index);
-        }
-        if (barrier.dst_pass.IsValid()) {
-            const uint32 dst_batch = pass_to_batch[barrier.dst_pass.pass_id];
-            graph.compiled_plan.pass_barriers[barrier.dst_pass.pass_id].before.push_back(barrier_index);
-            if (!barrier.src_pass.IsValid() || barrier.queue_dependency) {
-                graph.compiled_plan.queue_batches[dst_batch].pre_barriers.push_back(barrier_index);
-            }
-        }
-        auto add_post_barrier = [&](RenderGraph::PassHandle source_pass) {
-            if (!source_pass.IsValid() || !barrier.dst_pass.IsValid()) {
-                return;
-            }
-            const uint32 src_batch = pass_to_batch[source_pass.pass_id];
-            const uint32 dst_batch = pass_to_batch[barrier.dst_pass.pass_id];
-            if (graph.compiled_plan.queue_batches[src_batch].queue.native_queue_id ==
-                graph.compiled_plan.queue_batches[dst_batch].queue.native_queue_id) {
-                return;
-            }
-            auto& post = graph.compiled_plan.queue_batches[src_batch].post_barriers;
-            if (std::find(post.begin(), post.end(), barrier_index) == post.end()) {
-                post.push_back(barrier_index);
-            }
-        };
-        for (const auto& source : barrier.sources) {
-            add_post_barrier(source.pass);
-        }
-        if (!barrier.dst_pass.IsValid() || !barrier.queue_dependency) {
-            continue;
-        }
-        const uint32 dst_batch      = pass_to_batch[barrier.dst_pass.pass_id];
-        auto attach_to_sync = [&](RenderGraph::PassHandle source_pass) {
-            if (!source_pass.IsValid()) {
-                return;
-            }
-            const uint32 src_batch = pass_to_batch[source_pass.pass_id];
-            if (graph.compiled_plan.queue_batches[src_batch].queue.native_queue_id ==
-                graph.compiled_plan.queue_batches[dst_batch].queue.native_queue_id) {
-                return;
-            }
-            auto sync = std::find_if(
-                graph.compiled_plan.queue_syncs.begin(),
-                graph.compiled_plan.queue_syncs.end(),
-                [&](const RenderGraph::CompiledQueueSync& candidate) {
-                    return candidate.signal_batch == src_batch && candidate.wait_batch == dst_batch;
-                }
-            );
-            if (sync != graph.compiled_plan.queue_syncs.end() &&
-                std::find(sync->barriers.begin(), sync->barriers.end(), barrier_index) ==
-                    sync->barriers.end()) {
-                sync->barriers.push_back(barrier_index);
-            }
-        };
-        for (const auto& source : barrier.sources) {
-            attach_to_sync(source.pass);
-        }
-    }
-}
-
-void RenderGraphCompiler::BuildFrontendRecordUnits() {
-    MOER_PROFILE_SCOPE("RenderGraph.Compiler.BuildFrontendRecordUnits");
-    MOER_RDG_PHASE("RenderGraph.Compiler.BuildFrontendRecordUnits");
-    // Preserve one stable frontend source identity per pass in execution order.
-    graph.compiled_plan.frontend_record_units.reserve(
-        graph.compiled_plan.execution_order.size()
-    );
-    for (const auto pass_handle : graph.compiled_plan.execution_order) {
-        const auto& pass = graph.passes[pass_handle.pass_id];
-        const auto  source_index = static_cast<uint32>(
-            graph.compiled_plan.frontend_record_units.size()
-        );
-        graph.compiled_plan.frontend_record_units.push_back(
-            RenderGraph::CompiledFrontendRecordUnit{
-                .source_index = source_index,
-                .target_queue = graph.queue_topology.Resolve(pass.domain.queue),
-                .pass         = pass_handle,
-                .record_policy = pass.record_policy,
-                .recording_workload = pass.recording_workload,
-                .native_translate_class = pass.translate_execution_class,
-
-            }
-        );
-    }
-}
-
-void RenderGraphCompiler::BuildFrontendDispatchGroups() {
-    MOER_PROFILE_SCOPE("RenderGraph.Compiler.BuildFrontendDispatchGroups");
-    MOER_RDG_PHASE("RenderGraph.Compiler.BuildFrontendDispatchGroups");
-    // Graph edges describe GPU execution, state, and ownership. They do not
-    // order frontend Record callbacks: every callback consumes immutable
-    // prepared data and writes a private command stream. Only the declared CPU
-    // recording policy creates a frontend dispatch boundary.
-    uint32 unit_index = 0;
-    while (unit_index < graph.compiled_plan.frontend_record_units.size()) {
-        const auto& first =
-            graph.compiled_plan.frontend_record_units[unit_index];
-        uint32 group_end = unit_index + 1;
-        if (first.record_policy ==
-            RenderGraph::PassRecordPolicy::ParallelAllowed) {
-            while (group_end <
-                   graph.compiled_plan.frontend_record_units.size()) {
-                const auto& candidate =
-                    graph.compiled_plan.frontend_record_units[group_end];
-                if (candidate.record_policy !=
-                    RenderGraph::PassRecordPolicy::ParallelAllowed) {
-                    break;
-                }
-                ++group_end;
-            }
-        }
-
-        graph.compiled_plan.frontend_dispatch_groups.push_back(
-            RenderGraph::CompiledFrontendDispatchGroup{
-                .first_unit = unit_index,
-                .unit_count = group_end - unit_index,
-                .record_policy = first.record_policy,
-            }
-        );
-        unit_index = group_end;
-    }
-}
-
-void RenderGraphCompiler::BuildLifetimes() {
-    MOER_PROFILE_SCOPE("RenderGraph.Compiler.BuildLifetimes");
-    MOER_RDG_PHASE("RenderGraph.Compiler.BuildLifetimes");
-    for (const auto& access : graph.compiled_plan.accesses) {
-        auto&          resource = graph.resources[access.resource.resource_id];
-        const uint32   position = execution_position[access.pass.pass_id];
-        resource.first_use      = std::min(resource.first_use, position);
-        resource.last_use       = resource.last_use == RenderGraph::InvalidIndex ?
-                                      position :
-                                      std::max(resource.last_use, position);
-    }
-
-    for (uint32 pass_index = 0; pass_index < graph.passes.size(); ++pass_index) {
-        const uint32 position = execution_position[pass_index];
-        for (const auto reference : graph.passes[pass_index].references) {
-            auto& resource = graph.resources[reference.resource_id];
-            resource.first_use = std::min(resource.first_use, position);
-            resource.last_use  = resource.last_use == RenderGraph::InvalidIndex ?
-                                     position :
-                                     std::max(resource.last_use, position);
-        }
-    }
-
-    graph.compiled_plan.resources.reserve(graph.resources.size());
-    for (uint32 resource_index = 0; resource_index < graph.resources.size(); ++resource_index) {
-        const auto& resource = graph.resources[resource_index];
-        graph.compiled_plan.resources.push_back(RenderGraph::CompiledResource{
-            .resource      = RenderGraph::ResourceHandle{resource_index, graph.graph_id},
-            .first_use     = resource.first_use,
-            .last_use      = resource.last_use,
-            .version_count = resource_version_counts[resource_index],
-            .transient_slot = RenderGraph::InvalidIndex,
-            .imported      = resource.imported,
-            .exported      = resource.exported
-        });
-    }
-}
-
-void RenderGraphCompiler::BuildTransientAliasPlan() {
-    MOER_PROFILE_SCOPE("RenderGraph.Compiler.BuildTransientAliasPlan");
-    MOER_RDG_PHASE("RenderGraph.Compiler.BuildTransientAliasPlan");
-    using CompiledAccess = RenderGraph::CompiledAccess;
-
-    struct Candidate {
-        uint32                resource_index = RenderGraph::InvalidIndex;
-        const CompiledAccess* first_access   = nullptr;
-        const CompiledAccess* last_access    = nullptr;
-        bool                  reusable       = false;
-    };
-
-    struct AliasSlot {
-        uint32 id              = RenderGraph::InvalidIndex;
-        uint32 tail_resource   = RenderGraph::InvalidIndex;
-        uint32 available_after = RenderGraph::InvalidIndex;
-    };
-
-    const auto is_whole_range =
-        [](const RenderGraph::ResourceDeclaration& resource,
-           const RenderGraph::ResourceRange&       range) {
-            if (RenderGraph::GetRangeKind(range) != resource.kind) {
-                return false;
-            }
-            if (resource.kind == ResourceKind::Texture) {
-                const auto& texture = std::get<RenderGraph::TextureRange>(range);
-                return texture.aspects == resource.texture_desc.aspects && texture.mip_first == 0 &&
-                       texture.mip_count == resource.texture_desc.mip_count && texture.layer_first == 0 &&
-                       texture.layer_count == resource.texture_desc.layer_count;
-            }
-            if (resource.kind == ResourceKind::Buffer) {
-                const auto& buffer = std::get<RenderGraph::BufferRange>(range);
-                return buffer.offset == 0 && buffer.size == resource.buffer_desc.byte_size;
-            }
-            return false;
-        };
-
-    const auto descriptors_match =
-        [&](uint32 lhs_index, uint32 rhs_index) {
-            const auto& lhs = graph.resources[lhs_index];
-            const auto& rhs = graph.resources[rhs_index];
-            if (lhs.kind != rhs.kind) {
-                return false;
-            }
-            if (lhs.kind == ResourceKind::Texture) {
-                return lhs.transient_texture_desc.has_value() &&
-                       rhs.transient_texture_desc.has_value() &&
-                       *lhs.transient_texture_desc == *rhs.transient_texture_desc;
-            }
-            if (lhs.kind == ResourceKind::Buffer) {
-                return lhs.transient_buffer_desc.has_value() &&
-                       rhs.transient_buffer_desc.has_value() &&
-                       *lhs.transient_buffer_desc == *rhs.transient_buffer_desc;
-            }
-            return false;
-        };
-
-    std::pmr::vector<Candidate> candidates{&scratch_memory};
-    candidates.reserve(graph.resources.size());
-    std::pmr::vector<const CompiledAccess*> accesses{&scratch_memory};
-    for (uint32 resource_index = 0; resource_index < graph.resources.size();
-         ++resource_index) {
-        auto&       compiled_resource = graph.compiled_plan.resources[resource_index];
-        const auto& resource          = graph.resources[resource_index];
-        const bool  allocation_backed =
-            !resource.imported &&
-            (resource.transient_texture_desc.has_value() ||
-             resource.transient_buffer_desc.has_value());
-        if (!allocation_backed ||
-            compiled_resource.first_use == RenderGraph::InvalidIndex) {
-            continue;
-        }
-
-        Candidate candidate{.resource_index = resource_index};
-        accesses.clear();
-        for (const auto& access : graph.compiled_plan.accesses) {
-            if (access.resource.resource_id == resource_index) {
-                accesses.push_back(&access);
-            }
-        }
-
-        const bool has_opaque_reference =
-            std::any_of(
-                graph.passes.begin(),
-                graph.passes.end(),
-                [&](const RenderGraph::PassDeclaration& pass) {
-                    return std::any_of(
-                        pass.references.begin(),
-                        pass.references.end(),
-                        [&](RenderGraph::ResourceHandle reference) {
-                            return reference.resource_id == resource_index;
-                        }
-                    );
-                }
-            );
-
-        uint32   first_access_count = 0;
-        uint32   last_access_count  = 0;
-        bool     accesses_are_safe  = !accesses.empty();
-        for (const auto* access : accesses) {
-            const uint32 position = execution_position[access->pass.pass_id];
-            if (position == compiled_resource.first_use) {
-                candidate.first_access = access;
-                ++first_access_count;
-            }
-            if (position == compiled_resource.last_use) {
-                candidate.last_access = access;
-                ++last_access_count;
-            }
-            accesses_are_safe &=
-                position != RenderGraph::InvalidIndex &&
-                access->domain.queue == RenderGraph::QueueRole::Graphics &&
-                !RenderGraph::IsUnspecified(access->state) && !RenderGraph::IsUndefined(access->state) &&
-                is_whole_range(resource, access->range);
-        }
-
-        candidate.reusable =
-            !resource.exported && !has_opaque_reference && accesses_are_safe &&
-            resource_cells[resource_index].size() == 1 &&
-            first_access_count == 1 && last_access_count == 1 &&
-            candidate.first_access != nullptr && candidate.last_access != nullptr &&
-            candidate.first_access->mode == RenderGraph::AccessMode::Write;
-        candidates.push_back(candidate);
-    }
-
-    std::sort(
-        candidates.begin(),
-        candidates.end(),
-        [&](const Candidate& lhs, const Candidate& rhs) {
-            const auto& lhs_resource =
-                graph.compiled_plan.resources[lhs.resource_index];
-            const auto& rhs_resource =
-                graph.compiled_plan.resources[rhs.resource_index];
-            return lhs_resource.first_use < rhs_resource.first_use ||
-                   (lhs_resource.first_use == rhs_resource.first_use &&
-                    lhs.resource_index < rhs.resource_index);
-        }
-    );
-
-    uint32                      next_slot = 0;
-    std::pmr::vector<AliasSlot> reusable_slots{&scratch_memory};
-    for (const auto& candidate : candidates) {
-        auto& compiled_resource =
-            graph.compiled_plan.resources[candidate.resource_index];
-
-        AliasSlot* selected_slot = nullptr;
-        if (candidate.reusable) {
-            for (auto& slot : reusable_slots) {
-                if (slot.available_after >= compiled_resource.first_use ||
-                    !descriptors_match(slot.tail_resource, candidate.resource_index)) {
-                    continue;
-                }
-                if (selected_slot == nullptr ||
-                    slot.available_after > selected_slot->available_after ||
-                    (slot.available_after == selected_slot->available_after &&
-                     slot.id < selected_slot->id)) {
-                    selected_slot = &slot;
-                }
-            }
-        }
-
-        std::vector<RenderGraph::CompiledBarrierSource> alias_sources{};
-        const AtomicCell* predecessor_cell = nullptr;
-        const RenderGraph::CompiledBarrierSource* primary_source = nullptr;
-        if (selected_slot != nullptr &&
-            resource_cells[selected_slot->tail_resource].size() == 1) {
-            predecessor_cell =
-                &resource_cells[selected_slot->tail_resource].front();
-            alias_sources.assign(predecessor_cell->readers.begin(), predecessor_cell->readers.end());
-            if (predecessor_cell->last_writer_source.pass.IsValid() &&
-                std::find(
-                    alias_sources.begin(),
-                    alias_sources.end(),
-                    predecessor_cell->last_writer_source
-                ) == alias_sources.end()) {
-                alias_sources.push_back(
-                    predecessor_cell->last_writer_source
-                );
-            }
-            std::sort(
-                alias_sources.begin(),
-                alias_sources.end(),
-                [&](const RenderGraph::CompiledBarrierSource& lhs,
-                    const RenderGraph::CompiledBarrierSource& rhs) {
-                    return execution_position[lhs.pass.pass_id] <
-                           execution_position[rhs.pass.pass_id];
-                }
-            );
-            alias_sources.erase(
-                std::unique(alias_sources.begin(), alias_sources.end()),
-                alias_sources.end()
-            );
-            if (!alias_sources.empty()) {
-                primary_source = &alias_sources.back();
-            }
-        }
-
-        RenderGraph::CompiledBarrier* alias_barrier       = nullptr;
-        uint32                        alias_barrier_index =
-            RenderGraph::InvalidIndex;
-        if (selected_slot != nullptr && predecessor_cell != nullptr &&
-            primary_source != nullptr &&
-            execution_position[primary_source->pass.pass_id] <
-                compiled_resource.first_use) {
-            for (uint32 barrier_index = 0;
-                 barrier_index < graph.compiled_plan.barriers.size();
-                 ++barrier_index) {
-                auto& barrier = graph.compiled_plan.barriers[barrier_index];
-                if (barrier.resource.resource_id == candidate.resource_index &&
-                    barrier.dst_pass == candidate.first_access->pass &&
-                    barrier.range == candidate.first_access->range &&
-                    !barrier.src_pass.IsValid() && barrier.sources.empty() &&
-                    RenderGraph::IsUndefined(barrier.before_state) &&
-                    barrier.after_state == candidate.first_access->state &&
-                    barrier.after_access == candidate.first_access->mode &&
-                    !barrier.import_boundary && !barrier.export_boundary) {
-                    alias_barrier       = &barrier;
-                    alias_barrier_index = barrier_index;
-                    break;
-                }
-            }
-        }
-
-        if (selected_slot == nullptr || alias_barrier == nullptr ||
-            predecessor_cell == nullptr || primary_source == nullptr) {
-            compiled_resource.transient_slot = next_slot;
-            if (candidate.reusable) {
-                reusable_slots.push_back(AliasSlot{
-                    .id              = next_slot,
-                    .tail_resource   = candidate.resource_index,
-                    .available_after = compiled_resource.last_use,
-                });
-            }
-            ++next_slot;
-            continue;
-        }
-
-        const auto predecessor_resource = selected_slot->tail_resource;
-        alias_barrier->src_pass       = primary_source->pass;
-        alias_barrier->before_state   = predecessor_cell->state;
-        alias_barrier->before_access  = primary_source->access;
-        alias_barrier->src_domain     = primary_source->domain;
-        alias_barrier->state_transition =
-            !StatesCompatible(predecessor_cell->state, candidate.first_access->state);
-        alias_barrier->memory_dependency         = true;
-        alias_barrier->execution_dependency      = true;
-        alias_barrier->queue_dependency          = false;
-        alias_barrier->queue_ownership           = false;
-        alias_barrier->discard_previous_contents = false;
-        alias_barrier->source_state_unknown      = false;
-        alias_barrier->transient_alias           = true;
-        alias_barrier->sources                    = alias_sources;
-
-        compiled_resource.transient_slot = selected_slot->id;
-        graph.compiled_plan.alias_boundaries.push_back(
-            RenderGraph::CompiledAliasBoundary{
-                .transient_slot       = selected_slot->id,
-                .predecessor_resource = RenderGraph::ResourceHandle{
-                    predecessor_resource, graph.graph_id
-                },
-                .successor_resource = RenderGraph::ResourceHandle{
-                    candidate.resource_index, graph.graph_id
-                },
-                .primary_src_pass = primary_source->pass,
-                .source_frontier = [&] {
-                    std::vector<RenderGraph::PassHandle> result{};
-                    result.reserve(alias_sources.size());
-                    for (const auto& source : alias_sources) {
-                        result.push_back(source.pass);
-                    }
-                    return result;
-                }(),
-                .dst_pass      = candidate.first_access->pass,
-                .barrier_index = alias_barrier_index,
-            }
-        );
-        for (const auto& source : alias_sources) {
-            assert(
-                execution_position[source.pass.pass_id] <
-                compiled_resource.first_use
-            );
-            AddEdge(
-                source.pass.pass_id,
-                candidate.first_access->pass.pass_id,
-                [&] {
-                    return RenderGraph::CompiledEdgeReason{
-                        .kind = RenderGraph::EdgeReasonKind::TransientAlias,
-                        .resource = RenderGraph::ResourceHandle{
-                            candidate.resource_index, graph.graph_id
-                        },
-                        .range          = candidate.first_access->range,
-                        .input_version  = candidate.first_access->input_version,
-                        .output_version = candidate.first_access->output_version,
-                    };
-                }
-            );
-        }
-
-        selected_slot->tail_resource   = candidate.resource_index;
-        selected_slot->available_after = compiled_resource.last_use;
-    }
-
-    // Alias edges are added after the semantic topological audit. They always
-    // point forward in the immutable execution order, so the existing order
-    // remains valid; restore canonical edge/reason order for all consumers.
-    if (!graph.compiled_plan.alias_boundaries.empty()) {
-        SortEdges();
-    }
-}
-
-bool RenderGraphCompiler::ValidateTransientAliasPlan() {
-    MOER_PROFILE_SCOPE("RenderGraph.Compiler.ValidateTransientAliasPlan");
-    MOER_RDG_PHASE("RenderGraph.Compiler.ValidateTransientAliasPlan");
-    const auto& plan = graph.compiled_plan;
-    if (plan.resources.size() != graph.resources.size()) {
-        return Fail("transient alias plan has an incomplete resource table");
-    }
-
-    const auto descriptors_match = [&](uint32 lhs_index, uint32 rhs_index) {
-        const auto& lhs = graph.resources[lhs_index];
-        const auto& rhs = graph.resources[rhs_index];
-        if (lhs.kind != rhs.kind) {
-            return false;
-        }
-        if (lhs.kind == ResourceKind::Texture) {
-            return lhs.transient_texture_desc.has_value() &&
-                   rhs.transient_texture_desc.has_value() &&
-                   *lhs.transient_texture_desc == *rhs.transient_texture_desc;
-        }
-        if (lhs.kind == ResourceKind::Buffer) {
-            return lhs.transient_buffer_desc.has_value() &&
-                   rhs.transient_buffer_desc.has_value() &&
-                   *lhs.transient_buffer_desc == *rhs.transient_buffer_desc;
-        }
-        return false;
-    };
-
-    const auto has_dependency_edge =
-        [&](RenderGraph::PassHandle source,
-            RenderGraph::PassHandle destination) {
-            const auto outgoing = OutgoingEdges(plan.edges, source.pass_id);
-            return std::any_of(
-                outgoing.begin(),
-                outgoing.end(),
-                [&](const RenderGraph::CompiledEdge& edge) {
-                    return edge.src == source && edge.dst == destination;
-                }
-            );
-        };
-
-    // Semantic edges were validated when selecting execution_order. Every new
-    // alias edge is checked against that same rank through its frontier below.
-    // With no alias boundaries every owner count is zero; do not allocate a
-    // barrier-sized table to represent that constant. Still reject orphan barriers.
-    std::pmr::vector<uint32> alias_barrier_owners(
-        plan.alias_boundaries.empty() ? 0 : plan.barriers.size(), 0, &scratch_memory
-    );
-    for (const auto& alias : plan.alias_boundaries) {
-        if (!graph.IsValidResource(alias.predecessor_resource) ||
-            !graph.IsValidResource(alias.successor_resource) ||
-            !graph.IsValidPass(alias.primary_src_pass) ||
-            !graph.IsValidPass(alias.dst_pass) ||
-            alias.barrier_index >= plan.barriers.size() ||
-            alias.source_frontier.empty()) {
-            return Fail("transient alias boundary contains an invalid handle or index");
-        }
-
-        const uint32 predecessor_index       = alias.predecessor_resource.resource_id;
-        const uint32 successor_index         = alias.successor_resource.resource_id;
-        const auto& predecessor = plan.resources[predecessor_index];
-        const auto& successor   = plan.resources[successor_index];
-        const auto& predecessor_declaration = graph.resources[predecessor_index];
-        const auto& successor_declaration   = graph.resources[successor_index];
-        if (predecessor.transient_slot == RenderGraph::InvalidIndex ||
-            predecessor.transient_slot != alias.transient_slot ||
-            successor.transient_slot != alias.transient_slot ||
-            predecessor.first_use == RenderGraph::InvalidIndex ||
-            predecessor.last_use == RenderGraph::InvalidIndex ||
-            successor.first_use == RenderGraph::InvalidIndex ||
-            successor.last_use == RenderGraph::InvalidIndex ||
-            predecessor.last_use >= successor.first_use ||
-            predecessor_declaration.imported ||
-            successor_declaration.imported ||
-            predecessor_declaration.exported ||
-            successor_declaration.exported ||
-            !descriptors_match(predecessor_index, successor_index)) {
-            return Fail("transient alias boundary violates slot or lifetime compatibility");
-        }
-
-        const auto& barrier = plan.barriers[alias.barrier_index];
-        ++alias_barrier_owners[alias.barrier_index];
-        if (!barrier.transient_alias ||
-            barrier.resource != alias.successor_resource ||
-            barrier.src_pass != alias.primary_src_pass ||
-            barrier.dst_pass != alias.dst_pass ||
-            !barrier.memory_dependency || !barrier.execution_dependency ||
-            barrier.queue_dependency || barrier.queue_ownership ||
-            barrier.discard_previous_contents || barrier.import_boundary ||
-            barrier.export_boundary || barrier.source_state_unknown ||
-            barrier.sources.size() != alias.source_frontier.size()) {
-            return Fail("transient alias boundary and barrier metadata disagree");
-        }
-
-        for (uint32 source_index = 0;
-             source_index < alias.source_frontier.size();
-             ++source_index) {
-            const auto source = alias.source_frontier[source_index];
-            if (!graph.IsValidPass(source) ||
-                barrier.sources[source_index].pass != source ||
-                execution_position[source.pass_id] ==
-                    RenderGraph::InvalidIndex ||
-                execution_position[alias.dst_pass.pass_id] ==
-                    RenderGraph::InvalidIndex ||
-                execution_position[source.pass_id] >=
-                    execution_position[alias.dst_pass.pass_id] ||
-                !has_dependency_edge(source, alias.dst_pass)) {
-                return Fail(
-                    "transient alias source frontier is not fully ordered before its successor"
-                );
-            }
-        }
-        if (alias.source_frontier.back() != alias.primary_src_pass) {
-            return Fail("transient alias primary source is not the latest frontier source");
-        }
-    }
-
-    for (uint32 barrier_index = 0; barrier_index < plan.barriers.size();
-         ++barrier_index) {
-        const uint32 owner_count = alias_barrier_owners.empty() ? 0 : alias_barrier_owners[barrier_index];
-        if ((plan.barriers[barrier_index].transient_alias && owner_count != 1) ||
-            (!plan.barriers[barrier_index].transient_alias && owner_count != 0)) {
-            return Fail(
-                "transient alias barrier does not have exactly one boundary owner"
-            );
-        }
-    }
-
-    uint32   max_slot = 0;
-    bool     has_slot = false;
-    for (const auto& resource : plan.resources) {
-        if (resource.transient_slot != RenderGraph::InvalidIndex) {
-            max_slot = std::max(max_slot, resource.transient_slot);
-            has_slot = true;
-        }
-    }
-    std::pmr::vector<uint32> occupants{&scratch_memory};
-    for (uint32 slot = 0; has_slot && slot <= max_slot; ++slot) {
-        occupants.clear();
-        for (uint32 resource_index = 0; resource_index < plan.resources.size();
-             ++resource_index) {
-            if (plan.resources[resource_index].transient_slot == slot) {
-                occupants.push_back(resource_index);
-            }
-        }
-        if (occupants.empty()) {
-            continue;
-        }
-        std::sort(
-            occupants.begin(),
-            occupants.end(),
-            [&](uint32 lhs, uint32 rhs) {
-                const auto& lhs_resource = plan.resources[lhs];
-                const auto& rhs_resource = plan.resources[rhs];
-                return lhs_resource.first_use < rhs_resource.first_use ||
-                       (lhs_resource.first_use == rhs_resource.first_use &&
-                        lhs < rhs);
-            }
-        );
-        for (uint32 index = 0; index < occupants.size(); ++index) {
-            const auto resource_index = occupants[index];
-            const auto& resource      = plan.resources[resource_index];
-            if (resource.first_use == RenderGraph::InvalidIndex ||
-                resource.last_use == RenderGraph::InvalidIndex ||
-                graph.resources[resource_index].imported) {
-                return Fail("transient slot contains an inactive or imported resource");
-            }
-            if (index == 0) {
-                continue;
-            }
-            const uint32 predecessor_index = occupants[index - 1];
-            const auto& predecessor = plan.resources[predecessor_index];
-            if (predecessor.last_use >= resource.first_use ||
-                !descriptors_match(predecessor_index, resource_index)) {
-                return Fail(
-                    "transient slot occupants overlap or have incompatible descriptors"
-                );
-            }
-            const bool has_boundary = std::any_of(
-                plan.alias_boundaries.begin(),
-                plan.alias_boundaries.end(),
-                [&](const RenderGraph::CompiledAliasBoundary& alias) {
-                    return alias.transient_slot == slot &&
-                           alias.predecessor_resource.resource_id ==
-                               predecessor_index &&
-                           alias.successor_resource.resource_id == resource_index;
-                }
-            );
-            if (!has_boundary) {
-                return Fail(
-                    "adjacent transient slot occupants lack an alias boundary"
-                );
-            }
-        }
-    }
-
-    return true;
-}
 
 bool RenderGraphCompiler::RangesOverlap(const ResourceRange& lhs, const ResourceRange& rhs) {
     if (lhs.index() != rhs.index()) {

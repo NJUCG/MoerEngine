@@ -1,7 +1,7 @@
 #include "misc/Types.h"
 #include "rhi/RHICommand.h"
 #include "rhi/RHIGpuScope.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIQuery.h"
 
 #include <array>

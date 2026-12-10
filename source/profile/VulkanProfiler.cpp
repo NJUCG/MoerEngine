@@ -7,10 +7,10 @@
 namespace Moer::Render {
 class VulkanDevice;
 class VulkanBuffer;
-enum class EVkInternalBufferUsage;
+enum class EVulkanInternalBufferUsage;
 } // namespace Moer::Render
 
-using TemporaryBufferUsage       = Moer::Render::EVkInternalBufferUsage;
+using TemporaryBufferUsage       = Moer::Render::EVulkanInternalBufferUsage;
 using PFN_CreateTemporaryBuffer                        = Moer::Render::VulkanBuffer* (*)(Moer::Render::VulkanDevice&, Moer::uint64, std::string_view, TemporaryBufferUsage);
 using PFN_DestroyTemporaryBuffer = void (*)(Moer::Render::VulkanBuffer*);
 PFN_CreateTemporaryBuffer  orig_CreateTemporaryBuffer  = nullptr;
@@ -799,7 +799,7 @@ void SetupVulkanHooks(HMODULE vklib) {
     }
 
     // void* pOnFinishPresent = GetProcAddressFromPdb(
-    // "?OnFinishPresent@VkSwapchain@Render@Moer@@AEAAX_K@Z"
+    // "?OnFinishPresent@VulkanSwapchain@Render@Moer@@AEAAX_K@Z"
     // );
     // if (pOnFinishPresent) {
     //     status = MH_CreateHook(pOnFinishPresent, &Detour_OnFinishPresent, (LPVOID*)&orig_OnFinishPresent);

@@ -201,13 +201,13 @@ public:
      * Pure preparation: no NRD/NRI call and no accepted-history mutation.
      */
     [[nodiscard]] RENDER_API PreparedFrameRef
-    PrepareFrame(FrameDesc _desc) const;
+    PrepareFrame(FrameDesc desc) const;
 
     /**
      * Advances only renderer-side accepted history. Call once after the whole
      * frame graph and final submit have been accepted.
      */
-    RENDER_API bool CommitFrame(const PreparedFrameRef& _frame);
+    RENDER_API bool CommitFrame(const PreparedFrameRef& frame);
     RENDER_API void ResetAcceptedHistory();
     [[nodiscard]] uint8 GetMaxFrameInFlight() const {
         return nrd.max_frame_in_flight;
@@ -218,9 +218,9 @@ public:
      * binding and NRD dispatch are delayed until native translation.
      */
     virtual void Denoise(
-        CommandList&            _cmd_list,
-        PreparedFrameRef        _frame,
-        std::string_view        _name
+        CommandList&            cmd_list,
+        PreparedFrameRef        frame,
+        std::string_view        name
     ) = 0;
 
 protected:
@@ -230,8 +230,8 @@ protected:
         return frame &&
                frame->generation_token.get() == generation_token.get();
     }
-    void SetDefaultDenoiserSettings(const nrd::Identifier _denoiser_id);
-    void SetDefaultCommonSettings(uint16 _frame_width, uint16 _frame_height);
+    void SetDefaultDenoiserSettings(const nrd::Identifier denoiser_id);
+    void SetDefaultCommonSettings(uint16 frame_width, uint16 frame_height);
 
 protected:
     nrd::CommonSettings nrd_common_settings = {};
@@ -274,12 +274,12 @@ public:
     static constexpr std::string_view name = "NRDPlugin";
 
     virtual SharedPtr<NRDInterface>
-    CreateInterface(uint8 _max_frame_in_flight = 0, uint16 _frame_width = 0, uint16 _frame_height = 0) = 0;
+    CreateInterface(uint8 max_frame_in_flight = 0, uint16 frame_width = 0, uint16 frame_height = 0) = 0;
 
     virtual SharedPtr<NRDInterface> RecreateInterface(
         SharedPtr<NRDInterface> _interface,
-        uint16                  _frame_width  = 0,
-        uint16                  _frame_height = 0
+        uint16                  frame_width  = 0,
+        uint16                  frame_height = 0
     ) = 0;
 };
 } // namespace Moer::Render::Ext

@@ -1,7 +1,7 @@
 #include "config/ConfigManager.h"
 #include "rhi/RHI.h"
 #include "rhi/RHICommand.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include "rhi/backends/d3d12/D3D12Device.h"
 #include "rhi/executor/RHIExecutor.h"
 #include "shader/ShaderCompiler.h"

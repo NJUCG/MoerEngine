@@ -1,5 +1,6 @@
 #include "misc/Types.h"
 #include "rendergraph/RenderGraph.h"
+#include "rendergraph/RenderGraphInternal.h"
 #include "rendergraph/RenderGraphLowering.h"
 #include "rendergraph/RenderGraphRecordingPlan.h"
 
@@ -21,17 +22,6 @@
 namespace Moer::Render {
 
 namespace {
-
-[[nodiscard]] RHIQueueBinding GraphicsQueueBinding(
-    const RenderGraph::QueueBinding& binding
-) noexcept {
-    return RHIQueueBinding{
-        .queue           = EQueueType::Graphics,
-        .native_queue_id = binding.native_queue_id,
-        .family_id       = binding.family_id,
-        .available       = binding.available,
-    };
-}
 
 // Group-local join state. Every job, including one that failed to dispatch,
 // completes one slot; the first error is reported after the group becomes terminal.
@@ -421,7 +411,7 @@ private:
                         gpu_profiling,
                         graph.MakeExecutedPassInfo(first_unit.pass),
                         *command_list,
-                        GraphicsQueueBinding(first_unit.target_queue),
+                        RenderGraphDetail::ToRHIQueueBinding(first_unit.target_queue),
                         gpu_profiling.source_order_base + static_cast<uint64>(first_unit.source_index)
                     );
                     if (bind_outcome == GpuProfileBindOutcome::Failed) { return false; }

@@ -49,19 +49,19 @@ struct ReadbackResult {
     template<typename T>
         requires std::is_trivially_copyable_v<T>
     [[nodiscard]] std::optional<T> ReadValue(
-        std::size_t _byte_offset = 0
+        std::size_t byte_offset = 0
     ) const noexcept {
         if (status != ReadbackStatus::Ready || !data) {
             return std::nullopt;
         }
         const std::span<const byte> bytes = Bytes();
-        if (_byte_offset > bytes.size() ||
-            sizeof(T) > bytes.size() - _byte_offset) {
+        if (byte_offset > bytes.size() ||
+            sizeof(T) > bytes.size() - byte_offset) {
             return std::nullopt;
         }
         T value{};
         std::memcpy(
-            &value, bytes.data() + _byte_offset, sizeof(T)
+            &value, bytes.data() + byte_offset, sizeof(T)
         );
         return value;
     }
@@ -106,14 +106,14 @@ public:
     // As with GpuCompletionFuture, an RHI owner cannot block on a component
     // that is still Pending. Terminal results remain readable everywhere.
     void Wait() const;
-    [[nodiscard]] bool WaitFor(std::chrono::nanoseconds _timeout) const;
+    [[nodiscard]] bool WaitFor(std::chrono::nanoseconds timeout) const;
 
     template<typename Rep, typename Period>
     [[nodiscard]] bool WaitFor(
-        std::chrono::duration<Rep, Period> _timeout
+        std::chrono::duration<Rep, Period> timeout
     ) const {
         return WaitFor(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(_timeout)
+            std::chrono::duration_cast<std::chrono::nanoseconds>(timeout)
         );
     }
 
@@ -124,18 +124,18 @@ public:
     // token registers one internal payload guard before any Future escapes,
     // so callbacks never observe a successful GPU completion with an
     // unmaterialized payload.
-    void Then(Callback _callback) const;
+    void Then(Callback callback) const;
 
 private:
     ReadbackFuture(
-        uint64                                _readback_id,
-        std::shared_ptr<const std::string>    _name,
-        std::shared_ptr<ReadbackPayloadState> _state,
-        GpuCompletionFuture                   _completion
+        uint64                                readback_id,
+        std::shared_ptr<const std::string>    name,
+        std::shared_ptr<ReadbackPayloadState> state,
+        GpuCompletionFuture                   completion
     ) noexcept;
 
     [[nodiscard]] ReadbackResult BuildResult(
-        const GpuCompletionResult& _completion_result
+        const GpuCompletionResult& completion_result
     ) const;
 
     uint64                                readback_id_{0};
@@ -161,10 +161,10 @@ public:
 
 private:
     ReadbackToken(
-        uint64              _readback_id,
-        std::size_t         _byte_size,
-        std::string_view    _name,
-        GpuCompletionFuture _completion
+        uint64              readback_id,
+        std::size_t         byte_size,
+        std::string_view    name,
+        GpuCompletionFuture completion
     );
 
     uint64                                     readback_id_{0};
@@ -181,10 +181,10 @@ private:
 class RENDER_API ReadbackBackendAccess final {
 public:
     [[nodiscard]] static ReadbackToken Create(
-        uint64              _readback_id,
-        std::size_t         _byte_size,
-        std::string_view    _name,
-        GpuCompletionFuture _completion
+        uint64              readback_id,
+        std::size_t         byte_size,
+        std::string_view    name,
+        GpuCompletionFuture completion
     );
 
     using PayloadWriter = void (*)(void*, std::span<byte>);
@@ -193,13 +193,13 @@ public:
     // exclusively Pending, then atomically publishes an immutable snapshot.
     // The writable span is valid only for the duration of _writer.
     static bool MaterializePayload(
-        const ReadbackToken& _token,
-        void*                _context,
-        PayloadWriter        _writer
+        const ReadbackToken& token,
+        void*                context,
+        PayloadWriter        writer
     ) noexcept;
     static bool PublishPayloadErrorIfPending(
-        const ReadbackToken& _token,
-        std::string_view     _reason
+        const ReadbackToken& token,
+        std::string_view     reason
     ) noexcept;
 };
 

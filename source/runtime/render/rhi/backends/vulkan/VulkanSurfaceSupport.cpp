@@ -45,12 +45,12 @@ VkResult EnumerateSurfaceValues(Query&& query, Moer::Array<Value>& values) {
 } // namespace
 
 SwapChainSupportQueryResult
-QuerySwapChainSupport(VkPhysicalDevice _gpu, VkSurfaceKHR _surface, uint32 _present_queue_family) {
+QuerySwapChainSupport(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32 present_queue_family) {
     SwapChainSupportQueryResult query_result{};
 
     VkBool32 present_supported = VK_FALSE;
     VkResult result            = vkGetPhysicalDeviceSurfaceSupportKHR(
-        _gpu, _present_queue_family, _surface, &present_supported
+        gpu, present_queue_family, surface, &present_supported
     );
     if (result != VK_SUCCESS) {
         query_result.native_result = result;
@@ -63,7 +63,7 @@ QuerySwapChainSupport(VkPhysicalDevice _gpu, VkSurfaceKHR _surface, uint32 _pres
     }
 
     result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
-        _gpu, _surface, &query_result.details.capabilities
+        gpu, surface, &query_result.details.capabilities
     );
     if (result != VK_SUCCESS) {
         query_result.native_result = result;
@@ -71,8 +71,8 @@ QuerySwapChainSupport(VkPhysicalDevice _gpu, VkSurfaceKHR _surface, uint32 _pres
     }
 
     result = EnumerateSurfaceValues<VkSurfaceFormatKHR>(
-        [_gpu, _surface](uint32* count, VkSurfaceFormatKHR* values) {
-            return vkGetPhysicalDeviceSurfaceFormatsKHR(_gpu, _surface, count, values);
+        [gpu, surface](uint32* count, VkSurfaceFormatKHR* values) {
+            return vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, count, values);
         },
         query_result.details.formats
     );
@@ -90,8 +90,8 @@ QuerySwapChainSupport(VkPhysicalDevice _gpu, VkSurfaceKHR _surface, uint32 _pres
     }
 
     result = EnumerateSurfaceValues<VkPresentModeKHR>(
-        [_gpu, _surface](uint32* count, VkPresentModeKHR* values) {
-            return vkGetPhysicalDeviceSurfacePresentModesKHR(_gpu, _surface, count, values);
+        [gpu, surface](uint32* count, VkPresentModeKHR* values) {
+            return vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, count, values);
         },
         query_result.details.present_modes
     );

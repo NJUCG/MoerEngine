@@ -33,14 +33,14 @@ GpuCompletionResult InvalidFutureResult() {
 }
 
 void InvokeCallbackNoexcept(
-    const GpuCompletionFuture::Callback& _callback,
-    const GpuCompletionResult&           _result
+    const GpuCompletionFuture::Callback& callback,
+    const GpuCompletionResult&           result
 ) noexcept {
-    if (!_callback) {
+    if (!callback) {
         return;
     }
     try {
-        _callback(_result);
+        callback(result);
     } catch (...) {
         // A faulty observer must not terminate the Completion owner.
     }
@@ -67,17 +67,17 @@ struct GpuCompletionCancellationState {
 };
 
 GpuCompletionFuture::GpuCompletionFuture(
-    std::shared_ptr<SharedState> _state
+    std::shared_ptr<SharedState> state
 ) noexcept :
-    state_(std::move(_state)) {}
+    state_(std::move(state)) {}
 
 GpuCompletionFuture GpuCompletionFuture::Create(
-    uint64           _completion_id,
-    std::string_view _name
+    uint64           completion_id,
+    std::string_view name
 ) {
     auto state                  = std::make_shared<SharedState>();
-    state->result.completion_id = _completion_id;
-    state->result.name          = _name;
+    state->result.completion_id = completion_id;
+    state->result.name          = name;
     return GpuCompletionFuture(std::move(state));
 }
 
@@ -118,7 +118,7 @@ void GpuCompletionFuture::Wait() const {
 }
 
 bool GpuCompletionFuture::WaitFor(
-    std::chrono::nanoseconds _timeout
+    std::chrono::nanoseconds timeout
 ) const {
     if (!state_) {
         return false;
@@ -130,7 +130,7 @@ bool GpuCompletionFuture::WaitFor(
             "an RHI owner thread cannot block on a pending GPU completion"
         );
     }
-    return state_->cv.wait_for(lock, _timeout, [state = state_] {
+    return state_->cv.wait_for(lock, timeout, [state = state_] {
         return state->result.status != GpuCompletionStatus::Pending;
     });
 }
@@ -155,9 +155,9 @@ std::optional<GpuCompletionResult> GpuCompletionFuture::TryGet() const {
     return state_->result;
 }
 
-void GpuCompletionFuture::Then(Callback _callback) const {
+void GpuCompletionFuture::Then(Callback callback) const {
     const std::shared_ptr<SharedState> state = state_;
-    if (!state || !_callback) {
+    if (!state || !callback) {
         return;
     }
 
@@ -166,20 +166,20 @@ void GpuCompletionFuture::Then(Callback _callback) const {
         std::scoped_lock lock(state->mutex);
         if (state->result.status == GpuCompletionStatus::Pending ||
             !state->notification_released) {
-            state->callbacks.emplace_back(std::move(_callback));
+            state->callbacks.emplace_back(std::move(callback));
         } else {
             invoke_now = true;
         }
     }
     if (invoke_now) {
-        InvokeCallbackNoexcept(_callback, state->result);
+        InvokeCallbackNoexcept(callback, state->result);
     }
 }
 
 bool GpuCompletionFuture::PublishReady(
-    uint64 _notification_owner
+    uint64 notification_owner
 ) const noexcept {
-    if (!state_ || _notification_owner == 0) {
+    if (!state_ || notification_owner == 0) {
         return false;
     }
     {
@@ -190,7 +190,7 @@ bool GpuCompletionFuture::PublishReady(
         state_->result.status = GpuCompletionStatus::Ready;
         state_->result.error_reason.clear();
         state_->notification_released = false;
-        state_->notification_owner    = _notification_owner;
+        state_->notification_owner    = notification_owner;
     }
     state_->cv.notify_all();
     return true;
@@ -198,9 +198,9 @@ bool GpuCompletionFuture::PublishReady(
 
 bool GpuCompletionFuture::PublishError(
     std::string_view _reason,
-    uint64           _notification_owner
+    uint64           notification_owner
 ) const noexcept {
-    if (!state_ || _notification_owner == 0) {
+    if (!state_ || notification_owner == 0) {
         return false;
     }
 
@@ -220,17 +220,17 @@ bool GpuCompletionFuture::PublishError(
         state_->result.status       = GpuCompletionStatus::Error;
         state_->result.error_reason = std::move(reason);
         state_->notification_released = false;
-        state_->notification_owner    = _notification_owner;
+        state_->notification_owner    = notification_owner;
     }
     state_->cv.notify_all();
     return true;
 }
 
 void GpuCompletionFuture::NotifyTerminal(
-    uint64 _notification_owner
+    uint64 notification_owner
 ) const noexcept {
     const std::shared_ptr<SharedState> state = state_;
-    if (!state || _notification_owner == 0) {
+    if (!state || notification_owner == 0) {
         return;
     }
 
@@ -239,7 +239,7 @@ void GpuCompletionFuture::NotifyTerminal(
         std::scoped_lock lock(state->mutex);
         if (state->result.status == GpuCompletionStatus::Pending ||
             state->notification_released ||
-            state->notification_owner != _notification_owner) {
+            state->notification_owner != notification_owner) {
             return;
         }
         state->notification_released = true;
@@ -280,29 +280,29 @@ GpuCompletionFuture GpuCompletionToken::GetFuture() const noexcept {
 }
 
 void GpuCompletionToken::Then(
-    GpuCompletionFuture::Callback _callback
+    GpuCompletionFuture::Callback callback
 ) const {
-    future_.Then(std::move(_callback));
+    future_.Then(std::move(callback));
 }
 
 bool GpuCompletionToken::PublishReady(
-    uint64 _notification_owner
+    uint64 notification_owner
 ) const noexcept {
-    return Valid() && future_.PublishReady(_notification_owner);
+    return Valid() && future_.PublishReady(notification_owner);
 }
 
 bool GpuCompletionToken::PublishErrorIfPending(
-    std::string_view _reason,
-    uint64           _notification_owner
+    std::string_view reason,
+    uint64           notification_owner
 ) const noexcept {
     return Valid() &&
-           future_.PublishError(_reason, _notification_owner);
+           future_.PublishError(reason, notification_owner);
 }
 
 void GpuCompletionToken::NotifyTerminal(
-    uint64 _notification_owner
+    uint64 notification_owner
 ) const noexcept {
-    future_.NotifyTerminal(_notification_owner);
+    future_.NotifyTerminal(notification_owner);
 }
 
 GpuCompletionPublishBatch
@@ -313,107 +313,107 @@ GpuCompletionBackendAccess::BeginPublishBatch() noexcept {
 }
 
 bool GpuCompletionBackendAccess::ResolveReady(
-    const GpuCompletionToken& _token
+    const GpuCompletionToken& token
 ) noexcept {
     const GpuCompletionPublishBatch batch = BeginPublishBatch();
-    const bool published = PublishReady(_token, batch);
+    const bool published = PublishReady(token, batch);
     if (published) {
-        NotifyTerminal(_token, batch);
+        NotifyTerminal(token, batch);
     }
     return published;
 }
 
 bool GpuCompletionBackendAccess::ResolveErrorIfPending(
-    const GpuCompletionToken& _token,
-    std::string_view          _reason
+    const GpuCompletionToken& token,
+    std::string_view          reason
 ) noexcept {
     const GpuCompletionPublishBatch batch = BeginPublishBatch();
     const bool published =
-        PublishErrorIfPending(_token, _reason, batch);
+        PublishErrorIfPending(token, reason, batch);
     if (published) {
-        NotifyTerminal(_token, batch);
+        NotifyTerminal(token, batch);
     }
     return published;
 }
 
 bool GpuCompletionBackendAccess::PublishReady(
-    const GpuCompletionToken& _token,
-    GpuCompletionPublishBatch _batch
+    const GpuCompletionToken& token,
+    GpuCompletionPublishBatch batch
 ) noexcept {
-    return _token.PublishReady(_batch.notification_owner_);
+    return token.PublishReady(batch.notification_owner_);
 }
 
 bool GpuCompletionBackendAccess::PublishErrorIfPending(
-    const GpuCompletionToken& _token,
-    std::string_view          _reason,
-    GpuCompletionPublishBatch _batch
+    const GpuCompletionToken& token,
+    std::string_view          reason,
+    GpuCompletionPublishBatch batch
 ) noexcept {
-    return _token.PublishErrorIfPending(
-        _reason, _batch.notification_owner_
+    return token.PublishErrorIfPending(
+        reason, batch.notification_owner_
     );
 }
 
 void GpuCompletionBackendAccess::NotifyTerminal(
-    const GpuCompletionToken& _token,
-    GpuCompletionPublishBatch _batch
+    const GpuCompletionToken& token,
+    GpuCompletionPublishBatch batch
 ) noexcept {
-    _token.NotifyTerminal(_batch.notification_owner_);
+    token.NotifyTerminal(batch.notification_owner_);
 }
 
 void GpuCompletionBackendAccess::PublishReady(
-    std::span<const GpuCompletionToken> _tokens,
-    GpuCompletionPublishBatch           _batch
+    std::span<const GpuCompletionToken> tokens,
+    GpuCompletionPublishBatch           batch
 ) noexcept {
-    for (const GpuCompletionToken& token : _tokens) {
-        (void)PublishReady(token, _batch);
+    for (const GpuCompletionToken& token : tokens) {
+        (void)PublishReady(token, batch);
     }
 }
 
 void GpuCompletionBackendAccess::PublishErrorsIfPending(
-    std::span<const GpuCompletionToken> _tokens,
-    std::string_view                    _reason,
-    GpuCompletionPublishBatch           _batch
+    std::span<const GpuCompletionToken> tokens,
+    std::string_view                    reason,
+    GpuCompletionPublishBatch           batch
 ) noexcept {
-    for (const GpuCompletionToken& token : _tokens) {
-        (void)PublishErrorIfPending(token, _reason, _batch);
+    for (const GpuCompletionToken& token : tokens) {
+        (void)PublishErrorIfPending(token, reason, batch);
     }
 }
 
 void GpuCompletionBackendAccess::PublishOutcome(
-    std::span<const GpuCompletionToken> _tokens,
-    bool                                _gpu_success,
-    std::string_view                    _failure_reason,
-    GpuCompletionPublishBatch           _batch
+    std::span<const GpuCompletionToken> tokens,
+    bool                                gpu_success,
+    std::string_view                    failure_reason,
+    GpuCompletionPublishBatch           batch
 ) noexcept {
-    if (_gpu_success) {
-        PublishReady(_tokens, _batch);
+    if (gpu_success) {
+        PublishReady(tokens, batch);
     } else {
-        PublishErrorsIfPending(_tokens, _failure_reason, _batch);
+        PublishErrorsIfPending(tokens, failure_reason, batch);
     }
 }
 
 void GpuCompletionBackendAccess::NotifyTerminals(
-    std::span<const GpuCompletionToken> _tokens,
-    GpuCompletionPublishBatch           _batch
+    std::span<const GpuCompletionToken> tokens,
+    GpuCompletionPublishBatch           batch
 ) noexcept {
-    for (const GpuCompletionToken& token : _tokens) {
-        NotifyTerminal(token, _batch);
+    for (const GpuCompletionToken& token : tokens) {
+        NotifyTerminal(token, batch);
     }
 }
 
 void GpuCompletionBackendAccess::ResolveErrorsIfPending(
-    std::span<const GpuCompletionToken> _tokens,
-    std::string_view                    _reason
+    std::span<const GpuCompletionToken> tokens,
+    std::string_view                    reason
 ) noexcept {
     const GpuCompletionPublishBatch batch = BeginPublishBatch();
-    PublishErrorsIfPending(_tokens, _reason, batch);
-    NotifyTerminals(_tokens, batch);
+    PublishErrorsIfPending(tokens, reason, batch);
+    NotifyTerminals(tokens, batch);
 }
 
 GpuCompletionCancellationView::GpuCompletionCancellationView(
-    std::shared_ptr<GpuCompletionCancellationState> _state
+    std::shared_ptr<GpuCompletionCancellationState> state
 ) noexcept :
-    state_(std::move(_state)) {}
+    state_(std::move(state)) {}
 
 bool GpuCompletionCancellationView::Valid() const noexcept {
     return static_cast<bool>(state_);
@@ -428,18 +428,18 @@ bool GpuCompletionCancellationView::IsCancelled() const noexcept {
 }
 
 bool GpuCompletionCancellationView::Cancel(
-    std::string_view _reason
+    std::string_view reason
 ) const noexcept {
     return PublishCancellation(
-        _reason, GpuCompletionBackendAccess::BeginPublishBatch()
+        reason, GpuCompletionBackendAccess::BeginPublishBatch()
     );
 }
 
 bool GpuCompletionCancellationView::PublishCancellation(
     std::string_view          _reason,
-    GpuCompletionPublishBatch _batch
+    GpuCompletionPublishBatch batch
 ) const noexcept {
-    if (!state_ || !_batch.Valid()) {
+    if (!state_ || !batch.Valid()) {
         return false;
     }
 
@@ -456,18 +456,18 @@ bool GpuCompletionCancellationView::PublishCancellation(
         }
         state_->cancelled          = true;
         state_->reason             = std::move(reason);
-        state_->notification_owner = _batch.notification_owner_;
+        state_->notification_owner = batch.notification_owner_;
         GpuCompletionBackendAccess::PublishErrorsIfPending(
-            state_->tokens, state_->reason, _batch
+            state_->tokens, state_->reason, batch
         );
     }
     return true;
 }
 
 void GpuCompletionCancellationView::NotifyCancellation(
-    GpuCompletionPublishBatch _batch
+    GpuCompletionPublishBatch batch
 ) const noexcept {
-    if (!state_ || !_batch.Valid()) {
+    if (!state_ || !batch.Valid()) {
         return;
     }
 
@@ -475,13 +475,13 @@ void GpuCompletionCancellationView::NotifyCancellation(
     {
         std::scoped_lock lock(state_->mutex);
         if (state_->notification_owner !=
-            _batch.notification_owner_) {
+            batch.notification_owner_) {
             return;
         }
         state_->notification_owner = 0;
         tokens = std::move(state_->tokens);
     }
-    GpuCompletionBackendAccess::NotifyTerminals(tokens, _batch);
+    GpuCompletionBackendAccess::NotifyTerminals(tokens, batch);
 }
 
 void GpuCompletionCancellationView::NotifyPublishedCancellation()
@@ -508,7 +508,7 @@ void GpuCompletionCancellationView::NotifyPublishedCancellation()
 
 GpuCompletionPublishBatch
 GpuCompletionCancellationView::TakePublishedCancellationBatch(
-    Array<GpuCompletionToken>& _tokens
+    Array<GpuCompletionToken>& tokens
 ) const noexcept {
     if (!state_) {
         return {};
@@ -524,8 +524,8 @@ GpuCompletionCancellationView::TakePublishedCancellationBatch(
             return {};
         }
         state_->notification_owner = 0;
-        _tokens.clear();
-        _tokens.swap(state_->tokens);
+        tokens.clear();
+        tokens.swap(state_->tokens);
     }
     return GpuCompletionPublishBatch(notification_owner);
 }
@@ -543,9 +543,9 @@ bool GpuCompletionCancellationDomain::IsCancelled() const noexcept {
 }
 
 void GpuCompletionCancellationDomain::Register(
-    const GpuCompletionToken& _token
+    const GpuCompletionToken& token
 ) const {
-    if (!_token.Valid() || !state_) {
+    if (!token.Valid() || !state_) {
         return;
     }
 
@@ -558,21 +558,21 @@ void GpuCompletionCancellationDomain::Register(
                 const GpuCompletionPublishBatch deferred_batch(
                     state_->notification_owner
                 );
-                state_->tokens.emplace_back(_token);
+                state_->tokens.emplace_back(token);
                 GpuCompletionBackendAccess::PublishErrorIfPending(
-                    _token, state_->reason, deferred_batch
+                    token, state_->reason, deferred_batch
                 );
                 return;
             }
             cancel_now = true;
             reason     = state_->reason;
         } else {
-            state_->tokens.emplace_back(_token);
+            state_->tokens.emplace_back(token);
         }
     }
     if (cancel_now) {
         GpuCompletionBackendAccess::ResolveErrorIfPending(
-            _token, reason
+            token, reason
         );
     }
 }

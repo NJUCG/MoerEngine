@@ -11,7 +11,7 @@ class VulkanCommandProfiler;
 // handle or submission thread; Executor supplies the reserved submission.
 class VulkanCommandRecorder {
 public:
-    VulkanCommandRecorder(VulkanDevice& _device, EQueueType _queue_type);
+    VulkanCommandRecorder(VulkanDevice& device, EQueueType queue_type);
     ~VulkanCommandRecorder();
     VulkanCommandRecorder(const VulkanCommandRecorder&)            = delete;
     VulkanCommandRecorder& operator=(const VulkanCommandRecorder&) = delete;
@@ -19,14 +19,14 @@ public:
     // Executor reserves a packet before recording. Its lease serializes this
     // workspace through the native submission decision, including rejection.
     // Preparation failures stay in the owning packet for Submission/Completion.
-    void Record(VulkanPendingSubmission& _pending) noexcept;
+    void Record(VulkanPendingSubmission& pending) noexcept;
 
     UniquePtr<VulkanCommandContext> AcquireContext();
     // Completion calls this after publishing queries and running context callbacks.
     void RecycleContext(
-        UniquePtr<VulkanCommandContext> _context,
-        bool                            _gpu_submitted,
-        bool                            _can_recycle_submitted
+        UniquePtr<VulkanCommandContext> context,
+        bool                            gpu_submitted,
+        bool                            can_recycle_submitted
     );
 
     Array<RHIResource*> TakeDeferredReleases();
@@ -34,18 +34,18 @@ public:
     ProfileData         GetProfilerEntry();
 
 private:
-    void        RecordCopy(VulkanPendingSubmission& _pending) noexcept;
-    static bool SupportsCompiledCommands(const CmdSubmit& _submit, EQueueType _queue_type);
-    void        RecordCopyCommands(VulkanCommandContext& _context, CmdSubmit& _submit, bool _suppress_timestamp_queries);
-    void        RecordCommands(VulkanPendingSubmission& _pending);
+    void        RecordCopy(VulkanPendingSubmission& pending) noexcept;
+    static bool SupportsCompiledCommands(const CmdSubmit& submit, EQueueType queue_type);
+    void        RecordCopyCommands(VulkanCommandContext& context, CmdSubmit& submit, bool suppress_timestamp_queries);
+    void        RecordCommands(VulkanPendingSubmission& pending);
     double      RecordPreparedCommands(
-             VulkanPendingSubmission&                                    _pending,
-             const std::shared_ptr<const VulkanDescriptorRecordingPlan>& _descriptor_plan
+             VulkanPendingSubmission&                                    pending,
+             const std::shared_ptr<const VulkanDescriptorRecordingPlan>& descriptor_plan
          );
     void RejectRecording(
-        VulkanPendingSubmission&     _pending,
-        const VulkanOperationResult& _outcome,
-        std::string_view             _reason
+        VulkanPendingSubmission&     pending,
+        const VulkanOperationResult& outcome,
+        std::string_view             reason
     ) noexcept;
 
     VulkanDevice& device;

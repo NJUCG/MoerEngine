@@ -41,7 +41,7 @@ struct VulkanDescriptorHeapFunctions {
 
 class VulkanDescriptorHeap {
 public:
-    explicit VulkanDescriptorHeap(VulkanDevice& _device);
+    explicit VulkanDescriptorHeap(VulkanDevice& device);
     ~VulkanDescriptorHeap();
 
     VulkanDescriptorHeap(const VulkanDescriptorHeap&)            = delete;
@@ -50,7 +50,7 @@ public:
     VulkanDescriptorHeap& operator=(VulkanDescriptorHeap&&)      = delete;
 
     // Native descriptor size and GPU storage address.
-    uint32          GetDescriptorSize(VkDescriptorType _type) const;
+    uint32          GetDescriptorSize(VkDescriptorType type) const;
     VkDeviceAddress GetDescriptorBufferAddress() const;
 
     VulkanBuffer* GetResourceHeapBuffer() const {
@@ -73,48 +73,48 @@ public:
     // Resource objects retain slot indices for release. Cache byte offsets
     // stay internal; GPU destination offsets are supplied only when copying.
     VulkanCachedDescriptor GetOrCreateBufferDescriptor(
-        const BufferView& _buffer,
-        VkDescriptorType  _type,
-        VkFormat          _format = VK_FORMAT_UNDEFINED
+        const BufferView& buffer,
+        VkDescriptorType  type,
+        VkFormat          format = VK_FORMAT_UNDEFINED
     );
     VulkanCachedDescriptor GetOrCreateImageDescriptor(
-        const TextureView* _image,
-        VkImageLayout      _layout,
-        VkDescriptorType   _descriptor_type = VK_DESCRIPTOR_TYPE_MAX_ENUM
+        const TextureView* image,
+        VkImageLayout      layout,
+        VkDescriptorType   descriptor_type = VK_DESCRIPTOR_TYPE_MAX_ENUM
     );
     VulkanCachedDescriptor
-    GetOrCreateAccelerationStructureDescriptor(VulkanAccelerationStructure* _acceleration_structure);
-    VulkanCachedDescriptor GetSamplerDescriptor(Sampler _sampler) const;
+    GetOrCreateAccelerationStructureDescriptor(VulkanAccelerationStructure* acceleration_structure);
+    VulkanCachedDescriptor GetSamplerDescriptor(Sampler sampler) const;
 
-    void FreeBufferDescriptorSlot(uint32 _slot_index);
-    void FreeImageDescriptorSlot(uint32 _slot_index);
-    void FreeAccelerationStructureDescriptorSlot(uint32 _slot_index);
+    void FreeBufferDescriptorSlot(uint32 slot_index);
+    void FreeImageDescriptorSlot(uint32 slot_index);
+    void FreeAccelerationStructureDescriptorSlot(uint32 slot_index);
 
     // Copy one cached descriptor to bindless update data or to a reserved GPU
     // descriptor-buffer range. The owning resource must remain alive.
-    void CopyDescriptorToMemory(VulkanCachedDescriptor _descriptor, std::span<byte> _destination);
-    void CopyDescriptorToBuffer(VulkanCachedDescriptor _descriptor, uint64 _destination_byte_offset);
+    void CopyDescriptorToMemory(VulkanCachedDescriptor descriptor, std::span<byte> destination);
+    void CopyDescriptorToBuffer(VulkanCachedDescriptor descriptor, uint64 destination_byte_offset);
 
     // Creation reserves no storage. Flush after recorders join; recycle only
     // after GPU completion or after all referencing commands are discarded.
     RENDER_API VulkanDescriptorBufferLease CreateDescriptorBufferLease();
-    void                        FlushDescriptorWrites(const VulkanDescriptorBufferLease& _lease);
-    RENDER_API void RecycleDescriptorBufferLease(VulkanDescriptorBufferLease _lease);
+    void                        FlushDescriptorWrites(const VulkanDescriptorBufferLease& lease);
+    RENDER_API void RecycleDescriptorBufferLease(VulkanDescriptorBufferLease lease);
 
     // Persistent bindless tables retain a contiguous range until their own
     // lease retires. Transient binds use PrepareDescriptorRecordings instead.
     RENDER_API std::optional<uint64>
-           ReserveDescriptorRange(const VulkanDescriptorBufferLease& _lease, uint64 _byte_size);
+           ReserveDescriptorRange(const VulkanDescriptorBufferLease& lease, uint64 byte_size);
 
     RENDER_API std::optional<std::vector<VulkanDescriptorBufferAllocator::Recording>> PrepareDescriptorRecordings(
-        const VulkanDescriptorBufferLease&   _lease,
-        std::span<const std::vector<uint64>> _requests
+        const VulkanDescriptorBufferLease&   lease,
+        std::span<const std::vector<uint64>> requests
     );
 
 private:
     // Fixed-size CPU slots. All mutations are protected by cache_mutex.
     struct DescriptorCache {
-        explicit DescriptorCache(uint32 _slot_stride);
+        explicit DescriptorCache(uint32 slot_stride);
         uint32 AllocateSlot();
 
         uint32        slot_stride;
@@ -130,9 +130,9 @@ private:
     void MapDescriptorBuffer();
 
     // Call with cache_mutex held; views never escape the descriptor copy.
-    std::span<const byte> GetCachedDescriptor(VulkanCachedDescriptor _descriptor) const;
+    std::span<const byte> GetCachedDescriptor(VulkanCachedDescriptor descriptor) const;
 
-    VulkanDevice* m_device;
+    VulkanDevice* device;
 
     // Resource caches have reusable slots; immutable samplers need no allocator.
     // Buffer/image slots can contain different descriptor types and sizes.

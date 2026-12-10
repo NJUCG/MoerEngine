@@ -35,10 +35,12 @@ public:
     };
 
     struct Scope {
-        ERHIPipelineStageFlags stages = ERHIPipelineStageFlags::PS_NONE;
-        ERHIAccessFlags        access = ERHIAccessFlags::UNDEFINED;
-        ETextureLayout         layout = ETextureLayout::TEXTURE_LAYOUT_UNDEFINED;
+        ERHIPipelineStageFlags stages             = ERHIPipelineStageFlags::PS_NONE;
+        ERHIAccessFlags        access             = ERHIAccessFlags::UNDEFINED;
+        ETextureLayout         layout             = ETextureLayout::TEXTURE_LAYOUT_UNDEFINED;
         bool                   has_texture_layout = false;
+
+        friend bool operator==(const Scope&, const Scope&) = default;
     };
 
     struct PhysicalBinding {
@@ -123,7 +125,7 @@ public:
          * each instruction to its dst_pass before recording that pass.
          */
         std::vector<LoweredInstruction> prologue{};
-        /** Stable RenderGraph execution order, excluding CPU-only prepare passes. */
+        /** Stable RenderGraph execution order across GPU record passes. */
         std::vector<PassInstructions> passes{};
         /** Cross-native-queue synchronization points consumed by RHI metadata. */
         std::vector<QueueSyncInstruction> queue_syncs{};
@@ -154,6 +156,9 @@ public:
      */
     [[nodiscard]] static bool
     Lower(const RenderGraph& graph, LoweredPlan& output, std::string& error);
+
+private:
+    class Lowerer;
 };
 
 } // namespace Moer::Render

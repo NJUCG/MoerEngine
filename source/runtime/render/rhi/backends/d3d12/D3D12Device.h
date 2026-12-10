@@ -1,6 +1,6 @@
 #pragma once
 
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include <memory>
 
 namespace Moer::Render {

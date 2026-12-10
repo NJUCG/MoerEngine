@@ -53,37 +53,37 @@ bool NRDInterface::PreparedFrame::IsValid() const {
 }
 
 NRDInterface::PreparedFrameRef
-NRDInterface::PrepareFrame(FrameDesc _desc) const {
-    if (_desc.size.x == 0 || _desc.size.y == 0) {
+NRDInterface::PrepareFrame(FrameDesc desc) const {
+    if (desc.size.x == 0 || desc.size.y == 0) {
         return {};
     }
 
     auto prepared = MakeShared<PreparedFrame>();
     prepared->base_revision  = accepted_revision;
-    prepared->denoiser       = _desc.denoiser;
-    prepared->resources      = std::move(_desc.resources);
+    prepared->denoiser       = desc.denoiser;
+    prepared->resources      = std::move(desc.resources);
     prepared->common_settings = nrd_common_settings;
     prepared->generation_token = generation_token;
 
     auto& settings = prepared->common_settings;
-    settings.frameIndex = _desc.frame_index;
-    settings.motionVectorScale[0] = 1.f / _desc.size.x;
-    settings.motionVectorScale[1] = 1.f / _desc.size.y;
+    settings.frameIndex = desc.frame_index;
+    settings.motionVectorScale[0] = 1.f / desc.size.x;
+    settings.motionVectorScale[1] = 1.f / desc.size.y;
 
     settings.cameraJitterPrev[0] = settings.cameraJitter[0];
     settings.cameraJitterPrev[1] = settings.cameraJitter[1];
-    settings.cameraJitter[0]     = _desc.jitter.x;
-    settings.cameraJitter[1]     = _desc.jitter.y;
+    settings.cameraJitter[0]     = desc.jitter.x;
+    settings.cameraJitter[1]     = desc.jitter.y;
 
     settings.resourceSizePrev[0] = settings.resourceSize[0];
     settings.resourceSizePrev[1] = settings.resourceSize[1];
-    settings.resourceSize[0]     = _desc.size.x;
-    settings.resourceSize[1]     = _desc.size.y;
+    settings.resourceSize[0]     = desc.size.x;
+    settings.resourceSize[1]     = desc.size.y;
 
     settings.rectSizePrev[0] = settings.rectSize[0];
     settings.rectSizePrev[1] = settings.rectSize[1];
-    settings.rectSize[0]     = _desc.size.x;
-    settings.rectSize[1]     = _desc.size.y;
+    settings.rectSize[0]     = desc.size.x;
+    settings.rectSize[1]     = desc.size.y;
     settings.rectOrigin[0]   = 0;
     settings.rectOrigin[1]   = 0;
 
@@ -99,29 +99,29 @@ NRDInterface::PrepareFrame(FrameDesc _desc) const {
     );
     std::memcpy(
         settings.worldToViewMatrix,
-        &_desc.view,
+        &desc.view,
         sizeof(settings.worldToViewMatrix)
     );
     std::memcpy(
         settings.viewToClipMatrix,
-        &_desc.projection,
+        &desc.projection,
         sizeof(settings.viewToClipMatrix)
     );
     settings.accumulationMode =
-        accepted_history_valid && accepted_denoiser == _desc.denoiser ?
+        accepted_history_valid && accepted_denoiser == desc.denoiser ?
             nrd::AccumulationMode::CONTINUE :
             nrd::AccumulationMode::CLEAR_AND_RESTART;
 
     return prepared->IsValid() ? prepared : PreparedFrameRef{};
 }
 
-bool NRDInterface::CommitFrame(const PreparedFrameRef& _frame) {
-    if (!OwnsPreparedFrame(_frame) || !_frame->IsValid() ||
-        _frame->base_revision != accepted_revision) {
+bool NRDInterface::CommitFrame(const PreparedFrameRef& frame) {
+    if (!OwnsPreparedFrame(frame) || !frame->IsValid() ||
+        frame->base_revision != accepted_revision) {
         return false;
     }
-    nrd_common_settings     = _frame->common_settings;
-    accepted_denoiser      = _frame->denoiser;
+    nrd_common_settings     = frame->common_settings;
+    accepted_denoiser      = frame->denoiser;
     accepted_history_valid = true;
     ++accepted_revision;
     return true;
@@ -134,15 +134,15 @@ void NRDInterface::ResetAcceptedHistory() {
     ++accepted_revision;
 }
 
-void NRDInterface::SetDefaultDenoiserSettings(const nrd::Identifier _denoiser_id) {
+void NRDInterface::SetDefaultDenoiserSettings(const nrd::Identifier denoiser_id) {
     // import from RTXDI
-    const auto denoiser = static_cast<nrd::Denoiser>(_denoiser_id);
+    const auto denoiser = static_cast<nrd::Denoiser>(denoiser_id);
     if (IsReblurDenoiser(denoiser)) {
         auto reblur_settings                      = nrd::ReblurSettings();
         reblur_settings.enableAntiFirefly         = true;
         reblur_settings.diffusePrepassBlurRadius  = 30.0f;
         reblur_settings.specularPrepassBlurRadius = 30.0f;
-        nrd.integration.SetDenoiserSettings(_denoiser_id, &reblur_settings);
+        nrd.integration.SetDenoiserSettings(denoiser_id, &reblur_settings);
     } else if (IsRelaxDenoiser(denoiser)) {
         auto relax_settings                                      = nrd::RelaxSettings();
         relax_settings.diffuseMaxFastAccumulatedFrameNum         = 1;
@@ -152,24 +152,24 @@ void NRDInterface::SetDefaultDenoiserSettings(const nrd::Identifier _denoiser_id
         relax_settings.enableAntiFirefly                         = true;
         relax_settings.diffusePrepassBlurRadius                  = 30.0f;
         relax_settings.specularPrepassBlurRadius                 = 30.0f;
-        nrd.integration.SetDenoiserSettings(_denoiser_id, &relax_settings);
+        nrd.integration.SetDenoiserSettings(denoiser_id, &relax_settings);
     } else {
         // not implemented
     }
 }
 
-void NRDInterface::SetDefaultCommonSettings(uint16 _frame_width, uint16 _frame_height) {
+void NRDInterface::SetDefaultCommonSettings(uint16 frame_width, uint16 frame_height) {
     nrd_common_settings = nrd::CommonSettings();
 
-    nrd_common_settings.resourceSizePrev[0] = _frame_width;
-    nrd_common_settings.resourceSizePrev[1] = _frame_height;
-    nrd_common_settings.resourceSize[0]     = _frame_width;
-    nrd_common_settings.resourceSize[1]     = _frame_height;
+    nrd_common_settings.resourceSizePrev[0] = frame_width;
+    nrd_common_settings.resourceSizePrev[1] = frame_height;
+    nrd_common_settings.resourceSize[0]     = frame_width;
+    nrd_common_settings.resourceSize[1]     = frame_height;
 
-    nrd_common_settings.rectSizePrev[0] = _frame_width;
-    nrd_common_settings.rectSizePrev[1] = _frame_height;
-    nrd_common_settings.rectSize[0]     = _frame_width;
-    nrd_common_settings.rectSize[1]     = _frame_height;
+    nrd_common_settings.rectSizePrev[0] = frame_width;
+    nrd_common_settings.rectSizePrev[1] = frame_height;
+    nrd_common_settings.rectSize[0]     = frame_width;
+    nrd_common_settings.rectSize[1]     = frame_height;
 
     nrd_common_settings.rectOrigin[0] = 0;
     nrd_common_settings.rectOrigin[1] = 0;

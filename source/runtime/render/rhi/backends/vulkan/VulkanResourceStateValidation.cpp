@@ -3,7 +3,7 @@
 #include "VulkanDevice.h"
 #include "VulkanPipeline.h"
 #include "VulkanRHIResource.h"
-#include "rhi/RHIImpl.h"
+#include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIThreadOwnership.h"
 
 #include <algorithm>
@@ -365,99 +365,99 @@ void CollectCommandAccesses(
 ) {
     switch (command.Type()) {
         case Command::EType::UploadBuffer: {
-            const auto& c = static_cast<const UploadBufferCmd&>(command);
-            record(BufferAccess(reinterpret_cast<Buffer*>(c.Handle()), c.Offset(), c.ByteSize(), ERHIAccessFlags::TRANSFER_WRITE));
+            const auto& upload_cmd = static_cast<const UploadBufferCmd&>(command);
+            record(BufferAccess(reinterpret_cast<Buffer*>(upload_cmd.Handle()), upload_cmd.Offset(), upload_cmd.ByteSize(), ERHIAccessFlags::TRANSFER_WRITE));
             break;
         }
         case Command::EType::CopyBackBuffer: {
-            const auto& c = static_cast<const CopyBackBufferCmd&>(command);
-            record(BufferAccess(reinterpret_cast<Buffer*>(c.Handle()), c.Offset(), c.ByteSize(), ERHIAccessFlags::TRANSFER_READ));
+            const auto& copy_back_cmd = static_cast<const CopyBackBufferCmd&>(command);
+            record(BufferAccess(reinterpret_cast<Buffer*>(copy_back_cmd.Handle()), copy_back_cmd.Offset(), copy_back_cmd.ByteSize(), ERHIAccessFlags::TRANSFER_READ));
             break;
         }
         case Command::EType::BufferToBuffer: {
-            const auto& c = static_cast<const CopyBufferCmd&>(command);
-            record(BufferAccess(reinterpret_cast<Buffer*>(c.SrcHandle()), c.SrcOffset(), c.ByteSize(), ERHIAccessFlags::TRANSFER_READ));
-            record(BufferAccess(reinterpret_cast<Buffer*>(c.DstHandle()), c.DstOffset(), c.ByteSize(), ERHIAccessFlags::TRANSFER_WRITE));
+            const auto& copy_cmd = static_cast<const CopyBufferCmd&>(command);
+            record(BufferAccess(reinterpret_cast<Buffer*>(copy_cmd.SrcHandle()), copy_cmd.SrcOffset(), copy_cmd.ByteSize(), ERHIAccessFlags::TRANSFER_READ));
+            record(BufferAccess(reinterpret_cast<Buffer*>(copy_cmd.DstHandle()), copy_cmd.DstOffset(), copy_cmd.ByteSize(), ERHIAccessFlags::TRANSFER_WRITE));
             break;
         }
         case Command::EType::UploadTexture: {
-            const auto& c = static_cast<const UploadTextureCmd&>(command);
-            record(TextureAccess(reinterpret_cast<Texture*>(c.Handle()), c.MipLevel(), c.ArrayLayer(), 1, ERHIAccessFlags::TRANSFER_WRITE, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST));
+            const auto& upload_cmd = static_cast<const UploadTextureCmd&>(command);
+            record(TextureAccess(reinterpret_cast<Texture*>(upload_cmd.Handle()), upload_cmd.MipLevel(), upload_cmd.ArrayLayer(), 1, ERHIAccessFlags::TRANSFER_WRITE, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST));
             break;
         }
         case Command::EType::CopyBackTexture: {
-            const auto& c = static_cast<const CopyBackTextureCmd&>(command);
-            record(TextureAccess(reinterpret_cast<Texture*>(c.Handle()), c.MipLevel(), c.ArrayLayer(), 1, ERHIAccessFlags::TRANSFER_READ, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC));
+            const auto& copy_back_cmd = static_cast<const CopyBackTextureCmd&>(command);
+            record(TextureAccess(reinterpret_cast<Texture*>(copy_back_cmd.Handle()), copy_back_cmd.MipLevel(), copy_back_cmd.ArrayLayer(), 1, ERHIAccessFlags::TRANSFER_READ, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC));
             break;
         }
         case Command::EType::BufferToTexture: {
-            const auto& c = static_cast<const CopyBufferToTextureCmd&>(command);
-            record(BufferAccess(reinterpret_cast<Buffer*>(c.SrcHandle()), c.SrcOffset(), c.ByteSize(), ERHIAccessFlags::TRANSFER_READ));
-            record(TextureAccess(reinterpret_cast<Texture*>(c.DstHandle()), c.MipLevel(), c.ArrayLayer(), 1, ERHIAccessFlags::TRANSFER_WRITE, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST));
+            const auto& copy_cmd = static_cast<const CopyBufferToTextureCmd&>(command);
+            record(BufferAccess(reinterpret_cast<Buffer*>(copy_cmd.SrcHandle()), copy_cmd.SrcOffset(), copy_cmd.ByteSize(), ERHIAccessFlags::TRANSFER_READ));
+            record(TextureAccess(reinterpret_cast<Texture*>(copy_cmd.DstHandle()), copy_cmd.MipLevel(), copy_cmd.ArrayLayer(), 1, ERHIAccessFlags::TRANSFER_WRITE, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST));
             break;
         }
         case Command::EType::TextureToBuffer: {
-            const auto& c = static_cast<const CopyTextureToBufferCmd&>(command);
-            record(TextureAccess(reinterpret_cast<Texture*>(c.SrcHandle()), c.MipLevel(), c.ArrayLayer(), 1, ERHIAccessFlags::TRANSFER_READ, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC));
-            record(BufferAccess(reinterpret_cast<Buffer*>(c.DstHandle()), c.DstOffset(), GetSizeFromImageFormat(c.Format(), c.Size()), ERHIAccessFlags::TRANSFER_WRITE));
+            const auto& copy_cmd = static_cast<const CopyTextureToBufferCmd&>(command);
+            record(TextureAccess(reinterpret_cast<Texture*>(copy_cmd.SrcHandle()), copy_cmd.MipLevel(), copy_cmd.ArrayLayer(), 1, ERHIAccessFlags::TRANSFER_READ, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC));
+            record(BufferAccess(reinterpret_cast<Buffer*>(copy_cmd.DstHandle()), copy_cmd.DstOffset(), GetSizeFromImageFormat(copy_cmd.Format(), copy_cmd.Size()), ERHIAccessFlags::TRANSFER_WRITE));
             break;
         }
         case Command::EType::TextureToTexture: {
-            const auto& c = static_cast<const CopyTextureCmd&>(command);
-            record(TextureAccess(reinterpret_cast<Texture*>(c.SrcHandle()), c.SrcMipLevel(), c.SrcArrayLayer(), 1, ERHIAccessFlags::TRANSFER_READ, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC));
-            record(TextureAccess(reinterpret_cast<Texture*>(c.DstHandle()), c.DstMipLevel(), c.DstArrayLayer(), 1, ERHIAccessFlags::TRANSFER_WRITE, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST));
+            const auto& copy_cmd = static_cast<const CopyTextureCmd&>(command);
+            record(TextureAccess(reinterpret_cast<Texture*>(copy_cmd.SrcHandle()), copy_cmd.SrcMipLevel(), copy_cmd.SrcArrayLayer(), 1, ERHIAccessFlags::TRANSFER_READ, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC));
+            record(TextureAccess(reinterpret_cast<Texture*>(copy_cmd.DstHandle()), copy_cmd.DstMipLevel(), copy_cmd.DstArrayLayer(), 1, ERHIAccessFlags::TRANSFER_WRITE, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST));
             break;
         }
         case Command::EType::ShaderDispatch: {
-            const auto& c = static_cast<const DispatchCmd&>(command);
-            CollectPipelineAccesses(c.Args(submit.cached_args), c.Pipeline(), scope, parents, record);
-            const auto parameter = c.Param();
+            const auto& dispatch_cmd = static_cast<const DispatchCmd&>(command);
+            CollectPipelineAccesses(dispatch_cmd.Args(submit.cached_args), dispatch_cmd.Pipeline(), scope, parents, record);
+            const auto parameter = dispatch_cmd.Param();
             if (const auto* indirect = std::get_if<DispatchIndirectParam>(&parameter)) {
                 record({indirect->indirect, BarrierState::Buffer(ERHIPipelineStageFlags::PS_DRAW_INDIRECT, ERHIAccessFlags::INDIRECT_COMMAND_READ)});
             }
             break;
         }
         case Command::EType::SetDrawState: {
-            const auto& c = static_cast<const SetDrawStateCmd&>(command);
-            CollectPipelineAccesses(c.Args(), c.Pipeline(), scope, parents, record);
-            CollectDrawAccesses(c, scope != nullptr, record);
+            const auto& draw_cmd = static_cast<const SetDrawStateCmd&>(command);
+            CollectPipelineAccesses(draw_cmd.Args(), draw_cmd.Pipeline(), scope, parents, record);
+            CollectDrawAccesses(draw_cmd, scope != nullptr, record);
             break;
         }
         case Command::EType::MultiDraw: {
-            const auto& c = static_cast<const MultiDrawCmd&>(command);
-            for (const auto& element : c.draw_batch.draw_cmds) {
+            const auto& multi_draw_cmd = static_cast<const MultiDrawCmd&>(command);
+            for (const auto& element : multi_draw_cmd.draw_batch.draw_cmds) {
                 if (const auto* args = std::get_if<ArrayArguments>(&element.args)) {
                     CollectPipelineAccesses(*args, element.handle, scope, parents, record);
                 } else {
                     CollectPipelineAccesses(submit.cached_args.at(std::get<ArrayArgReference>(element.args).handle), element.handle, scope, parents, record);
                 }
             }
-            CollectDrawAccesses(c, scope != nullptr, record);
+            CollectDrawAccesses(multi_draw_cmd, scope != nullptr, record);
             break;
         }
         case Command::EType::TraceRay: {
-            const auto& c = static_cast<const TraceRayCmd&>(command);
-            CollectPipelineAccesses(c.Args(), c.Pipeline(), scope, parents, record);
+            const auto& trace_ray_cmd = static_cast<const TraceRayCmd&>(command);
+            CollectPipelineAccesses(trace_ray_cmd.Args(), trace_ray_cmd.Pipeline(), scope, parents, record);
             break;
         }
         case Command::EType::ClearResource: {
-            const auto& c = static_cast<const ClearResourceCmd&>(command);
-            if (c.IsTexture()) {
-                if (!c.Texture().GetTexture()) {
+            const auto& clear_cmd = static_cast<const ClearResourceCmd&>(command);
+            if (clear_cmd.IsTexture()) {
+                if (!clear_cmd.Texture().GetTexture()) {
                     throw std::logic_error("null clear texture");
                 }
-                record({c.Texture(), {ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_WRITE, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST}, c.Texture().GetTexture()->GetAspectFlags()});
+                record({clear_cmd.Texture(), {ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_WRITE, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST}, clear_cmd.Texture().GetTexture()->GetAspectFlags()});
             } else {
-                record({c.Buffer(), BarrierState::Buffer(ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_WRITE)});
+                record({clear_cmd.Buffer(), BarrierState::Buffer(ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_WRITE)});
             }
             break;
         }
         case Command::EType::Custom: {
-            const auto& c = static_cast<const CustomCmd&>(command);
-            if (c.CustomId() != CustomCmd::CustomCmdId::CUSTOM_DISPATCH) {
+            const auto& custom_cmd = static_cast<const CustomCmd&>(command);
+            if (custom_cmd.CustomId() != CustomCmd::CustomCmdId::CUSTOM_DISPATCH) {
                 throw std::logic_error("opaque custom commands require explicit resource-access declarations");
             }
-            const auto* native = dynamic_cast<const VkCustomDispatchCmd*>(&c);
+            const auto* native = dynamic_cast<const VulkanCustomDispatchCmd*>(&custom_cmd);
             if (!native) {
                 throw std::logic_error("Vulkan custom dispatch requires a Vulkan resource-usage contract");
             }

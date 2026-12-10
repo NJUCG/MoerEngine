@@ -4,7 +4,7 @@
 #include <unordered_map>
 
 namespace Moer::Render {
-class Command;
+struct Command;
 
 // Commands are assigned to exactly one context at a time. Attaching immutable
 // reservations to commands lets serial/parallel scheduling and discarded-work

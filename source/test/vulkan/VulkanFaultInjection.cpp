@@ -106,7 +106,7 @@ VulkanOperationResult VulkanFaultInjection::InjectPresentSubmitFault(
         queue_locks.emplace_back(*mutex);
     }
 
-    const VkResult predrain_result = vkDeviceWaitIdle(_device.m_device);
+    const VkResult predrain_result = vkDeviceWaitIdle(_device.device);
     const bool     predrained      = predrain_result == VK_SUCCESS;
     const VkResult result          = predrained ? VK_ERROR_DEVICE_LOST : predrain_result;
     if (_device.TryBeginFirstFault(result)) {

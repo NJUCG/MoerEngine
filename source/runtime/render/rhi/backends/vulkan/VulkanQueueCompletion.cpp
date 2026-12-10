@@ -42,7 +42,7 @@ void VulkanCommandQueue::CompletionThreadMain() {
     }
 }
 
-VkResult VulkanSubmissionCompletion::ResolveGpuCompletion(VulkanDevice& _device, VulkanTimeline& _timeline) {
+VkResult VulkanSubmissionCompletion::ResolveGpuCompletion(VulkanDevice& device, VulkanTimeline& _timeline) {
     // Only skipped presentation requests have this explicit safe-release path.
     release_safe = !gpu_submitted && context.queue_type != EQueueType::Copy &&
                    (outcome.status == EVulkanOperationStatus::Retry || outcome.status == EVulkanOperationStatus::Recreate);
@@ -51,9 +51,9 @@ VkResult VulkanSubmissionCompletion::ResolveGpuCompletion(VulkanDevice& _device,
         result = VK_ERROR_UNKNOWN;
     }
     const bool recoverable_rejection = !gpu_submitted && outcome.status == EVulkanOperationStatus::Rejected &&
-                                       !_device.IsFaulted() && result != VK_ERROR_DEVICE_LOST;
+                                       !device.IsFaulted() && result != VK_ERROR_DEVICE_LOST;
     if (gpu_submitted) {
-        if (_timeline.Wait(timeline) && !_device.IsFaulted()) {
+        if (_timeline.Wait(timeline) && !device.IsFaulted()) {
             gpu_success  = true;
             release_safe = true;
             result       = VK_SUCCESS;
@@ -64,8 +64,8 @@ VkResult VulkanSubmissionCompletion::ResolveGpuCompletion(VulkanDevice& _device,
                     release_safe = false;
                 }
             }
-            if (gpu_success && _device.IsFaulted()) {
-                result       = _device.GetFirstFaultResult();
+            if (gpu_success && device.IsFaulted()) {
+                result       = device.GetFirstFaultResult();
                 gpu_success  = false;
                 release_safe = false;
             }
@@ -88,9 +88,9 @@ VkResult VulkanSubmissionCompletion::ResolveGpuCompletion(VulkanDevice& _device,
     return result;
 }
 
-void VulkanSubmissionCompletion::PublishResults(VulkanDevice& _device, VkResult _result) {
+void VulkanSubmissionCompletion::PublishResults(VulkanDevice& device, VkResult result) {
     const bool recoverable_rejection = !gpu_submitted && outcome.status == EVulkanOperationStatus::Rejected &&
-                                       !_device.IsFaulted() && _result != VK_ERROR_DEVICE_LOST;
+                                       !device.IsFaulted() && result != VK_ERROR_DEVICE_LOST;
     for (const SignalEvent& event : submit.signal_events) {
         auto* fence = reinterpret_cast<VulkanTimeline*>(event.timeline_handle);
         if (fence == nullptr) {
@@ -101,7 +101,7 @@ void VulkanSubmissionCompletion::PublishResults(VulkanDevice& _device, VkResult 
         } else if (recoverable_rejection) {
             fence->Reject(event.value);
         } else {
-            fence->Fail(_result);
+            fence->Fail(result);
         }
     }
 
@@ -123,12 +123,12 @@ void VulkanSubmissionCompletion::PublishResults(VulkanDevice& _device, VkResult 
     );
 }
 
-void VulkanSubmissionCompletion::Complete(VulkanDevice& _device, VulkanTimeline& _timeline) {
-    PublishResults(_device, ResolveGpuCompletion(_device, _timeline));
+void VulkanSubmissionCompletion::Complete(VulkanDevice& device, VulkanTimeline& timeline) {
+    PublishResults(device, ResolveGpuCompletion(device, timeline));
     const QueryPublishBatch         query_batch          = submit.query_publish_batch;
     const GpuCompletionPublishBatch gpu_completion_batch = submit.gpu_completion_publish_batch;
 
-    bool recycle_context = gpu_success && !_device.IsFaulted();
+    bool recycle_context = gpu_success && !device.IsFaulted();
     if (recycle_context && command_context) {
         recycle_context = command_context->CompleteSuccessCallbacks();
     }
@@ -136,7 +136,7 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& _device, VulkanTimeline&
         // A failed wait does not prove that GPU reads stopped. Unrecycled
         // descriptor ranges remain unavailable until heap teardown.
         if (!gpu_submitted || gpu_success) {
-            _device.GetGlobalDescriptorHeap().RecycleDescriptorBufferLease(std::move(descriptor_lease));
+            device.GetGlobalDescriptorHeap().RecycleDescriptorBufferLease(std::move(descriptor_lease));
         }
         descriptor_lease.reset();
     }
@@ -158,7 +158,7 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& _device, VulkanTimeline&
     if (command_context) {
         command_context->NotifyQueriesAfterGpuCompletion(query_batch);
     }
-    _device.GetCommandRecorder(context.queue_type).RecycleContext(std::move(command_context), gpu_submitted, recycle_context);
+    device.GetCommandRecorder(context.queue_type).RecycleContext(std::move(command_context), gpu_submitted, recycle_context);
     InvokeCallbacksNoexcept(callbacks, "[VulkanQueue] runtime completion");
     if (gpu_success) {
         InvokeCallbacksNoexcept(success_callbacks, "[VulkanQueue] runtime success completion");
@@ -167,7 +167,7 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& _device, VulkanTimeline&
         if (gpu_success || release_safe) {
             MoerDelete(resource);
         } else {
-            _device.EnqueueDeferredRelease(resource);
+            device.EnqueueDeferredRelease(resource);
         }
     }
     deferred_releases.clear();
@@ -176,10 +176,10 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& _device, VulkanTimeline&
     submit.lifetime.reset();
 }
 
-void VulkanCommandQueue::ProcessCompletion(VulkanSubmissionCompletion& _completion) {
-    const uint64 event_timeline    = _completion.timeline;
-    const uint64 retirement_serial = _completion.retirement_serial;
-    _completion.Complete(vk_device, *timeline.Get());
+void VulkanCommandQueue::ProcessCompletion(VulkanSubmissionCompletion& completion) {
+    const uint64 event_timeline    = completion.timeline;
+    const uint64 retirement_serial = completion.retirement_serial;
+    completion.Complete(vk_device, *timeline.Get());
     {
         // Pair predicate updates with CompleteAll's check-and-wait lock.
         std::lock_guard lock(event_mutex);
@@ -189,11 +189,11 @@ void VulkanCommandQueue::ProcessCompletion(VulkanSubmissionCompletion& _completi
     queue_cv.notify_all();
 }
 
-void VulkanCommandQueue::CompleteAll(uint64 _timeline) {
+void VulkanCommandQueue::CompleteAll(uint64 timeline) {
     std::unique_lock lock(event_mutex);
     const uint64     target_retirement_serial = retirement_enqueued_serial;
-    queue_cv.wait(lock, [this, _timeline, target_retirement_serial] {
-        return cpu_retired_timeline >= _timeline && retirement_settled_serial >= target_retirement_serial;
+    queue_cv.wait(lock, [this, timeline, target_retirement_serial] {
+        return cpu_retired_timeline >= timeline && retirement_settled_serial >= target_retirement_serial;
     });
 }
 

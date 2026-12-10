@@ -106,10 +106,10 @@ public:
     // Native pipeline lifetime.
     VulkanPipelineState(VulkanDevice* _device, EType _type = EType::GFX, uint64 active_argument_bits = 0) :
         PipelineState(active_argument_bits),
-        m_device(_device),
-        m_pipeline(VK_NULL_HANDLE),
-        m_pipeline_layout(VK_NULL_HANDLE),
-        m_type(_type) {};
+        device(_device),
+        pipeline(VK_NULL_HANDLE),
+        pipeline_layout(VK_NULL_HANDLE),
+        type(_type) {};
     virtual ~VulkanPipelineState();
 
 protected:
@@ -118,11 +118,11 @@ protected:
 public:
     // Immutable native handles and rendering compatibility.
     inline VkPipeline GetHandle() const {
-        return m_pipeline;
+        return pipeline;
     }
 
     inline const VkPipelineLayout GetPipelineLayout() const {
-        return m_pipeline_layout;
+        return pipeline_layout;
     }
 
     VulkanDescriptorMode GetDescriptorMode() const {
@@ -142,15 +142,15 @@ public:
 
     // Shader argument metadata shared by recording and state validation.
     const VulkanArgumentInfo& GetArgumentInfo(uint32 argument_index) const {
-        return m_argument_infos[argument_index];
+        return argument_infos[argument_index];
     }
 
     std::span<const VulkanArgumentInfo> GetArgumentInfos() const {
-        return m_argument_infos;
+        return argument_infos;
     }
 
     VkPipelineBindPoint GetPipelineBindPoint() const {
-        switch (m_type) {
+        switch (type) {
             case GFX:
                 return VK_PIPELINE_BIND_POINT_GRAPHICS;
             case Compute:
@@ -184,12 +184,12 @@ private:
 protected:
     friend VulkanDevice;
     // Owned native objects and reflection data; device outlives the pipeline.
-    VulkanDevice*                m_device;
-    Array<VulkanArgumentInfo>    m_argument_infos;
-    VkPipeline                   m_pipeline;
-    VkPipelineLayout             m_pipeline_layout;
+    VulkanDevice*                device;
+    Array<VulkanArgumentInfo>    argument_infos;
+    VkPipeline                   pipeline;
+    VkPipelineLayout             pipeline_layout;
     Array<VkDescriptorSetLayout> descriptor_set_layouts;
-    EType                        m_type;
+    EType                        type;
     bool                         b_uses_stencil_attachment = false;
     uint32                       view_mask                 = 0;
 };

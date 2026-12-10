@@ -18,12 +18,12 @@ public:
         std::runtime_error(std::format(
             "{} failed with VkResult {} at {}:{}", operation, int(result), location.file_name(), location.line()
         )),
-        m_result(result) {}
+        result(result) {}
 
-    VkResult GetResult() const noexcept { return m_result; }
+    VkResult GetResult() const noexcept { return result; }
 
 private:
-    VkResult m_result;
+    VkResult result;
 };
 
 // For operations requiring VK_SUCCESS. Expected statuses (retry/recreate) are

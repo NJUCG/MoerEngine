@@ -719,33 +719,33 @@ void InitializeGraphicsPipelineCreateData(
 } // namespace
 
 PipelineHandle
-VulkanDevice::CreatePipeline(GfxPsoCreateInfo&& _create_info, PipelineShaderInfo&& _shader_info) {
-    if (!ValidateGraphicsPipelineCreateInfo(*this, m_device_info, _create_info, _shader_info)) {
+VulkanDevice::CreatePipeline(GfxPsoCreateInfo&& create_info, PipelineShaderInfo&& shader_info) {
+    if (!ValidateGraphicsPipelineCreateInfo(*this, device_info, create_info, shader_info)) {
         return {};
     }
 
     const Array<const SingleShaderInfo*> ordered_shaders =
-        GetGraphicsShadersInStageOrder(_shader_info.shaders);
+        GetGraphicsShadersInStageOrder(shader_info.shaders);
     VulkanPipelineBindingInfo binding_info =
         BuildVulkanPipelineBindingInfo(
-            ordered_shaders, _shader_info, m_device_info.core_properties.core_1_0.limits.maxPushConstantsSize
+            ordered_shaders, shader_info, device_info.core_properties.core_1_0.limits.maxPushConstantsSize
         );
 
     UniquePtr<VulkanPipelineState> vk_pso = MakeUnique<VulkanPipelineState>(
         this, VulkanPipelineState::GFX, binding_info.active_argument_bits
     );
-    Array<VkPipelineShaderStageCreateInfo> shader_stages = CreateVulkanShaderStages(m_device, ordered_shaders);
+    Array<VkPipelineShaderStageCreateInfo> shader_stages = CreateVulkanShaderStages(device, ordered_shaders);
     auto shader_module_cleanup = OnScopeExit([&]() {
         for (const VkPipelineShaderStageCreateInfo& shader_stage : shader_stages) {
-            vkDestroyShaderModule(m_device, shader_stage.module, nullptr);
+            vkDestroyShaderModule(device, shader_stage.module, nullptr);
         }
     });
-    vk_pso->m_argument_infos = std::move(binding_info.argument_infos);
+    vk_pso->argument_infos = std::move(binding_info.argument_infos);
     InitializeVulkanPipelineLayout(*vk_pso, binding_info);
 
     VulkanGraphicsPipelineCreateData create_data;
     InitializeGraphicsPipelineCreateData(
-        _create_info, shader_stages, vk_pso->GetPipelineLayout(), create_data
+        create_info, shader_stages, vk_pso->GetPipelineLayout(), create_data
     );
     VkPipelineCreateFlags2CreateInfoKHR flags2{VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR};
     if (vk_pso->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
@@ -758,9 +758,9 @@ VulkanDevice::CreatePipeline(GfxPsoCreateInfo&& _create_info, PipelineShaderInfo
         create_data.vk_create_info.flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
     }
     vk_pso->b_uses_stencil_attachment = create_data.uses_stencil_attachment;
-    vk_pso->view_mask                 = _create_info.view_mask;
+    vk_pso->view_mask                 = create_info.view_mask;
     VK_CHECK_RESULT(vkCreateGraphicsPipelines(
-        m_device, VK_NULL_HANDLE, 1, &create_data.vk_create_info, nullptr, &vk_pso->m_pipeline
+        device, VK_NULL_HANDLE, 1, &create_data.vk_create_info, nullptr, &vk_pso->pipeline
     ));
 
     return PipelineHandle{vk_pso.release()};
@@ -775,15 +775,15 @@ PipelineHandle VulkanDevice::CreatePipeline(PipelineShaderInfo&& shader_info) {
     const std::span<const SingleShaderInfo* const> stages(&shader, 1);
     VulkanPipelineBindingInfo binding_info =
         BuildVulkanPipelineBindingInfo(
-            stages, shader_info, m_device_info.core_properties.core_1_0.limits.maxPushConstantsSize
+            stages, shader_info, device_info.core_properties.core_1_0.limits.maxPushConstantsSize
         );
     UniquePtr<VulkanPipelineState> vk_pso =
         MakeUnique<VulkanPipelineState>(this, VulkanPipelineState::Compute, binding_info.active_argument_bits);
-    Array<VkPipelineShaderStageCreateInfo> shader_stages = CreateVulkanShaderStages(m_device, stages);
+    Array<VkPipelineShaderStageCreateInfo> shader_stages = CreateVulkanShaderStages(device, stages);
     auto shader_module_cleanup = OnScopeExit([&]() {
-        vkDestroyShaderModule(m_device, shader_stages.front().module, nullptr);
+        vkDestroyShaderModule(device, shader_stages.front().module, nullptr);
     });
-    vk_pso->m_argument_infos = std::move(binding_info.argument_infos);
+    vk_pso->argument_infos = std::move(binding_info.argument_infos);
     InitializeVulkanPipelineLayout(*vk_pso, binding_info);
 
     VkComputePipelineCreateInfo pipeline_create_info{};
@@ -801,7 +801,7 @@ PipelineHandle VulkanDevice::CreatePipeline(PipelineShaderInfo&& shader_info) {
         pipeline_create_info.flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
     }
     VK_CHECK_RESULT(vkCreateComputePipelines(
-        m_device, VK_NULL_HANDLE, 1, &pipeline_create_info, nullptr, &vk_pso->m_pipeline
+        device, VK_NULL_HANDLE, 1, &pipeline_create_info, nullptr, &vk_pso->pipeline
     ));
 
     return PipelineHandle{vk_pso.release()};

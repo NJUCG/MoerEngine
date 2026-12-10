@@ -15,48 +15,48 @@ struct VulkanPixelFormatInfo {
 class VulkanEnumTranslator final {
 public:
     static const VulkanPixelFormatInfo& GetPixelFormatInfo(EPixelFormat format);
-    static VkIndexType                  METoVKIndexType(EIndexElementType _type);
-    static VkFormat                     METoVKFormat(EPixelFormat _format);
-    static VkImageCreateFlags           METoVKImageCreateFlags(ETextureDimension _dim);
-    static VkImageType                  METoVKImageType(ETextureDimension _dim);
-    static VkImageUsageFlags            METoVKImageUsageFlags(ETextureUsageFlags _me_flags);
-    static EPixelFormat                 VKToMEFormat(VkFormat _format);
-    static VkBufferUsageFlags           METoVKBufferUsageFlags(EBufferUsageFlags _me_flags);
-    static VkSampleCountFlagBits        METoVKSampleCountFlagBits(uint32 _me_count);
-    static VkImageAspectFlags           METoVKImageAspectFlags(ETextureAspectFlags _flags);
-    static VkImageViewType              METoVKImageViewType(ETextureDimension _dim);
-    static VkImageLayout                METoVKImageLayout(ETextureLayout _layout);
-    static VkAttachmentLoadOp           METoVKAttachmentLoadOp(EAttachmentLoadOp _load_op);
-    static VkAttachmentStoreOp          METoVKAttachmentStoreOp(EAttachmentStoreOp _store_op);
-    static VkFilter                     METoVKImageFilter(ESamplerFilter _filter);
+    static VkIndexType                  METoVKIndexType(EIndexElementType type);
+    static VkFormat                     METoVKFormat(EPixelFormat format);
+    static VkImageCreateFlags           METoVKImageCreateFlags(ETextureDimension dim);
+    static VkImageType                  METoVKImageType(ETextureDimension dim);
+    static VkImageUsageFlags            METoVKImageUsageFlags(ETextureUsageFlags me_flags);
+    static EPixelFormat                 VKToMEFormat(VkFormat format);
+    static VkBufferUsageFlags           METoVKBufferUsageFlags(EBufferUsageFlags me_flags);
+    static VkSampleCountFlagBits        METoVKSampleCountFlagBits(uint32 me_count);
+    static VkImageAspectFlags           METoVKImageAspectFlags(ETextureAspectFlags flags);
+    static VkImageViewType              METoVKImageViewType(ETextureDimension dim);
+    static VkImageLayout                METoVKImageLayout(ETextureLayout layout);
+    static VkAttachmentLoadOp           METoVKAttachmentLoadOp(EAttachmentLoadOp load_op);
+    static VkAttachmentStoreOp          METoVKAttachmentStoreOp(EAttachmentStoreOp store_op);
+    static VkFilter                     METoVKImageFilter(ESamplerFilter filter);
 
-    static VkPipelineStageFlags2 METoVkPipelineStageFlags2(ERHIPipelineStageFlags _flags);
-    static VkAccessFlags2        METoVkAccessFlags2(ERHIAccessFlags _flags);
+    static VkPipelineStageFlags2 METoVkPipelineStageFlags2(ERHIPipelineStageFlags flags);
+    static VkAccessFlags2        METoVkAccessFlags2(ERHIAccessFlags flags);
 
-    static VkCullModeFlags     METoVKCullModeFlags(ERasterizerCullMode _cull_mode);
-    static VkPrimitiveTopology METoVKPrimitiveTopology(EPrimitiveTopology _primitive_type);
-    static VkPolygonMode       METoVKPolygonMode(ERasterizerFillMode _fill_mode);
+    static VkCullModeFlags     METoVKCullModeFlags(ERasterizerCullMode cull_mode);
+    static VkPrimitiveTopology METoVKPrimitiveTopology(EPrimitiveTopology primitive_type);
+    static VkPolygonMode       METoVKPolygonMode(ERasterizerFillMode fill_mode);
 
-    static VkShaderStageFlags METoVKShaderStageFlags(EShaderType _type);
+    static VkShaderStageFlags METoVKShaderStageFlags(EShaderType type);
 
-    static VkFilter             METoVKMinMagFilterMode(ESamplerFilter _filter);
-    static VkSamplerAddressMode METoVKWrapMode(ESamplerAddressMode _address_mode);
+    static VkFilter             METoVKMinMagFilterMode(ESamplerFilter filter);
+    static VkSamplerAddressMode METoVKWrapMode(ESamplerAddressMode address_mode);
 
-    static VkCompareOp METoVKCompareOp(ECompareOption _compare_op);
-    static VkStencilOp METoVKStencilOp(EStencilOp _stencil_op);
+    static VkCompareOp METoVKCompareOp(ECompareOption compare_op);
+    static VkStencilOp METoVKStencilOp(EStencilOp stencil_op);
 
-    static VkBlendOp     METoVKBlendOp(EBlendOperation _blend_op);
-    static VkBlendFactor METoVKBlendFactor(EBlendFactor _blend_factor);
+    static VkBlendOp     METoVKBlendOp(EBlendOperation blend_op);
+    static VkBlendFactor METoVKBlendFactor(EBlendFactor blend_factor);
 
-    static VkVertexInputRate METoVKVertexInputRate(EVertexInputRate _me_rate);
+    static VkVertexInputRate METoVKVertexInputRate(EVertexInputRate me_rate);
 
     //Raytracing
-    static VkGeometryTypeKHR  METoVKGeometryType(ERayTracingGeometryType _type);
-    static VkGeometryFlagsKHR METoVKGeometryFlags(ERayTracingGeometryFlags _flags);
+    static VkGeometryTypeKHR  METoVKGeometryType(ERayTracingGeometryType type);
+    static VkGeometryFlagsKHR METoVKGeometryFlags(ERayTracingGeometryFlags flags);
     static VkBuildAccelerationStructureFlagsKHR
-    METoVKAccelerationStructureBuildType(ERayTracingAccelerationStructureBuildFlags _type);
+    METoVKAccelerationStructureBuildType(ERayTracingAccelerationStructureBuildFlags type);
     static VkBuildAccelerationStructureModeKHR
-    METoVKBuildAccelerationStructureMode(ERaytracingBuildMode _mode);
+    METoVKBuildAccelerationStructureMode(ERaytracingBuildMode mode);
 };
 
 } // namespace Moer::Render

@@ -12,7 +12,7 @@ static_assert(!std::is_convertible_v<EPixelFormat, EVertexFormat>);
 static_assert(!std::is_convertible_v<EVertexFormat, EPixelFormat>);
 static_assert(std::is_constructible_v<Moer::Render::VertexElement, EVertexFormat>);
 static_assert(!std::is_constructible_v<Moer::Render::VertexElement, EPixelFormat>);
-static_assert(std::is_same_v<decltype(VertexAttrb::format), EVertexFormat>);
+static_assert(std::is_same_v<decltype(VertexAttribute::format), EVertexFormat>);
 static_assert(std::is_same_v<decltype(VertexElement::format), EVertexFormat>);
 static_assert(!std::is_assignable_v<decltype(VertexElement::format)&, EPixelFormat>);
 static_assert(std::is_same_v<decltype(Moer::Render::RaytracingGeometryInfo::vertex_format), EVertexFormat>);

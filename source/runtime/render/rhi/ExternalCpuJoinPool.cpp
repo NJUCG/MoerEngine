@@ -33,7 +33,7 @@ ExternalCpuJoinPool::~ExternalCpuJoinPool() {
     StopAndDrain();
 }
 
-ExternalJoinResult ExternalCpuJoinPool::RunAndWait(std::span<const Job> _jobs) {
+ExternalJoinResult ExternalCpuJoinPool::RunAndWait(std::span<const Job> jobs) {
     if (g_active_external_join_pool != nullptr) {
         return ExternalJoinResult::ReentrantRejected;
     }
@@ -51,7 +51,7 @@ ExternalJoinResult ExternalCpuJoinPool::RunAndWait(std::span<const Job> _jobs) {
     // Copy every potentially-throwing job before publishing a batch. Once the
     // pool state changes below, pending_jobs.swap is noexcept and the accepted
     // batch is guaranteed to reach remaining_jobs == 0.
-    std::deque<Job> prepared_jobs(_jobs.begin(), _jobs.end());
+    std::deque<Job> prepared_jobs(jobs.begin(), jobs.end());
 
     std::unique_lock lock(mutex);
     batch_cv.wait(lock, [this] { return !batch_active || !accepting; });

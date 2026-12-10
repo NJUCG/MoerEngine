@@ -25,14 +25,9 @@ class RenderDevice;
 
 struct RHIInitInfo {
     Moer::uint32 max_frame_in_flight = 3;
-    bool     ray_tracing         = false;
+    bool         ray_tracing         = false;
 };
 
-struct RHIInfo {
-    ERHIType rhi_type;
-    Moer::uint32 max_frame_in_flight;
-    bool     ray_tracing;
-};
 struct DeviceInitInfo {
     ERHIType         rhi_type;
     std::string_view name;
@@ -43,13 +38,13 @@ struct DeviceInitInfo {
 namespace Moer::Render {
 
 template<typename T>
-static T ResolveConfigAs(const DeviceInitInfo& _info);
+static T ResolveConfigAs(const DeviceInitInfo& info);
 
 template<typename T>
 struct user_trivial_type {
     //has user defined const expr user_flag
     template<typename U>
-    static auto Test(U* _p) -> decltype(U::user_trival_type, std::true_type{});
+    static auto Test(U* p) -> decltype(U::user_trival_type, std::true_type{});
     static auto Test(...) -> std::false_type;
 
     static constexpr bool value = decltype(Test(static_cast<T*>(nullptr)))::value;
@@ -79,15 +74,6 @@ USER_TRIVIAL_TYPE(float4x4);
 template<typename T>
 static constexpr bool user_trivial_type_v = user_trivial_type<T>::value;
 
-struct DeviceConfig {
-    uint32 b_support_ray_tracing : 1;
-    uint32 b_support_mesh_shader : 1;
-    uint32 b_support_task_shader : 1;
-    uint32 b_support_bindless : 1;
-    uint32 b_support_direct_storage : 1;
-    uint32 b_support_virtual_texture : 1;
-};
-
 // RuntimePlugin用于承载运行时可选插件
 // 旧名字为DeviceExtension，重命名是为了避免和Vulkan API扩展概念混淆
 class RuntimePlugin {
@@ -101,7 +87,7 @@ concept DeviceExt =
 
 class RenderDevice {
 public:
-    RENDER_API static void          Init(DeviceInitInfo&& _info);
+    RENDER_API static void          Init(DeviceInitInfo&& info);
     RENDER_API static void          Dispose();
     RENDER_API static RenderDevice& Get();
     RENDER_API static bool          IsInitialized();
@@ -113,72 +99,63 @@ public:
             NumericType<TElement> || user_trivial_type_v<TElement>
         )
     BufferRef CreateBuffer(
-        std::string_view  _name,
-        uint32            _element_cnt,
-        EBufferUsageFlags _usage,
-        EPixelFormat      _format = PF_UNDEFINED
+        std::string_view  name,
+        uint32            element_cnt,
+        EBufferUsageFlags usage,
+        EPixelFormat      format = PF_UNDEFINED
     ) {
-        return CreateBuffer(_name, _element_cnt, sizeof(TElement), _usage, _format);
+        return CreateBuffer(name, element_cnt, sizeof(TElement), usage, format);
     }
 
     /** Runtime-stride allocation used by resource pools and typed graph allocators. */
-    RENDER_API BufferRef CreateBuffer(std::string_view _name, const BufferInfo& _info);
-
-    RENDER_API BufferRef CreateStagingBuffer(uint64 _byte_size);
+    RENDER_API BufferRef CreateBuffer(std::string_view name, const BufferInfo& info);
 
     RENDER_API TextureRef CreateTexture(
-        Extent2D           _size,
-        EPixelFormat       _format,
-        ETextureUsageFlags _usage,
-        uint32             _mip_cnt    = 1,
-        uint32             _array_size = 1
+        Extent2D           size,
+        EPixelFormat       format,
+        ETextureUsageFlags usage,
+        uint32             mip_cnt    = 1,
+        uint32             array_size = 1
     );
 
     RENDER_API TextureRef CreateTexture(
-        Extent3D           _size,
-        EPixelFormat       _format,
-        ETextureUsageFlags _usage,
-        uint32             _mip_cnt    = 1,
-        uint32             _array_size = 1
+        Extent3D           size,
+        EPixelFormat       format,
+        ETextureUsageFlags usage,
+        uint32             mip_cnt    = 1,
+        uint32             array_size = 1
     );
 
     RENDER_API TextureRef CreateTexture(
-        std::string_view   _name,
-        Extent3D           _size,
-        EPixelFormat       _format,
-        ETextureUsageFlags _usage,
-        uint32             _mip_cnt    = 1,
-        uint32             _array_size = 1
+        std::string_view   name,
+        Extent3D           size,
+        EPixelFormat       format,
+        ETextureUsageFlags usage,
+        uint32             mip_cnt    = 1,
+        uint32             array_size = 1
     );
 
     RENDER_API TextureRef
-    CreateTexture(std::string_view _name, const TextureInfo& _info);
+    CreateTexture(std::string_view name, const TextureInfo& info);
 
     RENDER_API TextureRef CreateCubeMap(
-        std::string_view   _name,
-        Extent2D           _size,
-        EPixelFormat       _format,
-        ETextureUsageFlags _usage,
-        uint32             _mip_cnt = 1
+        std::string_view   name,
+        Extent2D           size,
+        EPixelFormat       format,
+        ETextureUsageFlags usage,
+        uint32             mip_cnt = 1
     );
 
     RENDER_API DepthBufferRef CreateDepthBuffer(
-        std::string_view   _name,
-        Extent2D           _size,
-        EPixelFormat       _format,
-        uint32             _array_size = 1,
-        ETextureUsageFlags _usage      = ETextureUsageFlags::DEPTH_STENCIL_ATTACHMENT
+        std::string_view   name,
+        Extent2D           size,
+        EPixelFormat       format,
+        uint32             array_size = 1,
+        ETextureUsageFlags usage      = ETextureUsageFlags::DEPTH_STENCIL_ATTACHMENT
     );
 
     static constexpr uint32     k_default_bindless_array_size = 5000;
-    RENDER_API BindlessArrayRef CreateBindlessArray(uint32 _max_size = k_default_bindless_array_size);
-
-    // BackBufferInfo GetNextBackBufferInfo(RHIViewport* _viewport);
-
-    // TextureView GetBackBuffer(RHIViewport* _viewport, uint32_t _index);
-
-    // void PresentViewport(RHIViewport* _viewport, RHIFence* _render_end_fence);
-    RENDER_API void FlushPendingDeletes();
+    RENDER_API BindlessArrayRef CreateBindlessArray(uint32 max_size = k_default_bindless_array_size);
 
     RENDER_API const EShaderPlatform GetShaderPlatform() const;
 
@@ -192,21 +169,21 @@ public:
     RENDER_API bool SupportsRaytracingAccelerationStructures() const;
 
     RENDER_API PipelineHandle
-    CreatePipeline(GfxPsoCreateInfo&& _pso_info, PipelineShaderInfo&& _shaders); //gfx
-    RENDER_API PipelineHandle CreatePipeline(PipelineShaderInfo&& _shaders);     //compute
+    CreatePipeline(GfxPsoCreateInfo&& pso_info, PipelineShaderInfo&& shaders); //gfx
+    RENDER_API PipelineHandle CreatePipeline(PipelineShaderInfo&& shaders);     //compute
 
-    RENDER_API CommandQueue& GetCommandQueue(EQueueType _type);
+    RENDER_API CommandQueue& GetCommandQueue(EQueueType type);
 
     RENDER_API CopyQueue& GetCopyQueue();
 
     /** Physical queue/family mapping used by executable render-graph plans. */
     RENDER_API RHIQueueTopology GetQueueTopology() const;
 
-    RENDER_API SwapchainRef CreateSwapchain(const SwapchainCreateInfo& _info);
+    RENDER_API SwapchainRef CreateSwapchain(const SwapchainCreateInfo& info);
 
     RENDER_API FenceRef CreateFence();
 
-    RENDER_API RaytracingGeometryRef CreateRaytracingGeometry(const RaytracingGeometryInfo& _init);
+    RENDER_API RaytracingGeometryRef CreateRaytracingGeometry(const RaytracingGeometryInfo& init);
 
     RENDER_API RaytracingSceneRef CreateRaytracingScene();
 
@@ -222,9 +199,9 @@ public:
     RENDER_API bool IsExtensionCooperativeEnabled() const;
     RENDER_API const CooperativeExtensionInfo& GetCooperativeExtensionInfo() const;
     RENDER_API bool TryConvertCooperativeVectorMatrix(
-        const CooperativeVectorConversionDesc& _desc,
-        std::span<const byte>                  _src_data,
-        std::span<byte>                        _dst_data
+        const CooperativeVectorConversionDesc& desc,
+        std::span<const byte>                  src_data,
+        std::span<byte>                        dst_data
     ) const;
 
     RENDER_API void FlushDebugMessages() const;
@@ -232,18 +209,16 @@ public:
 
 private:
     RENDER_API BufferRef CreateBuffer(
-        std::string_view  _name,
-        uint32            _element_cnt,
-        uint32            _stride,
-        EBufferUsageFlags _usage,
-        EPixelFormat      _format
+        std::string_view  name,
+        uint32            element_cnt,
+        uint32            stride,
+        EBufferUsageFlags usage,
+        EPixelFormat      format
     );
 
     RenderDevice() = default;
     UniquePtr<Impl> impl;
     ERHIType        rhi_type;
-
-    DeviceConfig config;
 };
 
 class RENDER_API GPUCapturer {
@@ -255,11 +230,8 @@ public:
     virtual void End() = 0;
 };
 
-#ifdef PLATFORM_WINDOWS                                // && ENABLE_D3D12
+#ifdef PLATFORM_WINDOWS
 RENDER_API UniquePtr<GPUCapturer> CreatePIXCapturer(); // call this before create device
-//// not sure add this directly into RenderDevice
-//RENDER_API void BeginCapture(GPUCapturer* capturer, const std::filesystem::path& outputFilename) {capturer->Begin(outputFilename); }
-//RENDER_API void EndCapture(GPUCapturer* capturer) { capturer->End(); }
 #endif
 }; // namespace Moer::Render
 
@@ -275,11 +247,11 @@ public:
 template<typename TaskNameType, typename Funtion>
 class RenderThreadTaskType : public RenderThreadTask {
 public:
-    RenderThreadTaskType(Funtion&& _func) : funtion(std::forward<Funtion>(_func)) {}
+    RenderThreadTaskType(Funtion&& func) : funtion(std::forward<Funtion>(func)) {}
     static EThread::Type GetPreferredThread() {
         return EThread::ERenderThread;
     }
-    void Fire(EThread::Type _thread, const GraphEventRef& _my_completion_graph_event) {
+    void Fire(EThread::Type thread, const GraphEventRef& my_completion_graph_event) {
         //TODO: profiler here
         funtion();
     }
@@ -303,16 +275,16 @@ struct UndefinedRenderTaskName {
  * @return FORCEINLINE
  */
 template<typename Funtion, typename TaskNameType = UndefinedRenderTaskName>
-FORCEINLINE void EnqueueRenderTask(Funtion&& _func) {
+FORCEINLINE void EnqueueRenderTask(Funtion&& func) {
     using StoredFunction  = std::decay_t<Funtion>;
     using TRenderTaskType = RenderThreadTaskType<TaskNameType, StoredFunction>;
     if (Moer::IsCurrentlyRenderThread()) {
-        TRenderTaskType task(StoredFunction(std::forward<Funtion>(_func)));
+        TRenderTaskType task(StoredFunction(std::forward<Funtion>(func)));
         task.Fire(EThread::EMainThread, nullptr);
         return;
     }
 
-    GraphTask<TRenderTaskType>::Create(StoredFunction(std::forward<Funtion>(_func)))
+    GraphTask<TRenderTaskType>::Create(StoredFunction(std::forward<Funtion>(func)))
         .Dispatch(EThread::ERenderThread);
 }
 #endif

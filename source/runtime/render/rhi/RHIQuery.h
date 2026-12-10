@@ -74,11 +74,11 @@ public:
     // thread that can publish another result. Terminal results remain readable.
     // Wait/WaitFor/Get throw std::logic_error for a pending query on those threads.
     void               Wait() const;
-    [[nodiscard]] bool WaitFor(std::chrono::nanoseconds _timeout) const;
+    [[nodiscard]] bool WaitFor(std::chrono::nanoseconds timeout) const;
 
     template<typename Rep, typename Period>
-    [[nodiscard]] bool WaitFor(std::chrono::duration<Rep, Period> _timeout) const {
-        return WaitFor(std::chrono::duration_cast<std::chrono::nanoseconds>(_timeout));
+    [[nodiscard]] bool WaitFor(std::chrono::duration<Rep, Period> timeout) const {
+        return WaitFor(std::chrono::duration_cast<std::chrono::nanoseconds>(timeout));
     }
 
     [[nodiscard]] QueryResult Get() const;
@@ -87,30 +87,30 @@ public:
     // Every successfully registered callback is invoked exactly once. User
     // callback exceptions are contained and never escape the resolver or this
     // function.
-    void Then(Callback _callback) const;
+    void Then(Callback callback) const;
 
 private:
-    explicit QueryFuture(std::shared_ptr<SharedState> _state) noexcept;
+    explicit QueryFuture(std::shared_ptr<SharedState> state) noexcept;
 
     static QueryFuture Create(
-        QueryKind        _kind,
-        uint64           _query_id,
-        std::string_view _name
+        QueryKind        kind,
+        uint64           query_id,
+        std::string_view name
     );
 
     bool PublishTimestamp(
-        const TimestampQueryResult& _result,
-        uint64                      _notification_owner
+        const TimestampQueryResult& result,
+        uint64                      notification_owner
     ) const noexcept;
     bool PublishOcclusion(
-        const OcclusionQueryResult& _result,
-        uint64                      _notification_owner
+        const OcclusionQueryResult& result,
+        uint64                      notification_owner
     ) const noexcept;
     bool PublishError(
-        std::string_view _reason,
-        uint64           _notification_owner
+        std::string_view reason,
+        uint64           notification_owner
     ) const noexcept;
-    void NotifyTerminal(uint64 _notification_owner) const noexcept;
+    void NotifyTerminal(uint64 notification_owner) const noexcept;
 
     std::shared_ptr<SharedState> state_{};
 
@@ -131,30 +131,30 @@ public:
     [[nodiscard]] const std::string& Name() const noexcept;
     [[nodiscard]] QueryFuture GetFuture() const noexcept;
 
-    void Then(QueryFuture::Callback _callback) const;
+    void Then(QueryFuture::Callback callback) const;
 
 private:
     QueryToken(
-        uint64           _id,
-        QueryKind        _kind,
-        uint64           _owner_id,
-        std::string_view _name
+        uint64           id,
+        QueryKind        kind,
+        uint64           owner_id,
+        std::string_view name
     );
 
     [[nodiscard]] uint64 OwnerId() const noexcept;
     bool                 PublishTimestamp(
-        const TimestampQueryResult& _result,
-        uint64                      _notification_owner
+        const TimestampQueryResult& result,
+        uint64                      notification_owner
     ) const noexcept;
     bool PublishOcclusion(
-        const OcclusionQueryResult& _result,
-        uint64                      _notification_owner
+        const OcclusionQueryResult& result,
+        uint64                      notification_owner
     ) const noexcept;
     bool PublishErrorIfPending(
-        std::string_view _reason,
-        uint64           _notification_owner
+        std::string_view reason,
+        uint64           notification_owner
     ) const noexcept;
-    void NotifyTerminal(uint64 _notification_owner) const noexcept;
+    void NotifyTerminal(uint64 notification_owner) const noexcept;
 
     uint64                             id_{0};
     QueryKind     kind_{QueryKind::Timestamp};
@@ -179,8 +179,8 @@ public:
     }
 
 private:
-    explicit QueryPublishBatch(uint64 _notification_owner) noexcept :
-        notification_owner_(_notification_owner) {}
+    explicit QueryPublishBatch(uint64 notification_owner) noexcept :
+        notification_owner_(notification_owner) {}
 
     uint64 notification_owner_{0};
 
@@ -198,16 +198,16 @@ public:
 
     // Single-token convenience APIs publish and notify immediately.
     static bool ResolveTimestamp(
-        const QueryToken&           _token,
-        const TimestampQueryResult& _result
+        const QueryToken&           token,
+        const TimestampQueryResult& result
     ) noexcept;
     static bool ResolveOcclusion(
-        const QueryToken&           _token,
-        const OcclusionQueryResult& _result
+        const QueryToken&           token,
+        const OcclusionQueryResult& result
     ) noexcept;
     static bool ResolveErrorIfPending(
-        const QueryToken& _token,
-        std::string_view  _reason
+        const QueryToken& token,
+        std::string_view  reason
     ) noexcept;
 
     // Batch owners use a two-phase transition: publish every result first,
@@ -215,36 +215,36 @@ public:
     // query in the same completion/cancellation transaction while it is still
     // Pending.
     static bool PublishTimestamp(
-        const QueryToken&           _token,
-        const TimestampQueryResult& _result,
-        QueryPublishBatch           _batch
+        const QueryToken&           token,
+        const TimestampQueryResult& result,
+        QueryPublishBatch           batch
     ) noexcept;
     static bool PublishOcclusion(
-        const QueryToken&           _token,
-        const OcclusionQueryResult& _result,
-        QueryPublishBatch           _batch
+        const QueryToken&           token,
+        const OcclusionQueryResult& result,
+        QueryPublishBatch           batch
     ) noexcept;
     static bool PublishErrorIfPending(
-        const QueryToken& _token,
-        std::string_view  _reason,
-        QueryPublishBatch _batch
+        const QueryToken& token,
+        std::string_view  reason,
+        QueryPublishBatch batch
     ) noexcept;
     static void NotifyTerminal(
-        const QueryToken& _token,
-        QueryPublishBatch _batch
+        const QueryToken& token,
+        QueryPublishBatch batch
     ) noexcept;
     static void PublishErrorsIfPending(
-        std::span<const QueryToken> _tokens,
-        std::string_view            _reason,
-        QueryPublishBatch           _batch
+        std::span<const QueryToken> tokens,
+        std::string_view            reason,
+        QueryPublishBatch           batch
     ) noexcept;
     static void NotifyTerminals(
-        std::span<const QueryToken> _tokens,
-        QueryPublishBatch           _batch
+        std::span<const QueryToken> tokens,
+        QueryPublishBatch           batch
     ) noexcept;
     static void ResolveErrorsIfPending(
-        std::span<const QueryToken> _tokens,
-        std::string_view            _reason
+        std::span<const QueryToken> tokens,
+        std::string_view            reason
     ) noexcept;
 };
 
@@ -271,17 +271,17 @@ public:
     // cancellation thread. Error publication does not complete the recording
     // gate or transfer CommandList ownership; the producer/graph remains the
     // sole mutable owner until every producer and commit gate is terminal.
-    bool Cancel(std::string_view _reason = "query generation was cancelled") const noexcept;
+    bool Cancel(std::string_view reason = "query generation was cancelled") const noexcept;
 
     // Cross-source rejection uses the same two-phase transaction as native
     // completion: publish every cancellation first, then release callbacks for
     // every source. These transaction calls are internal ownership seams;
     // Cancel() deliberately performs only the publish phase.
     bool PublishCancellation(
-        std::string_view _reason,
-        QueryPublishBatch _batch
+        std::string_view reason,
+        QueryPublishBatch batch
     ) const noexcept;
-    void NotifyCancellation(QueryPublishBatch _batch) const noexcept;
+    void NotifyCancellation(QueryPublishBatch batch) const noexcept;
 
     // Used by the owning CommandList after an opaque shutdown cancellation.
     // Shutdown may publish Error without running callbacks while the producer
@@ -297,11 +297,11 @@ private:
     // caller must retain that token set and use the returned batch when it
     // eventually releases terminal callbacks.
     [[nodiscard]] QueryPublishBatch TakePublishedCancellationBatch(
-        Array<QueryToken>& _tokens
+        Array<QueryToken>& tokens
     ) const noexcept;
 
     explicit QueryCancellationView(
-        std::shared_ptr<QueryCancellationState> _state
+        std::shared_ptr<QueryCancellationState> state
     ) noexcept;
 
     std::shared_ptr<QueryCancellationState> state_{};
@@ -324,7 +324,7 @@ public:
 
     [[nodiscard]] QueryCancellationView GetView() const noexcept;
     [[nodiscard]] bool IsCancelled() const noexcept;
-    void Register(const QueryToken& _token) const;
+    void Register(const QueryToken& token) const;
 
 private:
     std::shared_ptr<QueryCancellationState> state_{};

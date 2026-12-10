@@ -46,7 +46,7 @@ TextureView::TextureView(Texture* _texture) :
     num_array(_texture->GetNumArray()),
     num_mips(1),
     format(_texture->GetFormat()) {}
-TextureView::TextureView(TextureRef _texture_ref) : TextureView(_texture_ref.Get()) {}
+TextureView::TextureView(TextureRef texture_ref) : TextureView(texture_ref.Get()) {}
 TextureView::TextureView(Texture* _tex, EPixelFormat _fmt, uint8 _mip_level, uint8 _mip_cnt) :
     texture(_tex),
     format(_fmt),
@@ -66,12 +66,12 @@ TextureView TextureView::Slice(uint32 layer, uint32 count) const {
     return copy;
 }
 
-TextureView Texture::GetView(uint8 _mip_level, uint8 _mip_cnt) {
-    return TextureView(this, this->GetFormat(), _mip_level, _mip_cnt);
+TextureView Texture::GetView(uint8 mip_level, uint8 mip_cnt) {
+    return TextureView(this, this->GetFormat(), mip_level, mip_cnt);
 }
 
-TextureView Texture::GetView(EPixelFormat _format, uint8 _mip_level, uint8 _mip_cnt) {
-    return TextureView(this, _format, _mip_level, _mip_cnt);
+TextureView Texture::GetView(EPixelFormat format, uint8 mip_level, uint8 mip_cnt) {
+    return TextureView(this, format, mip_level, mip_cnt);
 }
 
 BufferView::BufferView(Buffer* _buffer, EPixelFormat _fmt) :
@@ -80,30 +80,30 @@ BufferView::BufferView(Buffer* _buffer, EPixelFormat _fmt) :
     num_elements(_buffer->GetNumElement()),
     stride(_buffer->GetStride()),
     format(_fmt) {}
-BufferView Buffer::GetView(uint64 _byte_offset, uint64 _byte_size) {
-    if (_byte_size == UINT64_MAX && _byte_offset == 0) {
+BufferView Buffer::GetView(uint64 byte_offset, uint64 byte_size) {
+    if (byte_size == UINT64_MAX && byte_offset == 0) {
         return BufferView(this, info.format);
     }
-    _byte_size = std::min(_byte_size, GetByteSize() - _byte_offset);
-    return BufferView(this, _byte_offset, _byte_size / GetStride(), GetStride(), info.format);
+    byte_size = std::min(byte_size, GetByteSize() - byte_offset);
+    return BufferView(this, byte_offset, byte_size / GetStride(), GetStride(), info.format);
 }
 
-BufferView Buffer::GetView(EPixelFormat _fmt, uint64 _byte_offset, uint64 _byte_size) {
-    if (_byte_size == UINT64_MAX && _byte_offset == 0) {
-        return BufferView(this, _fmt);
+BufferView Buffer::GetView(EPixelFormat fmt, uint64 byte_offset, uint64 byte_size) {
+    if (byte_size == UINT64_MAX && byte_offset == 0) {
+        return BufferView(this, fmt);
     }
-    _byte_size = std::min(_byte_size, GetByteSize() - _byte_offset);
-    return BufferView(this, _byte_offset, _byte_size / GetStride(), GetStride(), _fmt);
+    byte_size = std::min(byte_size, GetByteSize() - byte_offset);
+    return BufferView(this, byte_offset, byte_size / GetStride(), GetStride(), fmt);
 }
 
 BindlessArray::BindlessArray() : RHIResource(RRT_BINDLESS_ARRAY) {};
 
-RaytracingInstance& RaytracingScene::GetInstance(uint32 _array_idx) {
-    return instances[_array_idx];
+RaytracingInstance& RaytracingScene::GetInstance(uint32 array_idx) {
+    return instances[array_idx];
 }
 
-const RaytracingInstance& RaytracingScene::GetInstance(uint32 _array_idx) const {
-    return instances[_array_idx];
+const RaytracingInstance& RaytracingScene::GetInstance(uint32 array_idx) const {
+    return instances[array_idx];
 }
 
 uint32 RaytracingScene::GetInstanceCount() const {

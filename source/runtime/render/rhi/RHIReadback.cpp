@@ -24,14 +24,14 @@ ReadbackResult InvalidReadbackResult() {
 }
 
 void InvokeReadbackCallbackNoexcept(
-    const ReadbackFuture::Callback& _callback,
-    const ReadbackResult&           _result
+    const ReadbackFuture::Callback& callback,
+    const ReadbackResult&           result
 ) noexcept {
-    if (!_callback) {
+    if (!callback) {
         return;
     }
     try {
-        _callback(_result);
+        callback(result);
     } catch (...) {
         // A faulty observer must not terminate a Completion/rejection owner.
     }
@@ -40,8 +40,8 @@ void InvokeReadbackCallbackNoexcept(
 } // namespace
 
 struct ReadbackPayloadState {
-    explicit ReadbackPayloadState(std::size_t _byte_size) :
-        bytes(std::make_shared<Array<byte>>(_byte_size)) {}
+    explicit ReadbackPayloadState(std::size_t byte_size) :
+        bytes(std::make_shared<Array<byte>>(byte_size)) {}
 
     mutable std::mutex           mutex{};
     std::condition_variable      cv{};
@@ -52,9 +52,9 @@ struct ReadbackPayloadState {
 
 struct ReadbackProducerLease {
     explicit ReadbackProducerLease(
-        std::weak_ptr<ReadbackPayloadState> _state
+        std::weak_ptr<ReadbackPayloadState> state
     ) noexcept :
-        state(std::move(_state)) {}
+        state(std::move(state)) {}
 
     ~ReadbackProducerLease() {
         const std::shared_ptr<ReadbackPayloadState> payload = state.lock();
@@ -157,14 +157,14 @@ void ReadbackFuture::Wait() const {
 }
 
 bool ReadbackFuture::WaitFor(
-    std::chrono::nanoseconds _timeout
+    std::chrono::nanoseconds timeout
 ) const {
     if (!Valid()) {
         return false;
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + _timeout;
-    if (!completion_.WaitFor(_timeout)) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    if (!completion_.WaitFor(timeout)) {
         return false;
     }
     const std::optional<GpuCompletionResult> completion_result =
@@ -189,7 +189,7 @@ bool ReadbackFuture::WaitFor(
 }
 
 ReadbackResult ReadbackFuture::BuildResult(
-    const GpuCompletionResult& _completion_result
+    const GpuCompletionResult& completion_result
 ) const {
     if (!Valid()) {
         return InvalidReadbackResult();
@@ -199,13 +199,13 @@ ReadbackResult ReadbackFuture::BuildResult(
     result.readback_id = readback_id_;
     result.name        = name_ ? *name_ : std::string{};
 
-    if (_completion_result.status == GpuCompletionStatus::Pending) {
+    if (completion_result.status == GpuCompletionStatus::Pending) {
         result.status = ReadbackStatus::Pending;
         return result;
     }
-    if (_completion_result.status == GpuCompletionStatus::Error) {
+    if (completion_result.status == GpuCompletionStatus::Error) {
         result.status       = ReadbackStatus::Error;
-        result.error_reason = _completion_result.error_reason;
+        result.error_reason = completion_result.error_reason;
         return result;
     }
 
@@ -313,9 +313,9 @@ ReadbackToken::ReadbackToken(
     // a backend failure.
     const std::shared_ptr<ReadbackPayloadState> state = state_;
     completion_.Then(
-        [state](const GpuCompletionResult& _result) noexcept {
+        [state](const GpuCompletionResult& result) noexcept {
             if (!state ||
-                _result.status != GpuCompletionStatus::Ready) {
+                result.status != GpuCompletionStatus::Ready) {
                 return;
             }
 
@@ -367,71 +367,71 @@ ReadbackFuture ReadbackToken::GetFuture() const noexcept {
 }
 
 ReadbackToken ReadbackBackendAccess::Create(
-    uint64              _readback_id,
-    std::size_t         _byte_size,
-    std::string_view    _name,
-    GpuCompletionFuture _completion
+    uint64              readback_id,
+    std::size_t         byte_size,
+    std::string_view    name,
+    GpuCompletionFuture completion
 ) {
-    if (_readback_id == 0 || _byte_size == 0 || !_completion.Valid()) {
+    if (readback_id == 0 || byte_size == 0 || !completion.Valid()) {
         return {};
     }
     return ReadbackToken(
-        _readback_id, _byte_size, _name, std::move(_completion)
+        readback_id, byte_size, name, std::move(completion)
     );
 }
 
 bool ReadbackBackendAccess::MaterializePayload(
-    const ReadbackToken& _token,
-    void*                _context,
-    PayloadWriter        _writer
+    const ReadbackToken& token,
+    void*                context,
+    PayloadWriter        writer
 ) noexcept {
-    if (!_token.Valid() || !_writer) {
+    if (!token.Valid() || !writer) {
         return false;
     }
 
     bool succeeded = false;
     {
-        std::scoped_lock lock(_token.state_->mutex);
-        if (_token.state_->status != ReadbackPayloadStatus::Pending) {
+        std::scoped_lock lock(token.state_->mutex);
+        if (token.state_->status != ReadbackPayloadStatus::Pending) {
             return false;
         }
         try {
-            _writer(
-                _context,
+            writer(
+                context,
                 std::span<byte>(
-                    _token.state_->bytes->data(),
-                    _token.state_->bytes->size()
+                    token.state_->bytes->data(),
+                    token.state_->bytes->size()
                 )
             );
-            _token.state_->status = ReadbackPayloadStatus::Ready;
-            _token.state_->error_reason.clear();
+            token.state_->status = ReadbackPayloadStatus::Ready;
+            token.state_->error_reason.clear();
             succeeded = true;
         } catch (const std::exception& error) {
-            _token.state_->status = ReadbackPayloadStatus::Error;
+            token.state_->status = ReadbackPayloadStatus::Error;
             try {
-                _token.state_->error_reason =
+                token.state_->error_reason =
                     std::string("readback payload materialization failed: ") +
                     error.what();
             } catch (...) {
             }
         } catch (...) {
-            _token.state_->status = ReadbackPayloadStatus::Error;
+            token.state_->status = ReadbackPayloadStatus::Error;
             try {
-                _token.state_->error_reason =
+                token.state_->error_reason =
                     "readback payload materialization failed";
             } catch (...) {
             }
         }
     }
-    _token.state_->cv.notify_all();
+    token.state_->cv.notify_all();
     return succeeded;
 }
 
 bool ReadbackBackendAccess::PublishPayloadErrorIfPending(
-    const ReadbackToken& _token,
+    const ReadbackToken& token,
     std::string_view     _reason
 ) noexcept {
-    if (!_token.Valid()) {
+    if (!token.Valid()) {
         return false;
     }
 
@@ -442,14 +442,14 @@ bool ReadbackBackendAccess::PublishPayloadErrorIfPending(
     }
 
     {
-        std::scoped_lock lock(_token.state_->mutex);
-        if (_token.state_->status != ReadbackPayloadStatus::Pending) {
+        std::scoped_lock lock(token.state_->mutex);
+        if (token.state_->status != ReadbackPayloadStatus::Pending) {
             return false;
         }
-        _token.state_->status       = ReadbackPayloadStatus::Error;
-        _token.state_->error_reason = std::move(reason);
+        token.state_->status       = ReadbackPayloadStatus::Error;
+        token.state_->error_reason = std::move(reason);
     }
-    _token.state_->cv.notify_all();
+    token.state_->cv.notify_all();
     return true;
 }
 

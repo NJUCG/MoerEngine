@@ -12,21 +12,21 @@
 namespace Moer::Render {
 
 void VulkanPipelineState::Destroy() {
-    m_device->EnqueueDeferredRelease(this);
+    device->EnqueueDeferredRelease(this);
 }
 
 VulkanPipelineState::~VulkanPipelineState() {
-    if (m_pipeline_layout) {
-        vkDestroyPipelineLayout(m_device->GetDevice(), m_pipeline_layout, nullptr);
-        m_pipeline_layout = VK_NULL_HANDLE;
+    if (pipeline_layout) {
+        vkDestroyPipelineLayout(device->GetDevice(), pipeline_layout, nullptr);
+        pipeline_layout = VK_NULL_HANDLE;
     }
-    if (m_pipeline) {
-        vkDestroyPipeline(m_device->GetDevice(), m_pipeline, nullptr);
-        m_pipeline = VK_NULL_HANDLE;
+    if (pipeline) {
+        vkDestroyPipeline(device->GetDevice(), pipeline, nullptr);
+        pipeline = VK_NULL_HANDLE;
     }
     for (auto& layout : descriptor_set_layouts) {
         if (layout) {
-            vkDestroyDescriptorSetLayout(m_device->GetDevice(), layout, nullptr);
+            vkDestroyDescriptorSetLayout(device->GetDevice(), layout, nullptr);
             layout = VK_NULL_HANDLE;
         }
     }
@@ -43,7 +43,7 @@ void VulkanPipelineState::CreatePipelineLayout(
     pipeline_layout_info.pushConstantRangeCount = has_push_constants ? 1 : 0;
     pipeline_layout_info.pPushConstantRanges    = has_push_constants ? &*push_constant_range : nullptr;
     VK_CHECK_RESULT(
-        vkCreatePipelineLayout(m_device->GetDevice(), &pipeline_layout_info, nullptr, &m_pipeline_layout)
+        vkCreatePipelineLayout(device->GetDevice(), &pipeline_layout_info, nullptr, &pipeline_layout)
     );
 }
 
@@ -440,8 +440,8 @@ UniquePtr<VulkanPipelineBindingTemplate> VulkanPipelineState::BuildPipelineBindi
     const UnorderedMap<uint32, VulkanDescriptorSetLayoutCreateInfo>& set_layout_infos,
     const std::optional<VkPushConstantRange>&                        push_constant_range
 ) {
-    auto&       device        = *m_device;
-    const auto& caps          = device.GetDescriptorCapabilities();
+    auto&       owner_device  = *device;
+    const auto& caps          = owner_device.GetDescriptorCapabilities();
     bool        requires_sets = false;
 
     for (const auto& [set, layout] : set_layout_infos) {
@@ -450,11 +450,11 @@ UniquePtr<VulkanPipelineBindingTemplate> VulkanPipelineState::BuildPipelineBindi
     }
 
     auto result  = MakeUnique<VulkanPipelineBindingTemplate>();
-    result->mode = SelectVulkanPipelineDescriptorMode(device.GetDescriptorMode(), requires_sets);
+    result->mode = SelectVulkanPipelineDescriptorMode(owner_device.GetDescriptorMode(), requires_sets);
     if (result->mode == VulkanDescriptorMode::Heap) {
         InitializePipelineSetBindings(set_layout_infos, *result);
         InitializeHeapBindings(
-            device,
+            owner_device,
             *result,
             push_constant_range ? push_constant_range->offset + push_constant_range->size : 0
         );
@@ -471,10 +471,10 @@ UniquePtr<VulkanPipelineBindingTemplate> VulkanPipelineState::BuildPipelineBindi
 
     // Sets and Buffer share native layouts. Buffer storage offsets are queried
     // during set-layout creation, then used to complete its binding template.
-    descriptor_set_layouts = CreateDescriptorSetLayouts(device, set_layout_infos, *result);
+    descriptor_set_layouts = CreateDescriptorSetLayouts(owner_device, set_layout_infos, *result);
     CreatePipelineLayout(push_constant_range);
     if (result->mode == VulkanDescriptorMode::Buffer)
-        InitializeDescriptorBufferBindingTemplate(device, *result);
+        InitializeDescriptorBufferBindingTemplate(owner_device, *result);
     return result;
 }
 
@@ -487,7 +487,7 @@ void VulkanPipelineState::InitPipelineLayout(
     binding_template = BuildPipelineBindingTemplate(set_layout_infos, push_constant_range);
 
     auto& result = *binding_template;
-    InitializePushConstantBindingTemplate(m_pipeline_layout, push_constant_range, result);
+    InitializePushConstantBindingTemplate(pipeline_layout, push_constant_range, result);
     result.push_constants_info.size = user_constant_byte_size;
     result.bindless_index_address   = bindless_index_address;
 }

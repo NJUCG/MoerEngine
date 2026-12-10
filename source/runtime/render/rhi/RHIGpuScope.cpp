@@ -42,14 +42,14 @@ void PauseScopeAdmissionForTesting() noexcept {
 }
 #endif
 
-bool IsManagedQueue(EQueueType _queue) noexcept {
-    return _queue == EQueueType::Graphics ||
-           _queue == EQueueType::Compute ||
-           _queue == EQueueType::Copy;
+bool IsManagedQueue(EQueueType queue) noexcept {
+    return queue == EQueueType::Graphics ||
+           queue == EQueueType::Compute ||
+           queue == EQueueType::Copy;
 }
 
-std::size_t QueueIndex(EQueueType _queue) noexcept {
-    switch (_queue) {
+std::size_t QueueIndex(EQueueType queue) noexcept {
+    switch (queue) {
         case EQueueType::Graphics:
             return 0;
         case EQueueType::Compute:
@@ -64,48 +64,48 @@ std::size_t QueueIndex(EQueueType _queue) noexcept {
 }
 
 bool SameTimestampDomain(
-    const RHIQueueBinding& _lhs,
-    const RHIQueueBinding& _rhs
+    const RHIQueueBinding& lhs,
+    const RHIQueueBinding& rhs
 ) noexcept {
-    return _lhs.available && _rhs.available &&
-           _lhs.native_queue_id == _rhs.native_queue_id &&
-           _lhs.family_id == _rhs.family_id;
+    return lhs.available && rhs.available &&
+           lhs.native_queue_id == rhs.native_queue_id &&
+           lhs.family_id == rhs.family_id;
 }
 
-uint64 TimestampMask(uint32 _valid_bits) noexcept {
-    return _valid_bits == 64 ?
+uint64 TimestampMask(uint32 valid_bits) noexcept {
+    return valid_bits == 64 ?
                std::numeric_limits<uint64>::max() :
-               (uint64{1} << _valid_bits) - 1;
+               (uint64{1} << valid_bits) - 1;
 }
 
 uint64 TimestampDelta(
-    uint64 _begin_tick,
-    uint64 _end_tick,
-    uint32 _valid_bits
+    uint64 begin_tick,
+    uint64 end_tick,
+    uint32 valid_bits
 ) noexcept {
-    return (_end_tick - _begin_tick) & TimestampMask(_valid_bits);
+    return (end_tick - begin_tick) & TimestampMask(valid_bits);
 }
 
-bool NearlyEqualDuration(double _lhs, double _rhs) noexcept {
-    if (!std::isfinite(_lhs) || !std::isfinite(_rhs)) {
+bool NearlyEqualDuration(double lhs, double rhs) noexcept {
+    if (!std::isfinite(lhs) || !std::isfinite(rhs)) {
         return false;
     }
     const double tolerance = std::max(
         1.0e-6,
-        std::max(std::abs(_lhs), std::abs(_rhs)) * 1.0e-9
+        std::max(std::abs(lhs), std::abs(rhs)) * 1.0e-9
     );
-    return std::abs(_lhs - _rhs) <= tolerance;
+    return std::abs(lhs - rhs) <= tolerance;
 }
 
 void UpdateHighWater(
-    std::atomic<uint64>& _high_water,
-    uint64               _value
+    std::atomic<uint64>& high_water,
+    uint64               value
 ) noexcept {
-    uint64 observed = _high_water.load(std::memory_order_relaxed);
-    while (observed < _value &&
-           !_high_water.compare_exchange_weak(
+    uint64 observed = high_water.load(std::memory_order_relaxed);
+    while (observed < value &&
+           !high_water.compare_exchange_weak(
                observed,
-               _value,
+               value,
                std::memory_order_relaxed,
                std::memory_order_relaxed
            )) {
@@ -113,17 +113,17 @@ void UpdateHighWater(
 }
 
 void AssignBoundedNoexcept(
-    std::string&      _destination,
-    std::string_view  _source,
-    std::size_t       _max_bytes
+    std::string&      destination,
+    std::string_view  source,
+    std::size_t       max_bytes
 ) noexcept {
     try {
-        _destination.assign(
-            _source.data(),
-            std::min(_source.size(), _max_bytes)
+        destination.assign(
+            source.data(),
+            std::min(source.size(), max_bytes)
         );
     } catch (...) {
-        _destination.clear();
+        destination.clear();
     }
 }
 
@@ -200,18 +200,18 @@ struct StreamState : std::enable_shared_from_this<StreamState> {
         frame_order(_config.max_resident_frames, 0) {}
 
     bool TryReserveScope(
-        const std::shared_ptr<FrameState>& _frame
+        const std::shared_ptr<FrameState>& frame
     ) noexcept;
     bool ContainsFrame(
-        const std::shared_ptr<FrameState>& _frame
+        const std::shared_ptr<FrameState>& frame
     ) const noexcept;
     void ReleaseScopeReservation() noexcept;
     void MarkFrameReady(
-        const std::shared_ptr<FrameState>& _frame
+        const std::shared_ptr<FrameState>& frame
     ) noexcept;
     void CancelFrameReservation(
-        std::size_t _slot,
-        uint64      _frame_id
+        std::size_t slot,
+        uint64      frame_id
     ) noexcept;
 
     GpuScopeStreamConfig config{};
@@ -252,16 +252,16 @@ struct FrameState : std::enable_shared_from_this<FrameState> {
     }
 
     GpuScopeCompletionTicket TryBeginScope(
-        const std::shared_ptr<RecorderState>& _recorder,
-        std::string_view                      _name,
-        uint64                                _parent_scope_id,
-        uint32                                _depth
+        const std::shared_ptr<RecorderState>& recorder,
+        std::string_view                      name,
+        uint64                                parent_scope_id,
+        uint32                                depth
     ) noexcept;
     void ResolveScope(
-        uint32             _slot,
-        uint64             _scope_id,
-        const QueryResult* _result,
-        std::string_view   _forced_error
+        uint32             slot,
+        uint64             scope_id,
+        const QueryResult* result,
+        std::string_view   forced_error
     ) noexcept;
     bool Seal() noexcept;
     ResolvedGpuScopeFrame Materialize() const;
@@ -322,12 +322,12 @@ struct RecorderState {
 };
 
 bool StreamState::TryReserveScope(
-    const std::shared_ptr<FrameState>& _frame
+    const std::shared_ptr<FrameState>& frame
 ) noexcept {
     std::scoped_lock lock(mutex);
-    if (!accepting || !_frame ||
-        _frame->stream_slot >= frame_slots.size() ||
-        frame_slots[_frame->stream_slot].get() != _frame.get() ||
+    if (!accepting || !frame ||
+        frame->stream_slot >= frame_slots.size() ||
+        frame_slots[frame->stream_slot].get() != frame.get() ||
         resident_scope_count >= config.max_resident_scopes) {
         counters.scopes_dropped_resident_full.fetch_add(
             1, std::memory_order_relaxed
@@ -343,12 +343,12 @@ bool StreamState::TryReserveScope(
 }
 
 bool StreamState::ContainsFrame(
-    const std::shared_ptr<FrameState>& _frame
+    const std::shared_ptr<FrameState>& frame
 ) const noexcept {
     std::scoped_lock lock(mutex);
-    return accepting && _frame &&
-           _frame->stream_slot < frame_slots.size() &&
-           frame_slots[_frame->stream_slot].get() == _frame.get();
+    return accepting && frame &&
+           frame->stream_slot < frame_slots.size() &&
+           frame_slots[frame->stream_slot].get() == frame.get();
 }
 
 void StreamState::ReleaseScopeReservation() noexcept {
@@ -359,17 +359,17 @@ void StreamState::ReleaseScopeReservation() noexcept {
 }
 
 void StreamState::MarkFrameReady(
-    const std::shared_ptr<FrameState>& _frame
+    const std::shared_ptr<FrameState>& frame
 ) noexcept {
     std::scoped_lock lock(mutex);
-    if (!accepting || !_frame ||
-        _frame->stream_slot >= frame_slots.size() ||
-        frame_slots[_frame->stream_slot].get() != _frame.get() ||
-        ready_flags[_frame->stream_slot]) {
+    if (!accepting || !frame ||
+        frame->stream_slot >= frame_slots.size() ||
+        frame_slots[frame->stream_slot].get() != frame.get() ||
+        ready_flags[frame->stream_slot]) {
         return;
     }
 
-    ready_flags[_frame->stream_slot] = true;
+    ready_flags[frame->stream_slot] = true;
     if (pending_count != 0) {
         --pending_count;
     }
@@ -382,13 +382,13 @@ void StreamState::MarkFrameReady(
 }
 
 void StreamState::CancelFrameReservation(
-    std::size_t _slot,
-    uint64      _frame_id
+    std::size_t slot,
+    uint64      frame_id
 ) noexcept {
     std::scoped_lock lock(mutex);
-    if (_slot >= frame_reservations.size() ||
-        !frame_reservations[_slot] ||
-        reserved_frame_ids[_slot] != _frame_id) {
+    if (slot >= frame_reservations.size() ||
+        !frame_reservations[slot] ||
+        reserved_frame_ids[slot] != frame_id) {
         return;
     }
 
@@ -396,7 +396,7 @@ void StreamState::CancelFrameReservation(
     for (std::size_t offset = 0; offset < order_count; ++offset) {
         const std::size_t order_index =
             (order_head + offset) % frame_order.size();
-        if (frame_order[order_index] == _slot) {
+        if (frame_order[order_index] == slot) {
             order_offset = offset;
             break;
         }
@@ -415,9 +415,9 @@ void StreamState::CancelFrameReservation(
         frame_order[destination] = frame_order[source];
     }
 
-    frame_reservations[_slot] = false;
-    reserved_frame_ids[_slot] = 0;
-    ready_flags[_slot] = false;
+    frame_reservations[slot] = false;
+    reserved_frame_ids[slot] = 0;
+    ready_flags[slot] = false;
     --order_count;
     order_tail = (order_head + order_count) % frame_order.size();
     if (pending_count != 0) {
@@ -426,13 +426,13 @@ void StreamState::CancelFrameReservation(
 }
 
 GpuScopeCompletionTicket FrameState::TryBeginScope(
-    const std::shared_ptr<RecorderState>& _recorder,
-    std::string_view                      _name,
-    uint64                                _parent_scope_id,
-    uint32                                _depth
+    const std::shared_ptr<RecorderState>& recorder,
+    std::string_view                      name,
+    uint64                                parent_scope_id,
+    uint32                                depth
 ) noexcept {
     const std::shared_ptr<StreamState> owner = stream.lock();
-    if (!owner || !_recorder || _recorder->frame.get() != this) {
+    if (!owner || !recorder || recorder->frame.get() != this) {
         return {};
     }
 
@@ -452,14 +452,14 @@ GpuScopeCompletionTicket FrameState::TryBeginScope(
         }
     } admission_guard{this};
 
-    if (_name.size() > max_scope_name_bytes) {
+    if (name.size() > max_scope_name_bytes) {
         owner->counters.scopes_dropped_name_too_large.fetch_add(
             1, std::memory_order_relaxed
         );
         RecordDroppedScopeDuringAdmission();
         return {};
     }
-    if (_depth > max_scope_depth) {
+    if (depth > max_scope_depth) {
         owner->counters.scopes_dropped_invalid_hierarchy.fetch_add(
             1, std::memory_order_relaxed
         );
@@ -477,7 +477,7 @@ GpuScopeCompletionTicket FrameState::TryBeginScope(
 
     ScopeSlot candidate{};
     try {
-        candidate.name.assign(_name);
+        candidate.name.assign(name);
     } catch (...) {
         owner->ReleaseScopeReservation();
         owner->counters.scopes_dropped_resource_exhaustion.fetch_add(
@@ -503,12 +503,12 @@ GpuScopeCompletionTicket FrameState::TryBeginScope(
             );
         } else {
             const ScopeSlot* parent = nullptr;
-            if (_parent_scope_id != 0) {
+            if (parent_scope_id != 0) {
                 const auto parent_it = std::find_if(
                     scopes.begin(),
                     scopes.end(),
-                    [_parent_scope_id](const ScopeSlot& _slot) {
-                        return _slot.scope_id == _parent_scope_id;
+                    [parent_scope_id](const ScopeSlot& slot) {
+                        return slot.scope_id == parent_scope_id;
                     }
                 );
                 if (parent_it != scopes.end()) {
@@ -517,12 +517,12 @@ GpuScopeCompletionTicket FrameState::TryBeginScope(
             }
 
             const bool root_shape =
-                _parent_scope_id == 0 && _depth == 0;
+                parent_scope_id == 0 && depth == 0;
             const bool child_shape =
                 parent != nullptr &&
-                parent->queue_binding == _recorder->queue_binding &&
-                parent->source_order == _recorder->source_order &&
-                _depth == parent->depth + 1;
+                parent->queue_binding == recorder->queue_binding &&
+                parent->source_order == recorder->source_order &&
+                depth == parent->depth + 1;
             if (!root_shape && !child_shape) {
                 ++dropped_scope_count;
                 release_reservation = true;
@@ -535,14 +535,14 @@ GpuScopeCompletionTicket FrameState::TryBeginScope(
                     scope_id = next_scope_id++;
                 }
                 candidate.scope_id = scope_id;
-                candidate.parent_scope_id = _parent_scope_id;
-                candidate.source_order = _recorder->source_order;
+                candidate.parent_scope_id = parent_scope_id;
+                candidate.source_order = recorder->source_order;
                 candidate.local_order =
-                    _recorder->next_local_order.fetch_add(
+                    recorder->next_local_order.fetch_add(
                         1, std::memory_order_relaxed
                     );
-                candidate.depth = _depth;
-                candidate.queue_binding = _recorder->queue_binding;
+                candidate.depth = depth;
+                candidate.queue_binding = recorder->queue_binding;
                 slot_index              = static_cast<uint32>(scopes.size());
                 try {
                     scopes.emplace_back(std::move(candidate));
@@ -596,9 +596,9 @@ void FrameState::FinishAdmission() noexcept {
 
 void FrameState::ResolveScope(
     uint32             _slot,
-    uint64             _scope_id,
-    const QueryResult* _result,
-    std::string_view   _forced_error
+    uint64             scope_id,
+    const QueryResult* result,
+    std::string_view   forced_error
 ) noexcept {
     bool ready_frame = false;
     bool ready_scope = false;
@@ -608,39 +608,39 @@ void FrameState::ResolveScope(
             return;
         }
         ScopeSlot& slot = scopes[_slot];
-        if (slot.scope_id != _scope_id || slot.terminal) {
+        if (slot.scope_id != scope_id || slot.terminal) {
             return;
         }
 
         slot.terminal = true;
         ++terminal_scope_count;
-        if (_result != nullptr) {
-            slot.query_id = _result->query_id;
+        if (result != nullptr) {
+            slot.query_id = result->query_id;
         }
 
-        const auto set_error = [&](std::string_view _reason) {
+        const auto set_error = [&](std::string_view reason) {
             slot.status = GpuScopeTerminalStatus::Error;
             AssignBoundedNoexcept(
                 slot.error_reason,
-                _reason,
+                reason,
                 max_error_reason_bytes
             );
             ++error_scope_count;
         };
 
-        if (!_forced_error.empty()) {
-            set_error(_forced_error);
-        } else if (_result == nullptr ||
-                   _result->status != QueryStatus::Ready ||
-                   _result->kind != QueryKind::Timestamp) {
+        if (!forced_error.empty()) {
+            set_error(forced_error);
+        } else if (result == nullptr ||
+                   result->status != QueryStatus::Ready ||
+                   result->kind != QueryKind::Timestamp) {
             const std::string_view reason =
-                _result != nullptr && !_result->error_reason.empty() ?
-                    std::string_view(_result->error_reason) :
+                result != nullptr && !result->error_reason.empty() ?
+                    std::string_view(result->error_reason) :
                     std::string_view("GPU scope query did not resolve Ready");
             set_error(reason);
         } else {
             const auto* timestamp =
-                std::get_if<TimestampQueryResult>(&_result->payload);
+                std::get_if<TimestampQueryResult>(&result->payload);
             bool payload_valid =
                 timestamp != nullptr &&
                 timestamp->valid_bits != 0 &&
@@ -667,7 +667,7 @@ void FrameState::ResolveScope(
                 set_error("GPU scope timestamp payload is invalid");
             } else {
                 slot.status = GpuScopeTerminalStatus::Ready;
-                slot.query_id = _result->query_id;
+                slot.query_id = result->query_id;
                 slot.begin_tick = timestamp->begin_tick;
                 slot.end_tick = timestamp->end_tick;
                 slot.valid_bits = timestamp->valid_bits;
@@ -964,12 +964,12 @@ ResolvedGpuScopeFrame FrameState::Materialize() const {
     const bool exclusive_trustworthy =
         structure_valid && dropped == 0 && errors == 0;
     const auto materialize =
-        [&](const auto& self, std::size_t _node_index) -> GpuScopeNode {
-        GpuScopeNode node = arena[_node_index].node;
-        node.children.reserve(arena[_node_index].children.size());
+        [&](const auto& self, std::size_t node_index) -> GpuScopeNode {
+        GpuScopeNode node = arena[node_index].node;
+        node.children.reserve(arena[node_index].children.size());
         double child_duration = 0.0;
         for (std::size_t child_index :
-             arena[_node_index].children) {
+             arena[node_index].children) {
             GpuScopeNode child = self(self, child_index);
             if (exclusive_trustworthy &&
                 child.status == GpuScopeTerminalStatus::Ready &&
@@ -1023,32 +1023,32 @@ uint64 GpuScopeCompletionTicket::ScopeId() const noexcept {
 }
 
 void GpuScopeCompletionTicket::Resolve(
-    const QueryResult& _result
+    const QueryResult& result
 ) const noexcept {
     if (frame_) {
-        frame_->ResolveScope(slot_, scope_id_, &_result, {});
+        frame_->ResolveScope(slot_, scope_id_, &result, {});
     }
 }
 
 void GpuScopeCompletionTicket::Fail(
-    std::string_view _reason
+    std::string_view reason
 ) const noexcept {
     if (frame_) {
         frame_->ResolveScope(
             slot_,
             scope_id_,
             nullptr,
-            _reason.empty() ?
+            reason.empty() ?
                 std::string_view("GPU scope recording failed") :
-                _reason
+                reason
         );
     }
 }
 
 GpuScopeRecorder::GpuScopeRecorder(
-    std::shared_ptr<GpuScopeDetail::RecorderState> _state
+    std::shared_ptr<GpuScopeDetail::RecorderState> state
 ) noexcept :
-    state_(std::move(_state)) {}
+    state_(std::move(state)) {}
 
 bool GpuScopeRecorder::Valid() const noexcept {
     if (state_ == nullptr || state_->frame == nullptr) {
@@ -1094,15 +1094,15 @@ RHIQueueBinding GpuScopeRecorder::BoundQueueBinding() const noexcept {
 }
 
 GpuScopeCompletionTicket GpuScopeRecorder::TryBeginScope(
-    std::string_view _name,
-    uint64           _parent_scope_id,
-    uint32           _depth
+    std::string_view name,
+    uint64           parent_scope_id,
+    uint32           depth
 ) const noexcept {
     if (!Valid()) {
         return {};
     }
     return state_->frame->TryBeginScope(
-        state_, _name, _parent_scope_id, _depth
+        state_, name, parent_scope_id, depth
     );
 }
 
@@ -1135,9 +1135,9 @@ void GpuScopeRecorder::RecordSuppressedScope() const noexcept {
 }
 
 GpuScopeFrameHandle::GpuScopeFrameHandle(
-    std::shared_ptr<GpuScopeDetail::FrameState> _state
+    std::shared_ptr<GpuScopeDetail::FrameState> state
 ) noexcept :
-    state_(std::move(_state)) {}
+    state_(std::move(state)) {}
 
 bool GpuScopeFrameHandle::Valid() const noexcept {
     if (!state_) {
@@ -1153,12 +1153,12 @@ uint64 GpuScopeFrameHandle::FrameId() const noexcept {
 }
 
 GpuScopeRecorder GpuScopeFrameHandle::CreateRecorder(
-    RHIQueueBinding _queue_binding,
-    uint64          _source_order
+    RHIQueueBinding queue_binding,
+    uint64          source_order
 ) const noexcept {
     if (!state_ ||
-        !GpuScopeDetail::IsManagedQueue(_queue_binding.queue) ||
-        !_queue_binding.available) {
+        !GpuScopeDetail::IsManagedQueue(queue_binding.queue) ||
+        !queue_binding.available) {
         return {};
     }
     const std::shared_ptr<GpuScopeDetail::StreamState> owner =
@@ -1173,7 +1173,7 @@ GpuScopeRecorder GpuScopeFrameHandle::CreateRecorder(
     std::shared_ptr<GpuScopeDetail::RecorderState> recorder{};
     try {
         recorder = std::make_shared<GpuScopeDetail::RecorderState>(
-            state_, _queue_binding, _source_order
+            state_, queue_binding, source_order
         );
     } catch (...) {
         owner->counters.sources_dropped_capacity.fetch_add(
@@ -1199,9 +1199,9 @@ GpuScopeRecorder GpuScopeFrameHandle::CreateRecorder(
         const bool duplicate = std::any_of(
             state_->sources.begin(),
             state_->sources.end(),
-            [&](const GpuScopeDetail::SourceKey& _source) {
-                return _source.queue_binding == _queue_binding &&
-                       _source.source_order == _source_order;
+            [&](const GpuScopeDetail::SourceKey& source) {
+                return source.queue_binding == queue_binding &&
+                       source.source_order == source_order;
             }
         );
         if (duplicate) {
@@ -1213,8 +1213,8 @@ GpuScopeRecorder GpuScopeFrameHandle::CreateRecorder(
         try {
             state_->sources.emplace_back(
                 GpuScopeDetail::SourceKey{
-                    .queue_binding = _queue_binding,
-                    .source_order = _source_order,
+                    .queue_binding = queue_binding,
+                    .source_order = source_order,
                 }
             );
         } catch (...) {
@@ -1232,25 +1232,25 @@ GpuScopeRecorder GpuScopeFrameHandle::CreateRecorder(
 }
 
 GpuScopeStream::GpuScopeStream(
-    const GpuScopeStreamConfig& _config
+    const GpuScopeStreamConfig& config
 ) {
-    if (_config.max_resident_frames == 0 ||
-        _config.max_pending_frames == 0 ||
-        _config.max_pending_frames > _config.max_resident_frames ||
-        _config.max_resident_scopes == 0 ||
-        _config.max_scopes_per_frame == 0 ||
-        _config.max_scopes_per_frame >
-            _config.max_resident_scopes ||
-        _config.max_sources_per_frame == 0 ||
-        _config.max_scope_depth == 0 ||
-        _config.max_scope_name_bytes == 0 ||
-        _config.max_error_reason_bytes == 0) {
+    if (config.max_resident_frames == 0 ||
+        config.max_pending_frames == 0 ||
+        config.max_pending_frames > config.max_resident_frames ||
+        config.max_resident_scopes == 0 ||
+        config.max_scopes_per_frame == 0 ||
+        config.max_scopes_per_frame >
+            config.max_resident_scopes ||
+        config.max_sources_per_frame == 0 ||
+        config.max_scope_depth == 0 ||
+        config.max_scope_name_bytes == 0 ||
+        config.max_error_reason_bytes == 0) {
         throw std::invalid_argument(
             "GpuScopeStreamConfig contains an invalid zero or capacity relationship"
         );
     }
     state_ =
-        std::make_shared<GpuScopeDetail::StreamState>(_config);
+        std::make_shared<GpuScopeDetail::StreamState>(config);
 }
 
 GpuScopeStream::~GpuScopeStream() {
@@ -1258,16 +1258,16 @@ GpuScopeStream::~GpuScopeStream() {
 }
 
 GpuScopeStream::GpuScopeStream(
-    GpuScopeStream&& _other
+    GpuScopeStream&& other
 ) noexcept :
-    state_(std::move(_other.state_)) {}
+    state_(std::move(other.state_)) {}
 
 GpuScopeStream& GpuScopeStream::operator=(
-    GpuScopeStream&& _other
+    GpuScopeStream&& other
 ) noexcept {
-    if (this != &_other) {
+    if (this != &other) {
         Close();
-        state_ = std::move(_other.state_);
+        state_ = std::move(other.state_);
     }
     return *this;
 }
@@ -1277,7 +1277,7 @@ bool GpuScopeStream::Valid() const noexcept {
 }
 
 GpuScopeFrameHandle GpuScopeStream::BeginFrame(
-    uint64 _frame_id
+    uint64 frame_id
 ) noexcept {
     const std::shared_ptr<GpuScopeDetail::StreamState> owner = state_;
     if (!owner) {
@@ -1307,9 +1307,9 @@ GpuScopeFrameHandle GpuScopeStream::BeginFrame(
              slot < owner->frame_slots.size();
              ++slot) {
             if ((owner->frame_slots[slot] &&
-                 owner->frame_slots[slot]->frame_id == _frame_id) ||
+                 owner->frame_slots[slot]->frame_id == frame_id) ||
                 (owner->frame_reservations[slot] &&
-                 owner->reserved_frame_ids[slot] == _frame_id)) {
+                 owner->reserved_frame_ids[slot] == frame_id)) {
                 duplicate = true;
                 break;
             }
@@ -1342,7 +1342,7 @@ GpuScopeFrameHandle GpuScopeStream::BeginFrame(
         // concurrent heavy allocations without holding the stream mutex, so
         // Completion can still terminalize unrelated resident frames.
         owner->frame_reservations[reserved_slot] = true;
-        owner->reserved_frame_ids[reserved_slot] = _frame_id;
+        owner->reserved_frame_ids[reserved_slot] = frame_id;
         owner->ready_flags[reserved_slot] = false;
         owner->frame_order[owner->order_tail] = reserved_slot;
         owner->order_tail =
@@ -1363,13 +1363,13 @@ GpuScopeFrameHandle GpuScopeStream::BeginFrame(
     std::shared_ptr<GpuScopeDetail::FrameState> frame{};
     try {
         frame = std::make_shared<GpuScopeDetail::FrameState>(
-            owner, _frame_id, owner->config
+            owner, frame_id, owner->config
         );
     } catch (...) {
         owner->counters.frames_dropped_resource_exhaustion.fetch_add(
             1, std::memory_order_relaxed
         );
-        owner->CancelFrameReservation(reserved_slot, _frame_id);
+        owner->CancelFrameReservation(reserved_slot, frame_id);
         return {};
     }
 
@@ -1378,7 +1378,7 @@ GpuScopeFrameHandle GpuScopeStream::BeginFrame(
         if (!owner->accepting ||
             reserved_slot >= owner->frame_slots.size() ||
             !owner->frame_reservations[reserved_slot] ||
-            owner->reserved_frame_ids[reserved_slot] != _frame_id ||
+            owner->reserved_frame_ids[reserved_slot] != frame_id ||
             owner->frame_slots[reserved_slot]) {
             return {};
         }
@@ -1394,20 +1394,20 @@ GpuScopeFrameHandle GpuScopeStream::BeginFrame(
 }
 
 bool GpuScopeStream::SealFrame(
-    const GpuScopeFrameHandle& _frame
+    const GpuScopeFrameHandle& frame
 ) noexcept {
-    if (!state_ || !_frame.state_) {
+    if (!state_ || !frame.state_) {
         return false;
     }
     const std::shared_ptr<GpuScopeDetail::StreamState> frame_owner =
-        _frame.state_->stream.lock();
+        frame.state_->stream.lock();
     if (frame_owner.get() != state_.get()) {
         return false;
     }
-    if (!state_->ContainsFrame(_frame.state_)) {
+    if (!state_->ContainsFrame(frame.state_)) {
         return false;
     }
-    return _frame.state_->Seal();
+    return frame.state_->Seal();
 }
 
 bool GpuScopeStream::TryPopFrame(
@@ -1560,8 +1560,8 @@ void GpuScopeStream::Close() noexcept {
             static_cast<uint64>(std::count_if(
                 owner->frame_slots.begin(),
                 owner->frame_slots.end(),
-                [](const auto& _frame) {
-                    return _frame != nullptr;
+                [](const auto& frame) {
+                    return frame != nullptr;
                 }
             ));
         owner->counters.frames_abandoned_on_close.fetch_add(
@@ -1604,14 +1604,14 @@ void GpuScopeStream::Close() noexcept {
 namespace GpuScopeTesting {
 
 void InstallAdmissionPause(
-    std::atomic<uint32>& _entered_count,
-    std::atomic_bool&    _release
+    std::atomic<uint32>& entered_count,
+    std::atomic_bool&    release
 ) noexcept {
     GpuScopeDetail::g_admission_pause_release.store(
-        &_release, std::memory_order_release
+        &release, std::memory_order_release
     );
     GpuScopeDetail::g_admission_pause_entered.store(
-        &_entered_count, std::memory_order_release
+        &entered_count, std::memory_order_release
     );
 }
 

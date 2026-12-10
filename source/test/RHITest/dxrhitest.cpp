@@ -24,7 +24,7 @@ __declspec(dllexport) extern const char8_t* D3D12SDKPath = u8".\\D3D12\\";
 #include "rhi/RHICommand.h"
 #include "rhi/RHICommon.h"
 #include "rhi/RHIResource.h"
-#include "rhi/RHIResourceInitilizer.h"
+#include "rhi/RHIPipelineState.h"
 #include "shader/ShaderCompiler.h"
 #include "shader/ShaderPipeline.h"
 #include "taskgraph/GraphTask.h"

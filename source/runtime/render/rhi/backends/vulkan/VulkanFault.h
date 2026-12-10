@@ -69,8 +69,8 @@ struct VulkanFaultRecord {
     bool                  predrained{false};
 };
 
-[[nodiscard]] RENDER_API std::string_view VulkanFaultOperationName(EVulkanFaultOperation _operation);
-[[nodiscard]] RENDER_API std::string_view VulkanQueueName(EQueueType _type);
-[[nodiscard]] RENDER_API std::string_view VulkanResultName(VkResult _result);
+[[nodiscard]] RENDER_API std::string_view VulkanFaultOperationName(EVulkanFaultOperation operation);
+[[nodiscard]] RENDER_API std::string_view VulkanQueueName(EQueueType type);
+[[nodiscard]] RENDER_API std::string_view VulkanResultName(VkResult result);
 
 } // namespace Moer::Render

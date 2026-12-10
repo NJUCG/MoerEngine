@@ -29,7 +29,7 @@ enum class ERHIRecordingStatus : uint8 {
 // acquires them before consuming the CommandList.
 class RENDER_API RHIRecordingGate final {
 public:
-    static std::shared_ptr<RHIRecordingGate> Create(bool _initially_complete = false);
+    static std::shared_ptr<RHIRecordingGate> Create(bool initially_complete = false);
 
     // Idempotent. Returns true only for the transition to the complete state.
     bool                              Signal() noexcept;
@@ -44,15 +44,15 @@ public:
 private:
     friend class RHIExecutorWorkQueue;
 
-    explicit RHIRecordingGate(bool _initially_complete) :
+    explicit RHIRecordingGate(bool initially_complete) :
         status(
-            _initially_complete ? ERHIRecordingStatus::Succeeded :
+            initially_complete ? ERHIRecordingStatus::Succeeded :
                                   ERHIRecordingStatus::Pending
         ) {}
-    bool Complete(ERHIRecordingStatus _status) noexcept;
+    bool Complete(ERHIRecordingStatus status) noexcept;
     // Returns Succeeded/Failed, or nullopt if stopped before completion.
     // Stopping the wait does not change the producer's gate status.
-    [[nodiscard]] std::optional<ERHIRecordingStatus> Wait(std::stop_token _stop_token) const noexcept;
+    [[nodiscard]] std::optional<ERHIRecordingStatus> Wait(std::stop_token stop_token) const noexcept;
 
     mutable std::mutex                  mutex;
     mutable std::condition_variable_any cv;
@@ -67,7 +67,7 @@ using RHIRecordingGateRef = std::shared_ptr<RHIRecordingGate>;
 class RENDER_API RHIRecordingGateView final {
 public:
     RHIRecordingGateView() = default;
-    RHIRecordingGateView(const RHIRecordingGateRef& _gate) : gate(_gate) {}
+    RHIRecordingGateView(const RHIRecordingGateRef& gate) : gate(gate) {}
 
     [[nodiscard]] explicit operator bool() const noexcept {
         return static_cast<bool>(gate);
@@ -84,10 +84,10 @@ public:
     }
 
     friend bool operator==(
-        const RHIRecordingGateView& _lhs,
-        const RHIRecordingGateView& _rhs
+        const RHIRecordingGateView& lhs,
+        const RHIRecordingGateView& rhs
     ) noexcept {
-        return _lhs.gate == _rhs.gate;
+        return lhs.gate == rhs.gate;
     }
 
 private:
@@ -134,26 +134,26 @@ public:
     // If stopped, invokes the callback with Cancel on the calling thread.
     // Invalid prerequisites throw before admission. If validation or insertion
     // throws, ownership stays with the caller and no callback is invoked.
-    void Enqueue(RHIExecutorWork&& _work);
+    void Enqueue(RHIExecutorWork&& work);
 
     void               ShutDown();
     [[nodiscard]] bool IsIdle() const noexcept;
 
 private:
-    void Run(std::stop_token _stop_token) noexcept;
+    void Run(std::stop_token stop_token) noexcept;
     // False means stopped with no queued work; _work is left unchanged.
     bool WaitAndPopWork(
-        RHIExecutorWork& _work,
-        std::stop_token  _stop_token
+        RHIExecutorWork& work,
+        std::stop_token  stop_token
     );
     static ERHIExecutorWorkAction WaitForPrerequisites(
-        std::span<const RHIRecordingGateRef> _prerequisites,
-        std::stop_token                      _stop_token
+        std::span<const RHIRecordingGateRef> prerequisites,
+        std::stop_token                      stop_token
     );
     void        CancelPendingWork();
     static void InvokeCallbackNoThrow(
-        RHIExecutorWork&       _work,
-        ERHIExecutorWorkAction _action
+        RHIExecutorWork&       work,
+        ERHIExecutorWorkAction action
     ) noexcept;
 
     mutable std::mutex          mutex;

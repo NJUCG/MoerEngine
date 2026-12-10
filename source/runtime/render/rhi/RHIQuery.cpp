@@ -31,14 +31,14 @@ QueryResult InvalidFutureResult() {
 }
 
 void InvokeCallbackNoexcept(
-    const QueryFuture::Callback& _callback,
-    const QueryResult&           _result
+    const QueryFuture::Callback& callback,
+    const QueryResult&           result
 ) noexcept {
-    if (!_callback) {
+    if (!callback) {
         return;
     }
     try {
-        _callback(_result);
+        callback(result);
     } catch (...) {
         // Completion and rejection owners must remain alive even when client
         // notification code is faulty.
@@ -65,18 +65,18 @@ struct QueryCancellationState {
     uint64             notification_owner{0};
 };
 
-QueryFuture::QueryFuture(std::shared_ptr<SharedState> _state) noexcept :
-    state_(std::move(_state)) {}
+QueryFuture::QueryFuture(std::shared_ptr<SharedState> state) noexcept :
+    state_(std::move(state)) {}
 
 QueryFuture QueryFuture::Create(
-    QueryKind        _kind,
-    uint64           _query_id,
-    std::string_view _name
+    QueryKind        kind,
+    uint64           query_id,
+    std::string_view name
 ) {
     auto state             = std::make_shared<SharedState>();
-    state->result.kind     = _kind;
-    state->result.query_id = _query_id;
-    state->result.name     = _name;
+    state->result.kind     = kind;
+    state->result.query_id = query_id;
+    state->result.name     = name;
     return QueryFuture(std::move(state));
 }
 
@@ -113,7 +113,7 @@ void QueryFuture::Wait() const {
     });
 }
 
-bool QueryFuture::WaitFor(std::chrono::nanoseconds _timeout) const {
+bool QueryFuture::WaitFor(std::chrono::nanoseconds timeout) const {
     if (!state_) {
         return false;
     }
@@ -121,7 +121,7 @@ bool QueryFuture::WaitFor(std::chrono::nanoseconds _timeout) const {
     if (state_->result.status == QueryStatus::Pending && !IsRHIBlockingCallAllowedOnCurrentThread()) {
         throw std::logic_error("an RHI owner thread cannot block on a pending query");
     }
-    return state_->cv.wait_for(lock, _timeout, [state = state_] {
+    return state_->cv.wait_for(lock, timeout, [state = state_] {
         return state->result.status != QueryStatus::Pending;
     });
 }
@@ -146,12 +146,12 @@ std::optional<QueryResult> QueryFuture::TryGet() const {
     return state_->result;
 }
 
-void QueryFuture::Then(Callback _callback) const {
+void QueryFuture::Then(Callback callback) const {
     // A callback may release the QueryFuture/QueryToken that invoked it. Keep
     // the shared state alive until the callback returns so its QueryResult
     // reference and any later callbacks in this notification remain valid.
     const std::shared_ptr<SharedState> state = state_;
-    if (!state || !_callback) {
+    if (!state || !callback) {
         return;
     }
 
@@ -160,21 +160,21 @@ void QueryFuture::Then(Callback _callback) const {
         std::scoped_lock lock(state->mutex);
         if (state->result.status == QueryStatus::Pending ||
             !state->notification_released) {
-            state->callbacks.emplace_back(std::move(_callback));
+            state->callbacks.emplace_back(std::move(callback));
         } else {
             invoke_now = true;
         }
     }
     if (invoke_now) {
-        InvokeCallbackNoexcept(_callback, state->result);
+        InvokeCallbackNoexcept(callback, state->result);
     }
 }
 
 bool QueryFuture::PublishTimestamp(
-    const TimestampQueryResult& _result,
-    uint64                      _notification_owner
+    const TimestampQueryResult& result,
+    uint64                      notification_owner
 ) const noexcept {
-    if (!state_ || _notification_owner == 0) {
+    if (!state_ || notification_owner == 0) {
         return false;
     }
 
@@ -184,10 +184,10 @@ bool QueryFuture::PublishTimestamp(
             return false;
         }
         state_->result.status = QueryStatus::Ready;
-        state_->result.payload.emplace<TimestampQueryResult>(_result);
+        state_->result.payload.emplace<TimestampQueryResult>(result);
         state_->result.error_reason.clear();
         state_->notification_released = false;
-        state_->notification_owner    = _notification_owner;
+        state_->notification_owner    = notification_owner;
     }
     // Wait/Get observe terminal state independently from callback ownership.
     // In particular, opaque shutdown may defer user callbacks until the
@@ -197,10 +197,10 @@ bool QueryFuture::PublishTimestamp(
 }
 
 bool QueryFuture::PublishOcclusion(
-    const OcclusionQueryResult& _result,
-    uint64                      _notification_owner
+    const OcclusionQueryResult& result,
+    uint64                      notification_owner
 ) const noexcept {
-    if (!state_ || _notification_owner == 0) {
+    if (!state_ || notification_owner == 0) {
         return false;
     }
 
@@ -210,10 +210,10 @@ bool QueryFuture::PublishOcclusion(
             return false;
         }
         state_->result.status = QueryStatus::Ready;
-        state_->result.payload.emplace<OcclusionQueryResult>(_result);
+        state_->result.payload.emplace<OcclusionQueryResult>(result);
         state_->result.error_reason.clear();
         state_->notification_released = false;
-        state_->notification_owner    = _notification_owner;
+        state_->notification_owner    = notification_owner;
     }
     state_->cv.notify_all();
     return true;
@@ -221,9 +221,9 @@ bool QueryFuture::PublishOcclusion(
 
 bool QueryFuture::PublishError(
     std::string_view _reason,
-    uint64           _notification_owner
+    uint64           notification_owner
 ) const noexcept {
-    if (!state_ || _notification_owner == 0) {
+    if (!state_ || notification_owner == 0) {
         return false;
     }
 
@@ -244,17 +244,17 @@ bool QueryFuture::PublishError(
         state_->result.payload.emplace<std::monostate>();
         state_->result.error_reason = std::move(reason);
         state_->notification_released = false;
-        state_->notification_owner    = _notification_owner;
+        state_->notification_owner    = notification_owner;
     }
     state_->cv.notify_all();
     return true;
 }
 
 void QueryFuture::NotifyTerminal(
-    uint64 _notification_owner
+    uint64 notification_owner
 ) const noexcept {
     const std::shared_ptr<SharedState> state = state_;
-    if (!state || _notification_owner == 0) {
+    if (!state || notification_owner == 0) {
         return;
     }
 
@@ -263,7 +263,7 @@ void QueryFuture::NotifyTerminal(
         std::scoped_lock lock(state->mutex);
         if (state->result.status == QueryStatus::Pending ||
             state->notification_released ||
-            state->notification_owner != _notification_owner) {
+            state->notification_owner != notification_owner) {
             return;
         }
         state->notification_released = true;
@@ -311,44 +311,44 @@ QueryFuture QueryToken::GetFuture() const noexcept {
     return future_;
 }
 
-void QueryToken::Then(QueryFuture::Callback _callback) const {
-    future_.Then(std::move(_callback));
+void QueryToken::Then(QueryFuture::Callback callback) const {
+    future_.Then(std::move(callback));
 }
 
 bool QueryToken::PublishTimestamp(
-    const TimestampQueryResult& _result,
-    uint64                      _notification_owner
+    const TimestampQueryResult& result,
+    uint64                      notification_owner
 ) const noexcept {
     if (!Valid() || kind_ != QueryKind::Timestamp) {
         return false;
     }
-    return future_.PublishTimestamp(_result, _notification_owner);
+    return future_.PublishTimestamp(result, notification_owner);
 }
 
 bool QueryToken::PublishOcclusion(
-    const OcclusionQueryResult& _result,
-    uint64                      _notification_owner
+    const OcclusionQueryResult& result,
+    uint64                      notification_owner
 ) const noexcept {
     if (!Valid() || kind_ != QueryKind::Occlusion) {
         return false;
     }
-    return future_.PublishOcclusion(_result, _notification_owner);
+    return future_.PublishOcclusion(result, notification_owner);
 }
 
 bool QueryToken::PublishErrorIfPending(
-    std::string_view _reason,
-    uint64           _notification_owner
+    std::string_view reason,
+    uint64           notification_owner
 ) const noexcept {
     if (!Valid()) {
         return false;
     }
-    return future_.PublishError(_reason, _notification_owner);
+    return future_.PublishError(reason, notification_owner);
 }
 
 void QueryToken::NotifyTerminal(
-    uint64 _notification_owner
+    uint64 notification_owner
 ) const noexcept {
-    future_.NotifyTerminal(_notification_owner);
+    future_.NotifyTerminal(notification_owner);
 }
 
 uint64 QueryToken::OwnerId() const noexcept {
@@ -360,109 +360,109 @@ QueryPublishBatch QueryBackendAccess::BeginPublishBatch() noexcept {
 }
 
 bool QueryBackendAccess::ResolveTimestamp(
-    const QueryToken&           _token,
-    const TimestampQueryResult& _result
+    const QueryToken&           token,
+    const TimestampQueryResult& result
 ) noexcept {
     const QueryPublishBatch batch = BeginPublishBatch();
     const bool published =
-        _token.PublishTimestamp(_result, batch.notification_owner_);
+        token.PublishTimestamp(result, batch.notification_owner_);
     if (published) {
-        _token.NotifyTerminal(batch.notification_owner_);
+        token.NotifyTerminal(batch.notification_owner_);
     }
     return published;
 }
 
 bool QueryBackendAccess::ResolveOcclusion(
-    const QueryToken&           _token,
-    const OcclusionQueryResult& _result
+    const QueryToken&           token,
+    const OcclusionQueryResult& result
 ) noexcept {
     const QueryPublishBatch batch = BeginPublishBatch();
     const bool published =
-        _token.PublishOcclusion(_result, batch.notification_owner_);
+        token.PublishOcclusion(result, batch.notification_owner_);
     if (published) {
-        _token.NotifyTerminal(batch.notification_owner_);
+        token.NotifyTerminal(batch.notification_owner_);
     }
     return published;
 }
 
 bool QueryBackendAccess::ResolveErrorIfPending(
-    const QueryToken& _token,
-    std::string_view  _reason
+    const QueryToken& token,
+    std::string_view  reason
 ) noexcept {
     const QueryPublishBatch batch = BeginPublishBatch();
     const bool published =
-        _token.PublishErrorIfPending(_reason, batch.notification_owner_);
+        token.PublishErrorIfPending(reason, batch.notification_owner_);
     if (published) {
-        _token.NotifyTerminal(batch.notification_owner_);
+        token.NotifyTerminal(batch.notification_owner_);
     }
     return published;
 }
 
 bool QueryBackendAccess::PublishTimestamp(
-    const QueryToken&           _token,
-    const TimestampQueryResult& _result,
-    QueryPublishBatch           _batch
+    const QueryToken&           token,
+    const TimestampQueryResult& result,
+    QueryPublishBatch           batch
 ) noexcept {
-    return _token.PublishTimestamp(_result, _batch.notification_owner_);
+    return token.PublishTimestamp(result, batch.notification_owner_);
 }
 
 bool QueryBackendAccess::PublishOcclusion(
-    const QueryToken&           _token,
-    const OcclusionQueryResult& _result,
-    QueryPublishBatch           _batch
+    const QueryToken&           token,
+    const OcclusionQueryResult& result,
+    QueryPublishBatch           batch
 ) noexcept {
-    return _token.PublishOcclusion(_result, _batch.notification_owner_);
+    return token.PublishOcclusion(result, batch.notification_owner_);
 }
 
 bool QueryBackendAccess::PublishErrorIfPending(
-    const QueryToken& _token,
-    std::string_view  _reason,
-    QueryPublishBatch _batch
+    const QueryToken& token,
+    std::string_view  reason,
+    QueryPublishBatch batch
 ) noexcept {
-    return _token.PublishErrorIfPending(
-        _reason, _batch.notification_owner_
+    return token.PublishErrorIfPending(
+        reason, batch.notification_owner_
     );
 }
 
 void QueryBackendAccess::NotifyTerminal(
-    const QueryToken& _token,
-    QueryPublishBatch _batch
+    const QueryToken& token,
+    QueryPublishBatch batch
 ) noexcept {
-    _token.NotifyTerminal(_batch.notification_owner_);
+    token.NotifyTerminal(batch.notification_owner_);
 }
 
 void QueryBackendAccess::PublishErrorsIfPending(
-    std::span<const QueryToken> _tokens,
-    std::string_view            _reason,
-    QueryPublishBatch           _batch
+    std::span<const QueryToken> tokens,
+    std::string_view            reason,
+    QueryPublishBatch           batch
 ) noexcept {
-    for (const QueryToken& token : _tokens) {
-        PublishErrorIfPending(token, _reason, _batch);
+    for (const QueryToken& token : tokens) {
+        PublishErrorIfPending(token, reason, batch);
     }
 }
 
 void QueryBackendAccess::NotifyTerminals(
-    std::span<const QueryToken> _tokens,
-    QueryPublishBatch           _batch
+    std::span<const QueryToken> tokens,
+    QueryPublishBatch           batch
 ) noexcept {
-    for (const QueryToken& token : _tokens) {
-        NotifyTerminal(token, _batch);
+    for (const QueryToken& token : tokens) {
+        NotifyTerminal(token, batch);
     }
 }
 
 void QueryBackendAccess::ResolveErrorsIfPending(
-    std::span<const QueryToken> _tokens,
-    std::string_view            _reason
+    std::span<const QueryToken> tokens,
+    std::string_view            reason
 ) noexcept {
     const QueryPublishBatch batch = BeginPublishBatch();
-    PublishErrorsIfPending(_tokens, _reason, batch);
-    NotifyTerminals(_tokens, batch);
+    PublishErrorsIfPending(tokens, reason, batch);
+    NotifyTerminals(tokens, batch);
 }
 
 QueryCancellationView::QueryCancellationView(
-    std::shared_ptr<QueryCancellationState> _state
+    std::shared_ptr<QueryCancellationState> state
 ) noexcept :
-    state_(std::move(_state)) {}
+    state_(std::move(state)) {}
 
 bool QueryCancellationView::Valid() const noexcept {
     return static_cast<bool>(state_);
@@ -476,20 +476,20 @@ bool QueryCancellationView::IsCancelled() const noexcept {
     return state_->cancelled;
 }
 
-bool QueryCancellationView::Cancel(std::string_view _reason) const noexcept {
+bool QueryCancellationView::Cancel(std::string_view reason) const noexcept {
     const QueryPublishBatch batch = QueryBackendAccess::BeginPublishBatch();
     // Opaque shutdown may call Cancel from a thread that does not own the
     // mutable producer. Publish Error immediately so waiters cannot hang, but
     // leave callback notification with the CommandList generation's eventual
     // submission/destruction/rejection owner.
-    return PublishCancellation(_reason, batch);
+    return PublishCancellation(reason, batch);
 }
 
 bool QueryCancellationView::PublishCancellation(
     std::string_view  _reason,
-    QueryPublishBatch _batch
+    QueryPublishBatch batch
 ) const noexcept {
-    if (!state_ || !_batch.Valid()) {
+    if (!state_ || !batch.Valid()) {
         return false;
     }
 
@@ -506,31 +506,31 @@ bool QueryCancellationView::PublishCancellation(
         }
         state_->cancelled = true;
         state_->reason    = std::move(reason);
-        state_->notification_owner = _batch.notification_owner_;
+        state_->notification_owner = batch.notification_owner_;
         QueryBackendAccess::PublishErrorsIfPending(
-            state_->tokens, state_->reason, _batch
+            state_->tokens, state_->reason, batch
         );
     }
     return true;
 }
 
 void QueryCancellationView::NotifyCancellation(
-    QueryPublishBatch _batch
+    QueryPublishBatch batch
 ) const noexcept {
-    if (!state_ || !_batch.Valid()) {
+    if (!state_ || !batch.Valid()) {
         return;
     }
 
     Array<QueryToken> tokens{};
     {
         std::scoped_lock lock(state_->mutex);
-        if (state_->notification_owner != _batch.notification_owner_) {
+        if (state_->notification_owner != batch.notification_owner_) {
             return;
         }
         state_->notification_owner = 0;
         tokens = std::move(state_->tokens);
     }
-    QueryBackendAccess::NotifyTerminals(tokens, _batch);
+    QueryBackendAccess::NotifyTerminals(tokens, batch);
 }
 
 void QueryCancellationView::NotifyPublishedCancellation() const noexcept {
@@ -555,7 +555,7 @@ void QueryCancellationView::NotifyPublishedCancellation() const noexcept {
 }
 
 QueryPublishBatch QueryCancellationView::TakePublishedCancellationBatch(
-    Array<QueryToken>& _tokens
+    Array<QueryToken>& tokens
 ) const noexcept {
     if (!state_) {
         return {};
@@ -574,8 +574,8 @@ QueryPublishBatch QueryCancellationView::TakePublishedCancellationBatch(
             return {};
         }
         state_->notification_owner = 0;
-        _tokens.clear();
-        _tokens.swap(state_->tokens);
+        tokens.clear();
+        tokens.swap(state_->tokens);
     }
     return QueryPublishBatch(notification_owner);
 }
@@ -591,8 +591,8 @@ bool QueryCancellationDomain::IsCancelled() const noexcept {
     return GetView().IsCancelled();
 }
 
-void QueryCancellationDomain::Register(const QueryToken& _token) const {
-    if (!_token.Valid() || !state_) {
+void QueryCancellationDomain::Register(const QueryToken& token) const {
+    if (!token.Valid() || !state_) {
         return;
     }
 
@@ -605,20 +605,20 @@ void QueryCancellationDomain::Register(const QueryToken& _token) const {
                 const QueryPublishBatch deferred_batch(
                     state_->notification_owner
                 );
-                state_->tokens.emplace_back(_token);
+                state_->tokens.emplace_back(token);
                 QueryBackendAccess::PublishErrorIfPending(
-                    _token, state_->reason, deferred_batch
+                    token, state_->reason, deferred_batch
                 );
                 return;
             }
             cancel_now = true;
             reason     = state_->reason;
         } else {
-            state_->tokens.emplace_back(_token);
+            state_->tokens.emplace_back(token);
         }
     }
     if (cancel_now) {
-        QueryBackendAccess::ResolveErrorIfPending(_token, reason);
+        QueryBackendAccess::ResolveErrorIfPending(token, reason);
     }
 }
 

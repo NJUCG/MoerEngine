@@ -34,19 +34,19 @@ template <
     typename CompleteFn,
     typename ReportFailureFn>
 [[nodiscard]] WorkerRequestDispatchResult DispatchWorkerRequestNoexcept(
-    EWorkerRequestKind _kind,
-    ProcessFn&&        _process,
-    RejectFn&&         _reject,
-    CompleteFn&&       _complete,
+    EWorkerRequestKind kind,
+    ProcessFn&&        process,
+    RejectFn&&         reject,
+    CompleteFn&&       complete,
     ReportFailureFn&&  _report_failure
 ) noexcept {
     bool               failed = false;
     std::exception_ptr process_exception{};
 
-    auto report_failure = [&](EWorkerRequestFailurePhase _phase,
-                              std::exception_ptr          _exception) noexcept {
+    auto report_failure = [&](EWorkerRequestFailurePhase phase,
+                              std::exception_ptr          exception) noexcept {
         try {
-            _report_failure(_phase, _exception);
+            _report_failure(phase, exception);
         } catch (...) {
             // Diagnostics are best-effort and must not punch through the
             // submission-thread exception boundary.
@@ -54,15 +54,15 @@ template <
     };
 
     try {
-        _process();
+        process();
     } catch (...) {
         failed            = true;
         process_exception = std::current_exception();
         report_failure(EWorkerRequestFailurePhase::Process, process_exception);
 
-        if (_kind == EWorkerRequestKind::Submit) {
+        if (kind == EWorkerRequestKind::Submit) {
             try {
-                _reject();
+                reject();
             } catch (...) {
                 report_failure(
                     EWorkerRequestFailurePhase::Reject, std::current_exception()
@@ -71,9 +71,9 @@ template <
         }
     }
 
-    if (_kind != EWorkerRequestKind::Submit) {
+    if (kind != EWorkerRequestKind::Submit) {
         try {
-            _complete(process_exception);
+            complete(process_exception);
         } catch (...) {
             failed = true;
             report_failure(
@@ -84,7 +84,7 @@ template <
 
     return {
         .failed = failed,
-        .stop   = _kind == EWorkerRequestKind::Stop,
+        .stop   = kind == EWorkerRequestKind::Stop,
     };
 }
 

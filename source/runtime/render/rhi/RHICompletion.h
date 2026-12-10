@@ -53,14 +53,14 @@ public:
     // its own producer, so Wait/WaitFor/Get throw std::logic_error there.
     // Terminal results remain readable from every thread.
     void Wait() const;
-    [[nodiscard]] bool WaitFor(std::chrono::nanoseconds _timeout) const;
+    [[nodiscard]] bool WaitFor(std::chrono::nanoseconds timeout) const;
 
     template<typename Rep, typename Period>
     [[nodiscard]] bool WaitFor(
-        std::chrono::duration<Rep, Period> _timeout
+        std::chrono::duration<Rep, Period> timeout
     ) const {
         return WaitFor(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(_timeout)
+            std::chrono::duration_cast<std::chrono::nanoseconds>(timeout)
         );
     }
 
@@ -69,24 +69,24 @@ public:
 
     // A registered callback runs exactly once. Exceptions from user code are
     // contained by the resolving Completion/rejection owner.
-    void Then(Callback _callback) const;
+    void Then(Callback callback) const;
 
 private:
     explicit GpuCompletionFuture(
-        std::shared_ptr<SharedState> _state
+        std::shared_ptr<SharedState> state
     ) noexcept;
 
     static GpuCompletionFuture Create(
-        uint64           _completion_id,
-        std::string_view _name
+        uint64           completion_id,
+        std::string_view name
     );
 
-    bool PublishReady(uint64 _notification_owner) const noexcept;
+    bool PublishReady(uint64 notification_owner) const noexcept;
     bool PublishError(
-        std::string_view _reason,
-        uint64           _notification_owner
+        std::string_view reason,
+        uint64           notification_owner
     ) const noexcept;
-    void NotifyTerminal(uint64 _notification_owner) const noexcept;
+    void NotifyTerminal(uint64 notification_owner) const noexcept;
 
     std::shared_ptr<SharedState> state_{};
 
@@ -105,20 +105,20 @@ public:
     [[nodiscard]] const std::string& Name() const noexcept;
     [[nodiscard]] GpuCompletionFuture GetFuture() const noexcept;
 
-    void Then(GpuCompletionFuture::Callback _callback) const;
+    void Then(GpuCompletionFuture::Callback callback) const;
 
 private:
     GpuCompletionToken(
-        uint64           _id,
-        std::string_view _name
+        uint64           id,
+        std::string_view name
     );
 
-    bool PublishReady(uint64 _notification_owner) const noexcept;
+    bool PublishReady(uint64 notification_owner) const noexcept;
     bool PublishErrorIfPending(
-        std::string_view _reason,
-        uint64           _notification_owner
+        std::string_view reason,
+        uint64           notification_owner
     ) const noexcept;
-    void NotifyTerminal(uint64 _notification_owner) const noexcept;
+    void NotifyTerminal(uint64 notification_owner) const noexcept;
 
     uint64                             id_{0};
     std::shared_ptr<const std::string> name_{};
@@ -141,9 +141,9 @@ public:
 
 private:
     explicit GpuCompletionPublishBatch(
-        uint64 _notification_owner
+        uint64 notification_owner
     ) noexcept :
-        notification_owner_(_notification_owner) {}
+        notification_owner_(notification_owner) {}
 
     uint64 notification_owner_{0};
 
@@ -157,48 +157,48 @@ public:
     [[nodiscard]] static GpuCompletionPublishBatch
     BeginPublishBatch() noexcept;
 
-    static bool ResolveReady(const GpuCompletionToken& _token) noexcept;
+    static bool ResolveReady(const GpuCompletionToken& token) noexcept;
     static bool ResolveErrorIfPending(
-        const GpuCompletionToken& _token,
-        std::string_view          _reason
+        const GpuCompletionToken& token,
+        std::string_view          reason
     ) noexcept;
 
     static bool PublishReady(
-        const GpuCompletionToken& _token,
-        GpuCompletionPublishBatch _batch
+        const GpuCompletionToken& token,
+        GpuCompletionPublishBatch batch
     ) noexcept;
     static bool PublishErrorIfPending(
-        const GpuCompletionToken& _token,
-        std::string_view          _reason,
-        GpuCompletionPublishBatch _batch
+        const GpuCompletionToken& token,
+        std::string_view          reason,
+        GpuCompletionPublishBatch batch
     ) noexcept;
     static void NotifyTerminal(
-        const GpuCompletionToken& _token,
-        GpuCompletionPublishBatch _batch
+        const GpuCompletionToken& token,
+        GpuCompletionPublishBatch batch
     ) noexcept;
 
     static void PublishReady(
-        std::span<const GpuCompletionToken> _tokens,
-        GpuCompletionPublishBatch           _batch
+        std::span<const GpuCompletionToken> tokens,
+        GpuCompletionPublishBatch           batch
     ) noexcept;
     static void PublishErrorsIfPending(
-        std::span<const GpuCompletionToken> _tokens,
-        std::string_view                    _reason,
-        GpuCompletionPublishBatch           _batch
+        std::span<const GpuCompletionToken> tokens,
+        std::string_view                    reason,
+        GpuCompletionPublishBatch           batch
     ) noexcept;
     static void PublishOutcome(
-        std::span<const GpuCompletionToken> _tokens,
-        bool                                _gpu_success,
-        std::string_view                    _failure_reason,
-        GpuCompletionPublishBatch           _batch
+        std::span<const GpuCompletionToken> tokens,
+        bool                                gpu_success,
+        std::string_view                    failure_reason,
+        GpuCompletionPublishBatch           batch
     ) noexcept;
     static void NotifyTerminals(
-        std::span<const GpuCompletionToken> _tokens,
-        GpuCompletionPublishBatch           _batch
+        std::span<const GpuCompletionToken> tokens,
+        GpuCompletionPublishBatch           batch
     ) noexcept;
     static void ResolveErrorsIfPending(
-        std::span<const GpuCompletionToken> _tokens,
-        std::string_view                    _reason
+        std::span<const GpuCompletionToken> tokens,
+        std::string_view                    reason
     ) noexcept;
 };
 
@@ -218,26 +218,26 @@ public:
     [[nodiscard]] bool IsCancelled() const noexcept;
 
     bool Cancel(
-        std::string_view _reason =
+        std::string_view reason =
             "GPU completion generation was cancelled"
     ) const noexcept;
     bool PublishCancellation(
-        std::string_view          _reason,
-        GpuCompletionPublishBatch _batch
+        std::string_view          reason,
+        GpuCompletionPublishBatch batch
     ) const noexcept;
     void NotifyCancellation(
-        GpuCompletionPublishBatch _batch
+        GpuCompletionPublishBatch batch
     ) const noexcept;
     void NotifyPublishedCancellation() const noexcept;
 
 private:
     [[nodiscard]] GpuCompletionPublishBatch
     TakePublishedCancellationBatch(
-        Array<GpuCompletionToken>& _tokens
+        Array<GpuCompletionToken>& tokens
     ) const noexcept;
 
     explicit GpuCompletionCancellationView(
-        std::shared_ptr<GpuCompletionCancellationState> _state
+        std::shared_ptr<GpuCompletionCancellationState> state
     ) noexcept;
 
     std::shared_ptr<GpuCompletionCancellationState> state_{};
@@ -265,7 +265,7 @@ public:
 
     [[nodiscard]] GpuCompletionCancellationView GetView() const noexcept;
     [[nodiscard]] bool IsCancelled() const noexcept;
-    void Register(const GpuCompletionToken& _token) const;
+    void Register(const GpuCompletionToken& token) const;
 
 private:
     std::shared_ptr<GpuCompletionCancellationState> state_{};

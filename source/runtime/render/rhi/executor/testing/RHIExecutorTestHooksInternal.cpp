@@ -24,7 +24,7 @@ MaterializationOverrideState g_materialization_override;
 } // namespace
 
 void InvokeDirectCommandListMaterializationOverrideForTesting(
-    size_t _source_index
+    size_t source_index
 ) {
     const auto* hook = g_materialization_override.current.load(std::memory_order_acquire);
     if (hook == nullptr) {
@@ -46,13 +46,13 @@ void InvokeDirectCommandListMaterializationOverrideForTesting(
             g_materialization_override.cv.notify_all();
         }
     });
-    hook->before_source(hook->context, _source_index);
+    hook->before_source(hook->context, source_index);
 }
 
 bool TryInstallRHIDirectCommandListMaterializationOverrideForTesting(
-    const RHIDirectCommandListMaterializationOverrideForTesting* _override
+    const RHIDirectCommandListMaterializationOverrideForTesting* override
 ) noexcept {
-    if (_override == nullptr || _override->before_source == nullptr) {
+    if (override == nullptr || override->before_source == nullptr) {
         return false;
     }
     std::lock_guard lock(g_materialization_override.mutex);
@@ -61,20 +61,20 @@ bool TryInstallRHIDirectCommandListMaterializationOverrideForTesting(
         return false;
     }
     g_materialization_override.current.store(
-        _override, std::memory_order_release
+        override, std::memory_order_release
     );
     return true;
 }
 
 bool RemoveRHIDirectCommandListMaterializationOverrideForTesting(
-    const RHIDirectCommandListMaterializationOverrideForTesting* _override
+    const RHIDirectCommandListMaterializationOverrideForTesting* override
 ) noexcept {
-    if (_override == nullptr) {
+    if (override == nullptr) {
         return false;
     }
     std::unique_lock lock(g_materialization_override.mutex);
     if (g_materialization_override.retiring ||
-        g_materialization_override.current.load(std::memory_order_relaxed) != _override) {
+        g_materialization_override.current.load(std::memory_order_relaxed) != override) {
         return false;
     }
     g_materialization_override.retiring = true;

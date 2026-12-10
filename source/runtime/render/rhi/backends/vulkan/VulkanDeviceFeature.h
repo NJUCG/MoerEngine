@@ -27,60 +27,60 @@ class VulkanDeviceCapabilities final {
 public:
     // Optional features that were enabled when creating the logical device.
     inline bool IsCooperativeMatrixEnabled() const {
-        return m_has_khr_cooperative_matrix;
+        return has_khr_cooperative_matrix;
     }
 
     inline bool IsCooperativeMatrixRobustBufferAccessEnabled() const {
-        return m_has_khr_cooperative_matrix_robust_buffer_access;
+        return has_khr_cooperative_matrix_robust_buffer_access;
     }
 
     inline bool IsCooperativeVectorEnabled() const {
-        return m_has_nv_cooperative_vector;
+        return has_nv_cooperative_vector;
     }
 
     inline bool IsCooperativeVectorTrainingEnabled() const {
-        return m_has_nv_cooperative_vector_training;
+        return has_nv_cooperative_vector_training;
     }
 
     // cooperative bundle 依赖的 core feature 前置条件。
     inline bool HasCooperativeLowPrecisionSupport() const {
-        return m_has_shader_float16 || m_has_shader_int8;
+        return has_shader_float16 || has_shader_int8;
     }
 
     inline bool HasCooperativeStorageSupport() const {
-        return m_has_storage_buffer_16bit_access || m_has_uniform_and_storage_buffer_16bit_access ||
-               m_has_storage_buffer_8bit_access || m_has_uniform_and_storage_buffer_8bit_access;
+        return has_storage_buffer_16bit_access || has_uniform_and_storage_buffer_16bit_access ||
+               has_storage_buffer_8bit_access || has_uniform_and_storage_buffer_8bit_access;
     }
 
     inline bool IsCooperativeInferenceEnabled() const {
-        return IsCooperativeMatrixEnabled() && IsCooperativeVectorEnabled() && m_has_vulkan_memory_model &&
+        return IsCooperativeMatrixEnabled() && IsCooperativeVectorEnabled() && has_vulkan_memory_model &&
                HasCooperativeLowPrecisionSupport() && HasCooperativeStorageSupport();
     }
 
     // optional extensions
-    bool m_has_ext_descriptor_heap                         = false;
-    bool m_has_khr_maintenance5                            = false;
-    bool m_has_descriptor_buffer_push                      = false;
-    bool m_has_ext_descriptor_buffer                       = false;
-    bool m_has_khr_acceleration_structure                  = false;
-    bool m_has_khr_ray_tracing_pipeline                    = false;
-    bool m_has_khr_ray_query                               = false;
-    bool m_has_khr_cooperative_matrix                      = false;
-    bool m_has_khr_cooperative_matrix_robust_buffer_access = false;
-    bool m_has_nv_cooperative_vector                       = false;
-    bool m_has_nv_cooperative_vector_training              = false;
+    bool has_ext_descriptor_heap                         = false;
+    bool has_khr_maintenance5                            = false;
+    bool has_descriptor_buffer_push                      = false;
+    bool has_ext_descriptor_buffer                       = false;
+    bool has_khr_acceleration_structure                  = false;
+    bool has_khr_ray_tracing_pipeline                    = false;
+    bool has_khr_ray_query                               = false;
+    bool has_khr_cooperative_matrix                      = false;
+    bool has_khr_cooperative_matrix_robust_buffer_access = false;
+    bool has_nv_cooperative_vector                       = false;
+    bool has_nv_cooperative_vector_training              = false;
 
-    bool m_has_memory_priority              = false;
-    bool m_has_pageable_device_local_memory = false;
+    bool has_memory_priority              = false;
+    bool has_pageable_device_local_memory = false;
 
     // cooperative bundle 依赖的 core feature 前置条件。
-    bool m_has_shader_float16                          = false;
-    bool m_has_shader_int8                             = false;
-    bool m_has_vulkan_memory_model                     = false;
-    bool m_has_storage_buffer_16bit_access             = false;
-    bool m_has_uniform_and_storage_buffer_16bit_access = false;
-    bool m_has_storage_buffer_8bit_access              = false;
-    bool m_has_uniform_and_storage_buffer_8bit_access  = false;
+    bool has_shader_float16                          = false;
+    bool has_shader_int8                             = false;
+    bool has_vulkan_memory_model                     = false;
+    bool has_storage_buffer_16bit_access             = false;
+    bool has_uniform_and_storage_buffer_16bit_access = false;
+    bool has_storage_buffer_8bit_access              = false;
+    bool has_uniform_and_storage_buffer_8bit_access  = false;
 };
 
 } // namespace Moer::Render
