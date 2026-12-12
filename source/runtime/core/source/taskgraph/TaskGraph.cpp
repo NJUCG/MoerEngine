@@ -4,8 +4,6 @@
 #include "platform/Platform.h"
 #include "taskgraph/GraphTask.h"
 #include "taskgraph/ThreadManager.h"
-//#define NOMINMAX 1
-#undef max
 
 namespace {
 thread_local EThread::Type g_task_graph_worker_thread = EThread::UNKNOWN_THREAD;
@@ -29,7 +27,7 @@ void TaskGraph::Init() {
             throw std::bad_alloc();
         }
         try {
-            instance = MoerPlacementNew(storage) TaskGraph();
+            MoerPlacementNew(storage) TaskGraph();
         } catch (...) {
             Memory::Free(storage);
             throw;
@@ -44,23 +42,13 @@ void TaskGraph::Shutdown() {
             Platform::FailFast("TaskGraph shutdown requested from an AnyThread worker");
         }
         MoerDelete(instance);
-        instance = nullptr;
     }
 }
-void TaskGraph::AttachToNameThread(EThread::Type type) {
-    m_workers[EThread::GetThreadIndex(type)].attached = true;
-}
-TaskThreadBase& TaskGraph::GetThread(ThreadIndex index) {
-    assert(m_workers[index].task_thread->GetIndex() == index);
-    return *m_workers[index].task_thread;
-}
 
-void TaskGraph::WakeUpWorkerThread(Moer::int32 threadIndex, QueueIndex index) noexcept {
-    assert(threadIndex >= m_named_thread_count && threadIndex < m_thread_count);
-    m_workers[threadIndex].task_thread->Wake(index);
-}
 void TaskGraph::WakeWorkerCallback(void* context, Moer::int32 threadIndex) noexcept {
-    static_cast<TaskGraph*>(context)->WakeUpWorkerThread(threadIndex, EThread::MAIN_QUEUE);
+    auto& workers = static_cast<TaskGraph*>(context)->m_workers;
+    assert(threadIndex >= EThread::NamedThreadCount && threadIndex < workers.size());
+    workers[threadIndex].task_thread->Wake(EThread::MAIN_QUEUE);
 }
 void TaskGraph::SetCurrentWorkerThread(EThread::Type thread) noexcept {
     g_task_graph_worker_thread = thread;
@@ -79,118 +67,71 @@ void TaskGraph::WaitUntilTaskComplete(GraphEventRef&& task, EThread::Type curren
 };
 TaskGraph::TaskGraph() {
     assert(instance == nullptr);
-    const Moer::int32 actual_thread_num = Platform::GetProcessorCoreCount();
 
-    m_named_thread_count                   = EThread::NamedThreadCount;
-    const Moer::int32 min_worker_thread_per_priority = 1;
-    const Moer::int32 min_thread_count =
-        min_worker_thread_per_priority * EThread::PriorityCount + m_named_thread_count;
-
-    // EThread reserves the all-ones 8-bit index for UNKNOWN_THREAD, so valid
-    // worker/named indices end at 254 even on very large server topologies.
-    m_thread_count = std::min(
-        std::max(min_thread_count, actual_thread_num),
-        static_cast<Moer::int32>(EThread::UNKNOWN_THREAD)
+    // The all-ones 8-bit index is reserved for UNKNOWN_THREAD. Give each priority at least one worker.
+    constexpr Moer::int32 min_threads = EThread::NamedThreadCount + EThread::PriorityCount;
+    const auto thread_count = std::clamp<Moer::int32>(
+        Platform::GetProcessorCoreCount(), min_threads, EThread::UNKNOWN_THREAD
     );
-
-    m_worker_thread_count = m_thread_count - m_named_thread_count;
     m_worker_topology = Moer::TaskGraphDetail::BuildWorkerPoolTopology(
-        m_named_thread_count,
-        m_worker_thread_count
+        EThread::NamedThreadCount, thread_count - EThread::NamedThreadCount
     );
-
-    // Allocate the owning scheduler before raw queue objects so a failure here
-    // cannot strand TaskThread Event resources in a partially-built TaskGraph.
     m_any_thread_scheduler = std::make_unique<AnyThreadScheduler>(
-        m_worker_topology,
-        &TaskGraph::WakeWorkerCallback,
-        this
+        m_worker_topology, &TaskGraph::WakeWorkerCallback, this
     );
 
-    Moer::int32 constructed_task_threads = 0;
-    try {
-        for (Moer::int32 i = 0; i < m_thread_count; i++) {
-            EThread::Type type = EThread::SetThreadIndex(EThread::UNKNOWN_THREAD, i);
-            const Moer::int32 priority_index =
-                i < m_named_thread_count ? 0 : GetThreadPriorityFromIndex(i);
-            assert(priority_index >= 0 && priority_index < EThread::PriorityCount);
-            const ThreadPriority priority = priority_index << EThread::PRIORITY_SHEFT;
-            type                          = EThread::SetPriority(type, priority);
-            m_workers[i].task_thread = i >= m_named_thread_count
-                                           ? static_cast<TaskThreadBase*>(new TaskThreadAnyThread(type))
-                                           : static_cast<TaskThreadBase*>(new NamedThread);
-            m_workers[i].task_thread->SetAttributes(type, &m_workers[i]);
-            ++constructed_task_threads;
-        }
+    // All queues and pooled events must exist before the first worker can wake a peer.
+    m_workers.resize(thread_count);
+    for (Moer::int32 i = 0; i < EThread::NamedThreadCount; ++i) {
+        m_workers[i].task_thread = std::make_unique<NamedThread>(static_cast<EThread::Type>(i));
+    }
+    for (Moer::int32 i = EThread::NamedThreadCount; i < thread_count; ++i) {
+        const auto priority = m_worker_topology.PriorityForThread(i);
+        const auto type = EThread::SetPriority(static_cast<EThread::Type>(i), priority << EThread::PRIORITY_SHEFT);
+        m_workers[i].task_thread = std::make_unique<TaskThreadAnyThread>(type);
+    }
 
-        instance = this; // Worker entry resolves the graph through the singleton.
-        // TODO: no handle for thread groups.
-        for (Moer::int32 i = m_named_thread_count; i < m_thread_count; i++) {
-            const Moer::int32 priority = GetThreadPriorityFromIndex(i);
-            const std::string name = "WorkerThread_" + GetPriorityStr(priority) + "_" +
-                                     std::to_string(m_worker_topology.LocalIndex(i, priority));
-            m_workers[i].actual_thread = RunnableThread::Create(
-                &GetThread(i),
-                ThreadAttributes{
-                    .affinity = Affinity::AnyOf(i, std::move(Affinity::All())),
-                    .name     = name
-                }
-            );
-            m_workers[i].attached = true;
+    instance = this; // Worker entry resolves the graph through the singleton.
+    try {
+        for (Moer::int32 i = EThread::NamedThreadCount; i < thread_count; ++i) {
+            const auto priority = m_worker_topology.PriorityForThread(i);
+            const auto name = "WorkerThread_" + GetPriorityStr(priority) + "_" +
+                              std::to_string(m_worker_topology.LocalIndex(i, priority));
+            m_workers[i].actual_thread.reset(RunnableThread::Create(
+                m_workers[i].task_thread.get(),
+                ThreadAttributes{.affinity = Affinity::AnyOf(i, Affinity::All()), .name = name}
+            ));
         }
     } catch (...) {
-        // Successfully-started workers still require the live singleton while
-        // they observe their close signal and leave the scheduler loop.
-        for (Moer::int32 i = m_named_thread_count; i < m_thread_count; ++i) {
-            if (m_workers[i].actual_thread != nullptr) {
-                m_workers[i].task_thread->RequestQuit(QUIT);
-            }
-        }
-        for (Moer::int32 i = m_named_thread_count; i < m_thread_count; ++i) {
-            if (m_workers[i].actual_thread != nullptr) {
-                m_workers[i].actual_thread->WaitUntilFinished();
-                MoerDelete(m_workers[i].actual_thread);
-                m_workers[i].actual_thread = nullptr;
-            }
-        }
-        if (instance == this) {
-            instance = nullptr;
-        }
-        for (Moer::int32 i = 0; i < constructed_task_threads; ++i) {
-            delete m_workers[i].task_thread;
-            m_workers[i].task_thread = nullptr;
-        }
-        m_any_thread_scheduler.reset();
+        StopWorkers();
+        instance = nullptr;
         throw;
     }
 }
 
 TaskGraph::~TaskGraph() {
-    // TaskSystem shutdown requires external producers to be quiescent. Keep
-    // every priority pool alive until already-published work (including
-    // cross-priority continuations) has completed, then close the workers.
+    // Named owners have already stopped. Drain published work, including nested continuations.
     m_any_thread_scheduler->BeginDrain();
     m_any_thread_scheduler->WaitUntilIdle();
-    for (Moer::int32 i = 0; i < m_thread_count; i++) {
-        m_workers[i].task_thread->RequestQuit(QUIT);
-    }
-    for (Moer::int32 i = 0; i < m_thread_count; i++) {
-        if (i >= m_named_thread_count) {
-            m_workers[i].actual_thread->WaitUntilFinished();
-
-            MoerDelete(m_workers[i].actual_thread);
-            m_workers[i].actual_thread = nullptr;
-        }
-        m_workers[i].attached = false;
-        // Named owners are externally joined before TaskSystem shutdown (the
-        // render service enforces this ordering), but TaskGraph still owns the
-        // NamedThread queue objects and their pooled Events.
-        delete m_workers[i].task_thread;
-        m_workers[i].task_thread = nullptr;
-    }
-    m_any_thread_scheduler.reset();
+    StopWorkers();
     instance = nullptr;
 }
+
+void TaskGraph::StopWorkers() noexcept {
+    // Keep the scheduler, singleton and every queue alive until all started workers are joined.
+    for (auto& worker : m_workers) {
+        if (worker.actual_thread) {
+            worker.task_thread->RequestQuit(QUIT);
+        }
+    }
+    for (auto& worker : m_workers) {
+        if (worker.actual_thread) {
+            worker.actual_thread->WaitUntilFinished();
+            worker.actual_thread.reset();
+        }
+    }
+}
+
 EThread::Type TaskGraph::GetCurrentThread(bool localQueue) {
     if (!EThread::IsUnKnownThread(g_task_graph_worker_thread)) {
         return EThread::Type(
@@ -235,76 +176,31 @@ void TaskGraph::ReturnThread(EThread::Type index) {
     m_workers[EThread::GetThreadIndex(index)].task_thread->RequestQuit(queue_index);
 };
 void TaskGraph::WaitUntilTasksComplete(const GraphEventArray& task_events, EThread::Type currentThread) {
-    EThread::Type current_thread_type = currentThread;
-
-    bool is_named_thread = false;
-    if (EThread::GetThreadIndex(currentThread) == EThread::UNKNOWN_THREAD) {
-        ThreadPriority priority = EThread::GetThreadPriority(currentThread);
-        currentThread           = GetCurrentThread();
-        current_thread_type     = EThread::SetPriority(currentThread, priority << EThread::PRIORITY_SHEFT);
-
-    } else {
-        currentThread = (EThread::Type)EThread::GetThreadIndex(currentThread);
-    }
-    is_named_thread = EThread::GetThreadIndex(current_thread_type) < EThread::NamedThreadCount;
-    if (is_named_thread && !IsThreadProcessingTask(current_thread_type)) {
-        if (task_events.size() < 8) {
-            bool pending = false;
-            for (Moer::int32 index = 0; index < task_events.size(); index++) {
-                GraphEvent* task = task_events[index].Get();
-                if (task != nullptr && !task->IsComplete()) {
-                    pending = true;
-                    break;
-                }
-            }
-            if (!pending) {
-                // no task left
-                return;
-            }
-        }
-
-        // task not complete
-        //TODO: named thread waiting for a task on other thread which is waiting on task on this named thread will cause dead lock
-        // because named thread won't flush its task queue until waiting operation
-        //check dependency ?
-
-        // GraphTask<ReturnGraphTask>::CreateTask(&task_events, current_thread_type).ConstructAndDispatchWhenReady(current_thread_type);
-        GraphTask<ReturnGraphTask>::Create(current_thread_type).Wait(task_events).Dispatch();
-        ProcessThreadUntilReturn(current_thread_type);
-    } else {
-        ScopeEventRef scope_event;
-        TriggerEventWhenTasksComplete(scope_event.m_event, task_events, currentThread);
-    }
-}
-
-void TaskGraph::TriggerEventWhenTasksComplete(
-    Event*                 event,
-    const GraphEventArray& task_events,
-    EThread::Type          currentThread,
-    EThread::Type          triggerThread
-) {
-    assert(event != nullptr);
-    bool pending = true;
-    if (task_events.size() <
-        8) // don't bother to check for completion if there are lots of prereqs...too expensive to check
-    {
-        pending = false;
-        for (Moer::int32 index = 0; index < task_events.size(); index++) {
-            GraphEventRef task = task_events[index];
-            if (task != nullptr && !task->IsComplete()) {
-                pending = true;
-                break;
-            }
-        }
-    }
-    if (!pending) {
-        event->Trigger();
+    // Avoid allocating a waiter for small, already-completed sets.
+    if (task_events.size() < 8 && std::none_of(task_events.begin(), task_events.end(), [](const auto& event) {
+            return event && !event->IsComplete();
+        })) {
         return;
     }
-    // GraphTask<TriggerEventGraphTask>::CreateTask(&task_events, currentThread).ConstructAndDispatchWhenReady(event, triggerThread);
 
-    GraphTask<TriggerEventGraphTask>::Create(event, triggerThread).Wait(task_events).Dispatch();
+    if (EThread::IsUnKnownThread(currentThread)) {
+        const auto priority = EThread::GetThreadPriority(currentThread);
+        currentThread = EThread::SetPriority(GetCurrentThread(), priority << EThread::PRIORITY_SHEFT);
+    }
+    if (EThread::GetThreadIndex(currentThread) < EThread::NamedThreadCount &&
+        !IsThreadProcessingTask(currentThread)) {
+        // A named thread may itself own a prerequisite, so pump its queue until the return task fires.
+        GraphTask<ReturnGraphTask>::Create(currentThread).Wait(task_events).Dispatch();
+        ProcessThreadUntilReturn(currentThread);
+    } else {
+        EventRef event;
+        GraphTask<TriggerEventGraphTask>::Create(static_cast<Event*>(event), EThread::AnyThread_HighPri)
+            .Wait(task_events)
+            .Dispatch();
+        event.Wait();
+    }
 }
+
 void TaskGraph::QueueTask(
     BaseGraphTask* task,
     EThread::Type  _prefered_thread,
@@ -324,12 +220,10 @@ void TaskGraph::QueueTask(
     // cannot linearize between them and strand a continuation after shutdown.
     [[maybe_unused]] auto named_admission =
         m_any_thread_scheduler->AcquireNamedPublication();
-    EThread::Type temp_current_thread;
-    temp_current_thread = GetCurrentThread();
 
     ThreadIndex index       = EThread::GetThreadIndex(_prefered_thread);
     QueueIndex  queue_index = EThread::GetQueueIndex(_prefered_thread);
-    if (EThread::GetThreadIndex(temp_current_thread) == index) {
+    if (EThread::GetThreadIndex(GetCurrentThread()) == index) {
         m_workers[index].task_thread->EnqueueFromCurrentThread(queue_index, task);
     } else {
         m_workers[index].task_thread->EnqueueFromExternThread(queue_index, task);

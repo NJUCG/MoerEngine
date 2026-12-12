@@ -1,13 +1,10 @@
-﻿#ifndef TASK_SYSTEM_H
+#ifndef TASK_SYSTEM_H
 #define TASK_SYSTEM_H
 
 #include "TaskGraph.h"
 namespace Moer {
-CORE_API bool  TaskGraphTest();
 class CORE_API TaskSystem {
 public:
-    TaskSystem() = default;
-    ~TaskSystem() {}
     static void Init();
     // External and named-thread producers must be quiescent before shutdown,
     // and every named-thread owner must already be stopped and externally

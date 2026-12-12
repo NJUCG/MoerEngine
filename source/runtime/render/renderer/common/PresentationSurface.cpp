@@ -1,7 +1,7 @@
 #include "renderer/common/PresentationSurface.h"
 #include "GraphResourceBoundary.h"
 
-#include "RenderThread.h"
+#include "Core.h"
 #include "rhi/executor/RHIExecutor.h"
 
 #include <cassert>
@@ -353,7 +353,7 @@ bool PresentationSurface::FrameBufferMatches(Extent2D extent) const noexcept {
 }
 
 void PresentationSurface::AssertRenderOwner() const noexcept {
-    assert(!IsRenderThreadRunning() || IsCurrentlyRenderThread());
+    assert(!IsRenderThreadInitialized() || IsCurrentlyRenderThread());
 }
 
 } // namespace Moer::Render

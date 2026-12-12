@@ -7,6 +7,7 @@
 #include "misc/Types.h"
 #include "platform/Platform.h"
 #include <assert.h>
+#include <atomic>
 #include <string>
 #include <thread>
 #include <variant>
@@ -75,7 +76,7 @@ public:
 
 private:
     static Moer::uint32 g_game_thread_id;
-    static Moer::uint32 g_render_thread_id;
+    static std::atomic<Moer::uint32> g_render_thread_id;
     ThreadManager() {
         Initialize();
     }
@@ -160,19 +161,5 @@ public:
     virtual void        Stop()     = 0;
     virtual void        Exit()     = 0;
     virtual ThreadIndex GetIndex() = 0;
-
-protected:
-    bool m_stop;
-};
-
-class TestRunnanble : public Runnable {
-public:
-    virtual Moer::uint32 Run() override;
-    virtual void        Init() override;
-    virtual void        Stop() override;
-    virtual void        Exit() override;
-    virtual ThreadIndex GetIndex() override {
-        return 0;
-    }
 };
 #endif // !THREAD_MANAGER_H
