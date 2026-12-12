@@ -128,7 +128,7 @@ LightingPass::Prepare(const RTContext& rt_ctx, const DI::LightBufferParams& ligh
         1
     );
     command.presample_grid_dispatch =
-        uint3(div_ceil(is_ctx.GetGridRuntimeConfig().num_light_slot, DI_PRESAMPLE_GRID_SIZE), 1, 1);
+        uint3(div_ceil(is_ctx.GetGridLightSlotCount(), DI_PRESAMPLE_GRID_SIZE), 1, 1);
     const uint2 lighting_extent = rt_ctx.frame_rt.diffuse_lighting->GetExtent().xy;
     command.screen_dispatch     = uint3(
         div_ceil(lighting_extent.x, DI_SCREEN_TILE_SIZE), div_ceil(lighting_extent.y, DI_SCREEN_TILE_SIZE), 1

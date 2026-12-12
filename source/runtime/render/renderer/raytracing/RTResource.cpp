@@ -545,16 +545,16 @@ void RTContext::Tick(Camera& _camera, float2 _jitter) {
         }
 
         if (!ris_buf ||
-            2 * std::max(is_ctx.GetSegmentAllocator().GetTotalSize(), 1u) > ris_buf->GetNumElement()) {
+            2 * std::max(is_ctx.GetRISSlotCount(), 1u) > ris_buf->GetNumElement()) {
             ris_buf = device.CreateBuffer<uint32>(
                 "Raytracing::ris_buf",
-                2 * std::max(is_ctx.GetSegmentAllocator().GetTotalSize(), 1u),
+                2 * std::max(is_ctx.GetRISSlotCount(), 1u),
                 EBufferUsageFlags::UNORDERED_ACCESS
             );
 
             ris_light_data_buf = device.CreateBuffer<uint4>(
                 "Raytracing::ris_light_data_buf",
-                2 * std::max(is_ctx.GetSegmentAllocator().GetTotalSize(), 1u),
+                2 * std::max(is_ctx.GetRISSlotCount(), 1u),
                 EBufferUsageFlags::UNORDERED_ACCESS
             );
         }

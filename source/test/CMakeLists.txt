@@ -199,7 +199,7 @@ endif()
 moer_add_contract(TestShaderStageSupport ShaderStageSupportContract ShaderStageSupportTest.cpp Moer::Render)
 
 set(test_target TestShaderConstants)
-add_executable(${test_target} "ShaderConstantsTest.cpp")
+add_executable(${test_target} "ShaderConstantsTest.cpp" "${moer_source_dir}/runtime/render/renderer/raytracing/Configs.cpp")
 target_link_libraries(${test_target} PRIVATE Moer::Render)
 target_compile_definitions(${test_target} PRIVATE MOER_TEST_WORKSPACE="${BINARY_ROOT_DIR}/bin/$<CONFIG>")
 set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
