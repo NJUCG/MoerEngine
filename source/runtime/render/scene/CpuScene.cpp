@@ -693,28 +693,7 @@ void CpuScene::UpdateMeshes() {
     });
 }
 
-Render::GpuSceneUpdate CpuScene::BuildGpuSceneUpdate(
-    bool full_rebuild,
-    bool update_lights,
-    bool update_materials,
-    bool update_meshes,
-    bool rebuild_rt_blas,
-    bool update_rt_instances
-) const {
-    Render::GpuSceneUpdate update{};
-    update.full_rebuild     = full_rebuild;
-    update.update_lights    = full_rebuild || update_lights;
-    update.update_materials = full_rebuild || update_materials;
-    update.update_meshes    = full_rebuild || update_meshes;
-
-    if (full_rebuild || rebuild_rt_blas) {
-        update.raytracing_update = Render::EGpuSceneRaytracingUpdate::RebuildBlas;
-    } else if (update_meshes) {
-        update.raytracing_update = Render::EGpuSceneRaytracingUpdate::RebuildTlas;
-    } else if (update_rt_instances) {
-        update.raytracing_update = Render::EGpuSceneRaytracingUpdate::UpdateInstances;
-    }
-
+void CpuScene::PopulateGpuSceneUpdate(Render::GpuSceneUpdate& update) const {
     const auto& registry = m_logical_scene.r();
     auto to_key = [](entt::entity entity) -> Render::GpuSceneResourceKey {
         return entity == entt::null ?
@@ -722,7 +701,7 @@ Render::GpuSceneUpdate CpuScene::BuildGpuSceneUpdate(
                    static_cast<Render::GpuSceneResourceKey>(entt::to_integral(entity));
     };
 
-    if (full_rebuild) {
+    if (update.full_rebuild) {
         update.textures.reserve(registry.view<const ecs::CTexture>().size());
         registry.view<const ecs::CTexture>().each(
             [&](entt::entity entity, const ecs::CTexture& texture) {
@@ -769,7 +748,6 @@ Render::GpuSceneUpdate CpuScene::BuildGpuSceneUpdate(
     if (update.update_meshes) {
         update.draw_commands = m_draw_cmd_buf;
         update.primitives    = m_primitive_buf;
-        update.instances     = m_instance_buf;
         update.cluster_groups = m_cluster_group_buf;
 
         const auto& mega      = mega_buf();
@@ -778,7 +756,8 @@ Render::GpuSceneUpdate CpuScene::BuildGpuSceneUpdate(
         update.packed_tangents = mega.packed_tangent;
         update.texcoords0     = mega.texcoord0;
         update.indices        = mega.index;
-    } else if (update_rt_instances) {
+    }
+    if (update.update_meshes || update.raytracing_update == Render::EGpuSceneRaytracingUpdate::UpdateInstances) {
         update.instances = m_instance_buf;
     }
 
@@ -865,8 +844,6 @@ Render::GpuSceneUpdate CpuScene::BuildGpuSceneUpdate(
             }
         );
     }
-
-    return update;
 }
 
 } // namespace Moer

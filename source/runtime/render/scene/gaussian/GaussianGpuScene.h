@@ -19,7 +19,7 @@ BuildGaussianGpuUpload(const GaussianSceneSnapshot& snapshot, bool should_includ
 
 class RENDER_API GaussianGpuScene {
 public:
-    void ApplyUpdate(std::shared_ptr<const GaussianSceneSnapshot> snapshot, CommandList& commands);
+    void ApplyUpdate(const GaussianSceneSnapshot& snapshot, CommandList& commands);
     const BufferRef& GetGaussianBuffer() const {
         return m_gaussian_buffer;
     }
@@ -27,10 +27,10 @@ public:
         return m_instance_buffer;
     }
     uint32 GetGaussianCount() const {
-        return m_gaussian_count;
+        return m_gaussian_buffer ? static_cast<uint32>(m_gaussian_buffer->GetByteSize() / sizeof(GGaussian)) : 0;
     }
     uint32 GetInstanceCount() const {
-        return m_instance_count;
+        return static_cast<uint32>(m_instances.size());
     }
     const std::vector<GGaussianInstance>& GetInstances() const { return m_instances; }
     const std::vector<Box3D>& GetBounds() const { return m_bounds; }
@@ -44,8 +44,6 @@ private:
     BufferRef                     m_gaussian_buffer;
     BufferRef                     m_instance_buffer;
     std::vector<GaussianAssetRef> m_assets;
-    uint32                        m_gaussian_count = 0;
-    uint32                        m_instance_count = 0;
     uint64                        m_revision       = 0;
 };
 } // namespace Moer::Render

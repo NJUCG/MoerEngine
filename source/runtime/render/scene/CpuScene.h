@@ -93,14 +93,8 @@ public:
     uint32 GetLightCount() const;
     std::optional<uint32> GetLightIndex(entt::entity entity) const;
 
-    Render::GpuSceneUpdate BuildGpuSceneUpdate(
-        bool full_rebuild,
-        bool update_lights,
-        bool update_materials,
-        bool update_meshes,
-        bool rebuild_rt_blas,
-        bool update_rt_instances
-    ) const;
+    // Fill a fresh snapshot according to the changes selected by Scene.
+    void PopulateGpuSceneUpdate(Render::GpuSceneUpdate& update) const;
 
 private:
     ecs::LogicalScene& m_logical_scene;

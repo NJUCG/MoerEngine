@@ -172,7 +172,7 @@ bool ConvertLight(entt::entity entity, const Scene& scene, PolymorphicLightInfo&
 RaytracingSceneFrameSnapshot CaptureRaytracingSceneFrameSnapshot(const Scene& scene) {
     RaytracingSceneFrameSnapshot snapshot{};
     const auto&                  registry  = scene.r();
-    const auto&                  cpu_scene = scene.GetCpuScene();
+    const auto&                  cpu_scene = scene.cpu_scene();
 
     snapshot.primitive_count = cpu_scene.GetPrimitiveCount();
     snapshot.light_count     = cpu_scene.GetLightCount();

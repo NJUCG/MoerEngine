@@ -148,36 +148,6 @@ SceneCacheHeader SceneCache::CreateHeader(
     return header;
 }
 
-// 只写文件头，方便调试 cache 格式
-bool SceneCache::WriteHeaderOnlyForDebug(
-    const std::filesystem::path& cache_path,
-    const SceneCacheHeader&      header
-) {
-    std::error_code ec;
-    std::filesystem::create_directories(cache_path.parent_path(), ec);
-    if (ec) {
-        LOG_WARNING(
-            "Scene Cache debug header write failed: path={}, step=create_directories, filesystem_error={}",
-            cache_path.string(),
-            ec.message()
-        );
-        return false;
-    }
-
-    std::ofstream stream(cache_path, std::ios::binary | std::ios::trunc);
-    if (!stream.is_open()) {
-        LOG_WARNING("Scene Cache debug header write failed: path={}, step=open", cache_path.string());
-        return false;
-    }
-
-    stream.write(reinterpret_cast<const char*>(&header), sizeof(SceneCacheHeader));
-    if (!stream.good()) {
-        LOG_WARNING("Scene Cache debug header write failed: path={}, step=write_header", cache_path.string());
-        return false;
-    }
-    return true;
-}
-
 // 从 cache 文件开头读取文件头
 bool SceneCache::ReadHeader(const std::filesystem::path& cache_path, SceneCacheHeader& out_header) {
     std::ifstream stream(cache_path, std::ios::binary);

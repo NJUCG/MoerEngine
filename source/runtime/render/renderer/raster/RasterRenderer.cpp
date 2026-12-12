@@ -478,7 +478,7 @@ RasterRenderer::PrepareFrame(const SharedPtr<EditorConfig> editor_config, const 
         prepare_workload.scene_ready_frames        = updates.scene_ready ? 1u : 0u;
         prepare_workload.scene_dirty_frames        = static_cast<bool>(updates.tick_state) ? 1u : 0u;
         prepare_workload.initial_gpu_update_frames = updates.initial_gpu_update ? 1u : 0u;
-        prepare_workload.update_gpu_update_frames  = updates.update_gpu_update ? 1u : 0u;
+        prepare_workload.update_gpu_update_frames  = updates.tick_gpu_update ? 1u : 0u;
         prepare_workload.geometry_snapshot_frames  = updates.geometry ? 1u : 0u;
     }
 
@@ -815,22 +815,13 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
     // 窗口资源就绪后再使用已准备好的场景快照。
 
     if (frame_packet.scene_updates.scene_ready) {
-        // 处理场景加载过程中遗留的命令
         auto& scene_updates = frame_packet.scene_updates;
-        const auto setup_scene_update_profiling = [&](GpuScene::PendingCommandList& commands) {
-            const uint64 graphics_source_order = next_profile_source_order++;
-            static_cast<void>(ensure_profile_source(commands, graphics_profile_binding, graphics_source_order)
-            );
+        const auto setup_scene_update_profiling = [&](CommandList& commands) {
+            ensure_profile_source(commands, graphics_profile_binding, next_profile_source_order++);
         };
         if (scene_updates.initial_gpu_update) {
             MOER_PROFILE_SCOPE("Raster.InitialSceneUpdate");
-            auto commands = render_scene->ApplyUpdate(
-                std::move(*scene_updates.initial_gpu_update),
-                setup_scene_update_profiling
-            );
-            RasterTool::ExecuteScenePendingCommands(
-                std::move(commands), device, gfx_queue
-            );
+            render_scene->SubmitUpdate(std::move(*scene_updates.initial_gpu_update), setup_scene_update_profiling);
         }
 
         if (first_load) {
@@ -865,15 +856,9 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
         auto& raster_config = frame_packet.raster_config;
 
         const auto& scene_tick_state = scene_updates.tick_state;
-        if (scene_updates.update_gpu_update) {
+        if (scene_updates.tick_gpu_update) {
             MOER_PROFILE_SCOPE("Raster.SceneUpdate");
-            auto commands = render_scene->ApplyUpdate(
-                std::move(*scene_updates.update_gpu_update),
-                setup_scene_update_profiling
-            );
-            RasterTool::ExecuteScenePendingCommands(
-                std::move(commands), device, gfx_queue
-            );
+            render_scene->SubmitUpdate(std::move(*scene_updates.tick_gpu_update), setup_scene_update_profiling);
         }
 
         // ExecuteFrontendRecordingPlan owns modern per-source binding and

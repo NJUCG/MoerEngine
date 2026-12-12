@@ -194,37 +194,6 @@ nrd::Denoiser ResolveNrdDenoiser(int denoiser_mode) {
 }
 #endif
 
-void ExecuteSceneUpdate(
-    RenderScene&     render_scene,
-    GpuSceneUpdate&& update,
-    RenderDevice&    device,
-    CommandQueue&    gfx_queue,
-    const GpuScene::PendingCommandListSetupCallback& setup_command_lists
-) {
-    (void)gfx_queue;
-    auto scene_cmd_list = render_scene.ApplyUpdate(
-        std::move(update), setup_command_lists
-    );
-    auto accepted = device.CreateFence();
-    scene_cmd_list.Signal(accepted, 1);
-    // Upload graphs publish SRV/Sampled/ASRead boundaries before returning.
-    const bool modern_graphics_profiling =
-        scene_cmd_list.HasGpuScopeRecorder() || scene_cmd_list.IsLegacyGpuProfilingSuppressedForGeneration();
-    Array<RHISubmissionRequest>           submissions{};
-    CmdSubmit                             graphics_submit = scene_cmd_list.Submit();
-    if (!modern_graphics_profiling) {
-        graphics_submit.TickProfiling();
-    }
-    submissions.emplace_back(
-        EQueueType::Graphics, std::move(graphics_submit)
-    );
-    RHIExecutor::Get().Submit(std::move(submissions), ERHIExecSubmitFlags::FlushGPU);
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-    if (!accepted->WaitSubmitted(1)) {
-        throw std::runtime_error("Compiled scene update was rejected before native submission");
-    }
-}
-
 } // namespace
 
 struct RaytracingRenderer::RuntimeState {
@@ -496,7 +465,7 @@ RaytracingRenderer::PrepareFrame(const SharedPtr<EditorConfig> editor_config, co
             prepare_workload.scene_ready_frames        = updates.scene_ready ? 1u : 0u;
             prepare_workload.scene_dirty_frames        = static_cast<bool>(updates.tick_state) ? 1u : 0u;
             prepare_workload.initial_gpu_update_frames = updates.initial_gpu_update ? 1u : 0u;
-            prepare_workload.update_gpu_update_frames  = updates.update_gpu_update ? 1u : 0u;
+            prepare_workload.update_gpu_update_frames  = updates.tick_gpu_update ? 1u : 0u;
             prepare_workload.geometry_snapshot_frames  = updates.geometry ? 1u : 0u;
         }
         {
@@ -814,16 +783,9 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
             state.first_load || state.b_new_env_map || scene_resources_recreated ||
             output_resources_recreated || ui_config.export_cfg.b_export;
         const bool nrd_active_this_frame = IsNrdDenoiserActive(ui_config.denoiser_cfg.denoiser_type);
-        const auto setup_scene_update_profiling = [&](GpuScene::PendingCommandList& commands) {
-            const uint64 graphics_source_order = next_profile_source_order++;
-            static_cast<void>(ensure_profile_source(commands, graphics_profile_binding, graphics_source_order)
-            );
-        };
-        const SceneUpdateResult scene_update =
-            ExecuteSceneUpdates(
-                frame_packet.scene_updates,
-                setup_scene_update_profiling
-            );
+        const bool rt_scene_replaced = SubmitSceneUpdates(frame_packet.scene_updates, [&](CommandList& commands) {
+            ensure_profile_source(commands, graphics_profile_binding, next_profile_source_order++);
+        });
 #if WITH_NRD
         const int nrd_mode_this_frame =
             ui_config.denoiser_cfg.denoiser_type;
@@ -847,7 +809,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         // normalizes only the external ASWrite TLAS inside the managed graph,
         // matching dev_parallel_rhi for dynamic-scene frames.
         render_graph_boundary_frame =
-            render_graph_boundary_frame || scene_update.rt_scene_replaced;
+            render_graph_boundary_frame || rt_scene_replaced;
 
         if (state.first_load) {
             state.first_load    = false;
@@ -1995,54 +1957,36 @@ bool RaytracingRenderer::RefreshSceneRuntimeRefs() {
     return rt_scene_changed;
 }
 
-RaytracingRenderer::SceneUpdateResult RaytracingRenderer::ExecuteSceneUpdates(
-    SceneUpdateBatch&                                  batch,
-    const GpuScene::PendingCommandListSetupCallback& setup_command_lists
+bool RaytracingRenderer::SubmitSceneUpdates(
+    SceneUpdateBatch&                        batch,
+    const std::function<void(CommandList&)>& setup_profiling
 ) {
+    if (!batch.initial_gpu_update && !batch.tick_gpu_update) {
+        return false;
+    }
+
     auto& state            = *runtime_state;
-    bool  updated          = false;
     bool  rt_scene_updated = false;
-    if (batch.initial_gpu_update) {
-        const bool has_rt_update =
-            batch.initial_gpu_update->raytracing_update != EGpuSceneRaytracingUpdate::None;
-        ExecuteSceneUpdate(
-            *render_scene,
-            std::move(*batch.initial_gpu_update),
-            device,
-            gfx_queue,
-            setup_command_lists
-        );
-        updated          = true;
-        rt_scene_updated = rt_scene_updated || has_rt_update;
+    const auto submit = [&](std::optional<GpuSceneUpdate>& update) {
+        if (!update) {
+            return;
+        }
+        const bool has_rt_update = update->raytracing_update != EGpuSceneRaytracingUpdate::None;
+        render_scene->SubmitUpdate(std::move(*update), setup_profiling);
         if (has_rt_update) {
+            rt_scene_updated = true;
             ++state.rt_instance_revision;
             ++state.scene_tlas_update_count;
         }
-    }
-    if (batch.update_gpu_update) {
-        const bool has_rt_update =
-            batch.update_gpu_update->raytracing_update != EGpuSceneRaytracingUpdate::None;
-        ExecuteSceneUpdate(
-            *render_scene,
-            std::move(*batch.update_gpu_update),
-            device,
-            gfx_queue,
-            setup_command_lists
-        );
-        updated          = true;
-        rt_scene_updated = rt_scene_updated || has_rt_update;
-        if (has_rt_update) {
-            ++state.rt_instance_revision;
-            ++state.scene_tlas_update_count;
-        }
-    }
-    const bool rt_scene_replaced = updated && RefreshSceneRuntimeRefs();
+    };
+    submit(batch.initial_gpu_update);
+    submit(batch.tick_gpu_update);
+
+    const bool rt_scene_replaced = RefreshSceneRuntimeRefs();
     if (rt_scene_updated && state.rt_scene) {
         state.current_tlas_revision = state.rt_instance_revision;
     }
-    return SceneUpdateResult{
-        .rt_scene_replaced      = rt_scene_replaced
-    };
+    return rt_scene_replaced;
 }
 
 void RaytracingRenderer::RecreateOutputResources(uint2 new_extent) {

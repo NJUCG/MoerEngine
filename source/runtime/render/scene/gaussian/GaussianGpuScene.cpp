@@ -5,13 +5,23 @@
 #include "rhi/RHI.h"
 #include "rhi/RHICommand.h"
 
-#include <algorithm>
+#include <utility>
 #include <limits>
 #include <span>
 #include <stdexcept>
 #include <unordered_map>
 
 namespace Moer::Render {
+namespace {
+
+void PackGeometry(GaussianGpuUpload& upload) {
+    for (const auto& asset : upload.assets) {
+        upload.gaussians.insert(upload.gaussians.end(), asset->gaussians.begin(), asset->gaussians.end());
+    }
+}
+
+} // namespace
+
 GaussianGpuUpload
 BuildGaussianGpuUpload(const GaussianSceneSnapshot& snapshot, bool should_include_geometry) {
     GaussianGpuUpload                                                   upload;
@@ -34,10 +44,6 @@ BuildGaussianGpuUpload(const GaussianSceneSnapshot& snapshot, bool should_includ
                 )
             );
             upload.assets.push_back(instance.asset);
-            if (should_include_geometry)
-                upload.gaussians.insert(
-                    upload.gaussians.end(), instance.asset->gaussians.begin(), instance.asset->gaussians.end()
-                );
         }
         GGaussianInstance gpu_instance{};
         gpu_instance.world_transform = Transpose(instance.world_transform);
@@ -58,19 +64,17 @@ BuildGaussianGpuUpload(const GaussianSceneSnapshot& snapshot, bool should_includ
         if (upload.instances.size() > std::numeric_limits<uint32>::max() / sizeof(GGaussianInstance))
             throw std::runtime_error("Gaussian instance buffer exceeds RHI size limit");
     }
+    if (should_include_geometry) {
+        PackGeometry(upload);
+    }
     return upload;
 }
 
-void GaussianGpuScene::ApplyUpdate(
-    std::shared_ptr<const GaussianSceneSnapshot> snapshot,
-    CommandList&                                 commands
-) {
-    auto       upload = std::make_shared<GaussianGpuUpload>(BuildGaussianGpuUpload(*snapshot, false));
-    const bool has_geometry_changed = upload->assets != m_assets;
-    if (has_geometry_changed)
-        *upload = BuildGaussianGpuUpload(*snapshot);
+void GaussianGpuScene::ApplyUpdate(const GaussianSceneSnapshot& snapshot, CommandList& commands) {
+    auto upload = BuildGaussianGpuUpload(snapshot, false);
+    const bool has_geometry_changed = upload.assets != m_assets;
 
-    const auto upload_buffer = [&](auto& data, BufferRef& out_buffer, const char* name) {
+    const auto upload_buffer = [&](const auto& data, BufferRef& out_buffer, const char* name) {
         if (data.empty()) {
             out_buffer = nullptr;
             return;
@@ -87,26 +91,22 @@ void GaussianGpuScene::ApplyUpdate(
             commands, std::as_bytes(std::span(data)), out_buffer->GetView(), name
         );
     };
-    if (has_geometry_changed)
-        upload_buffer(upload->gaussians, m_gaussian_buffer, "Gaussian geometry");
-    upload_buffer(upload->instances, m_instance_buffer, "Gaussian instances");
-    m_instances      = upload->instances;
-    m_bounds = upload->bounds;
-    m_assets         = upload->assets;
-    m_gaussian_count = 0;
-    for (const auto& asset : m_assets)
-        m_gaussian_count += static_cast<uint32>(asset->gaussians.size());
-    m_instance_count = static_cast<uint32>(upload->instances.size());
-    m_revision       = snapshot->revision;
+    if (has_geometry_changed) {
+        PackGeometry(upload);
+        upload_buffer(upload.gaussians, m_gaussian_buffer, "Gaussian geometry");
+        m_assets = std::move(upload.assets);
+    }
+    upload_buffer(upload.instances, m_instance_buffer, "Gaussian instances");
+    m_instances = std::move(upload.instances);
+    m_bounds    = std::move(upload.bounds);
+    m_revision  = snapshot.revision;
     LOG_INFO(
         "[GaussianScene] revision={} assets={} gaussians={} instances={} geometry_upload={}",
         m_revision,
         m_assets.size(),
-        m_gaussian_count,
-        m_instance_count,
+        GetGaussianCount(),
+        GetInstanceCount(),
         has_geometry_changed
     );
-    if (!commands.IsEmpty())
-        commands.AddCallback([upload, snapshot]() {}); // CopyFrom holds a non-owning CPU span.
 }
 } // namespace Moer::Render

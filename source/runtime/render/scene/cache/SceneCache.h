@@ -47,10 +47,6 @@ public:
     static SceneCacheHeader
     CreateHeader(const SceneCacheSourceIdentity& identity, ESceneCacheKind kind, uint64 payload_size = 0);
 
-    // 只写入 header，方便调试 cache 文件
-    static bool
-    WriteHeaderOnlyForDebug(const std::filesystem::path& cache_path, const SceneCacheHeader& header);
-
     // 从 cache 文件开头读取 header
     static bool ReadHeader(const std::filesystem::path& cache_path, SceneCacheHeader& out_header);
 

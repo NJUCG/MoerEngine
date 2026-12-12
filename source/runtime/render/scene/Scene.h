@@ -6,7 +6,6 @@
 #include "RenderAPI.h"
 #include "SceneLoadInfoAsync.h"
 #include "misc/Types.h"
-#include "rhi/RHIResource.h"
 #include "scene/SceneCreateInfo.h"
 
 #include "scene/LogicalComponents.h"
@@ -32,38 +31,10 @@ struct SceneUpdateBatch;
  * - GpuSceneUpdate: 交给 RenderScene 的纯值数据，不包含 ECS 引用或 GPU 资源
  * - RenderScene / GpuScene: renderer 侧所有权，不属于 Scene
  *
- * 改这里:
- * - 加新的对外场景 API: Scene.h + SceneQuery.cpp / SceneModify.cpp
- * - 改加载 / import / reset / cache 入口: SceneLifecycle.cpp + loader 目录
- * - 改每帧同步流程: SceneTickSync.cpp + CpuScene / GpuSceneUpdate
- * - 改 CPU Scene、bindless 或 Logical Scene bridge: SceneAccess.cpp
+ * SceneLifecycle 负责加载和重建，SceneTickSync 生成更新快照。
+ * SceneQuery / SceneModify 是编辑器和脚本的查询与修改入口。
+ * SceneAccess 仅供运行时内部和测试读取 CPU 数据或访问 ECS。
  *
- * 用法:
- * - 外部只通过 LoadSceneFromFile / Tick / Patch / Create* / Destroy* 操作场景
- * - 不直接改 CpuScene / RenderScene / GpuScene，先改 LogicalScene 或 Scene API
- * - Editor / tooling 优先依赖 Scene 和 scene/editing/SceneEditing，不直接碰 registry / LogicalScene
- *
- * ===============================================================
- *
- * 因为class Scene过于复杂，所以我们将Scene.cpp实现拆分为多个cpp文件：
- *
- * 文件职责划分：
- * - Scene.h：正式 runtime scene 接口，负责生命周期、tick/sync、通用 query/mutation、renderer handoff
- * - LogicalScene：内部 ECS / system 实现层
- * - SceneCreateInfo.h：负责 Scene API 的 CreateInfo 定义
- * - Scene.cpp拆分：
- *   - SceneLifecycle.cpp：负责生命周期 API，包括 load / import / reset / cache
- *   - SceneTickSync.cpp：负责 Tick / sync 主流程与 GpuSceneUpdate 快照生成
- *   - SceneQuery.cpp：负责 Scene query API
- *   - SceneModify.cpp：负责 Scene 修改 API，调用 LogicalScene，并维护同步数据与 Dirty 标记
- *   - SceneAccess.cpp：负责 CPU Scene、bindless 与 Logical Scene API
- * - scene/editing/SceneEditing：负责编辑器/工具层意图封装，把 UI 操作翻译为正式 Scene API 调用；不直接维护同步 tag
- *
- * 边界约束：
- * - Scene 是 Editor / Python / MCP 这类前端调用方应该优先依赖的正式入口
- * - LogicalScene / registry 仍存在，但属于 runtime 内部实现层
- * - logical_scene() / r() / GetRegistry() 这类接口仅保留给 runtime 内部和迁移阶段，不应继续向前端扩散
- * 
  * 【重要！】关于 pybind11
  * - 实现新的 Scene Query / Modify API 时，优先直接把正式 Scene API 设计成 pybind11 可绑定
  * - 数学值类型优先直接绑定到 pybind11，不要为了脚本接入把正式 API 改写成 STL 过渡层
@@ -74,53 +45,7 @@ struct SceneUpdateBatch;
  */
 class RENDER_API Scene {
 
-    /*
-     * Scene 类目录：
-     * 1. Runtime Scene Update Feature Checklist
-     * 2. 类型
-     * 3. 生命周期 API / 私有 Helpers【实现位于：SceneLifecycle.cpp】
-     * 4. 场景 Tick / 同步 API / 私有 Helpers【实现位于：SceneTickSync.cpp】
-     * 5. 场景查询 API【实现位于：SceneQuery.cpp】
-     * 6. 场景修改 API【实现位于：SceneModify.cpp】
-     * 7. CPU Scene / Bindless API【实现位于：SceneAccess.cpp】
-     * 8. Logical Scene API【实现位于：SceneAccess.cpp】
-     * 9. 私有 State
-     */
-
-    /**
-     * Runtime Scene Update Feature Checklist
-     *
-     * - Update
-     *   - Light【done】
-     *   - Material
-     *   - Transform【done】
-     *   - Mesh / Renderable
-     * - Add
-     *   - Light(PointLight)【done】
-     *   - Material
-     *   - Mesh / Renderable
-     *   - Entity / Node
-     * - Remove
-     *   - Light(PointLight)【done】
-     *   - Material
-     *   - Mesh / Renderable
-     *   - Entity / Node
-     * - Rebuild
-     *   - Material / Texture Handle
-     *   - Mesh / Primitive / Instance Buffer
-     *   - Raytracing BLAS / TLAS
-     * - Infrastructure
-     *   - Patch Entry【done】
-     *   - Dirty / NeedUpdate Tag【done】
-     *   - NeedCreate Tag【done】
-     *   - Per-frame Guarded Tick【done】
-     */
-
 public:
-    ////////////
-    // MARK: 类型
-    ////////////
-
     struct TickState {
         bool did_sync          = false;
         bool updated_light     = false;
@@ -280,7 +205,6 @@ public:
     SceneUpdateBatch PrepareUpdateBatch(bool is_run_test_case, bool capture_geometry_snapshot);
 
     bool HasPendingGpuSceneUpdate() const;
-    void ConsumePendingGpuSceneUpdate();
 
 private:
     /////////////////////////////////
@@ -288,6 +212,7 @@ private:
     /////////////////////////////////
 
     TickState BuildPendingTickState() const;
+    Render::GpuSceneUpdate BuildGpuSceneUpdate(const TickState& changes);
     std::shared_ptr<const GaussianSceneSnapshot> CaptureGaussianUpdate(bool should_force_update);
 
 public:
@@ -416,62 +341,14 @@ public:
     // 删除 point light 会在后续 Tick 中触发 light cache rebuild，当前先接受这部分开销
     bool DestroyPointLight(entt::entity light_entity);
 
-public:
-    ///////////////////////////
-    // MARK: CPU Scene / Bindless API
-    ///////////////////////////
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    const CpuScene& cpu_scene() const;
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    const CpuScene& GetCpuScene() const;
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    Render::BindlessArrayRef bindless_array();
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    Render::BindlessArrayRef GetBindlessArray();
-
-    void SetBindlessArray(Render::BindlessArrayRef bindless_array);
-
-public:
-    ///////////////////////////////////////////
-    // MARK: Logical Scene API
-    ///////////////////////////////////////////
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    ecs::LogicalScene& logical_scene();
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
+    // 运行时内部访问。编辑器和脚本通过上面的查询与修改接口操作场景。
+    const CpuScene&          cpu_scene() const;
+    ecs::LogicalScene&       logical_scene();
     const ecs::LogicalScene& logical_scene() const;
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    ecs::LogicalScene& GetLogicalScene();
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    const ecs::LogicalScene& GetLogicalScene() const;
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    entt::registry& r();
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    const entt::registry& r() const;
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    entt::registry& GetRegistry();
-
-    // Editor / 外部代码 不应该调用此接口，推荐通过Scene API操作场景
-    const entt::registry& GetRegistry() const;
+    entt::registry&          r();
+    const entt::registry&    r() const;
 
 private:
-    //////////////////////
-    // MARK: 私有 State
-    //////////////////////
-
-    // Renderer 注入的共享 bindless array；保留给仍通过 Scene 获取它的 RT passes。
-    Render::BindlessArrayRef m_bindless_array;
-
     UniquePtr<ecs::LogicalScene> m_logical_scene;
     UniquePtr<CpuScene>          m_cpu_scene;
 
@@ -510,7 +387,7 @@ struct SceneUpdateBatch {
 
     Scene::TickState tick_state{};
     std::optional<Render::GpuSceneUpdate> initial_gpu_update;
-    std::optional<Render::GpuSceneUpdate> update_gpu_update;
+    std::optional<Render::GpuSceneUpdate> tick_gpu_update;
 
     Camera                                main_camera{};
     uint32                                light_count = 0u;

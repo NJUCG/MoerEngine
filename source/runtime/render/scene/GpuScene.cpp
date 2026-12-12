@@ -3,69 +3,53 @@
 #include "rendergraph/RenderGraphUpload.h"
 #include "rhi/RHIDeviceImpl.h"
 
-#include "RenderThread.h"
+#include "Core.h"
 #include "log/LogSystem.h"
 #include "rhi/RHI.h"
 #include "rhi/RHICommand.h"
 #include "rhi/RHICommon.h"
 
+#include <algorithm>
 #include <cassert>
+#include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 namespace Moer::Render {
 namespace {
 
-bool RecreateByteBufferIfNeeded(
-    BindlessArrayRef  bindless_array,
-    BufferWithHandle& target,
-    std::string_view  name,
-    uint64            required_byte_size,
-    EBufferUsageFlags usage
+// Only indirect draws use a structured stride. Other scene buffers are byte-addressed.
+// Return true when the caller needs to publish a new bindless handle.
+template<typename T>
+bool UploadSceneBuffer(
+    CommandList&            commands,
+    const BindlessArrayRef& bindless,
+    BufferWithHandle&       target,
+    std::string_view        name,
+    const Array<T>&         values,
+    EBufferUsageFlags       usage = EBufferUsageFlags::NONE
 ) {
-    if (required_byte_size == 0) {
+    if (values.empty()) {
         return false;
     }
-    if (target.buf != nullptr && target.buf->GetByteSize() >= required_byte_size) {
-        return false;
+
+    const auto bytes  = std::as_bytes(std::span(values));
+    const bool resize = !target.buf || target.buf->GetByteSize() < bytes.size();
+    if (resize) {
+        constexpr uint32 stride = std::is_same_v<T, DrawIndexedCmdData> ? sizeof(T) : 1;
+        const BufferInfo info{bytes.size() / stride, stride, usage | EBufferUsageFlags::UNORDERED_ACCESS};
+        auto             buffer = RenderDevice::Get().CreateBuffer(name, info);
+        if (target.hdl != 0) {
+            bindless->UnbindBuffer(target.hdl);
+            target.hdl = 0;
+        }
+        target.buf = std::move(buffer);
+        target.hdl = bindless->AllocateBuffer(target.buf->GetView());
     }
 
-    auto& device = RenderDevice::Get();
-    if (target.hdl != 0) {
-        bindless_array->UnbindBuffer(target.hdl);
-        target.hdl = 0;
-    }
-
-    target.buf = device.CreateBuffer<byte>(name, static_cast<uint32>(required_byte_size), usage);
-    target.hdl = bindless_array->AllocateBuffer(target.buf->GetView());
-    return true;
-}
-
-void UploadByteBuffer(
-    CommandList&      cmd_list,
-    BindlessArrayRef  bindless_array,
-    BufferWithHandle& target,
-    std::string_view  name,
-    const void*       data,
-    uint64            required_byte_size,
-    EBufferUsageFlags usage
-) {
-    if (required_byte_size == 0) {
-        return;
-    }
-
-    const bool need_bindless_update =
-        RecreateByteBufferIfNeeded(bindless_array, target, name, required_byte_size, usage);
-    RecordGraphicsBufferUpload(
-        cmd_list,
-        std::span<const byte>(static_cast<const byte*>(data), required_byte_size),
-        target.buf->GetView(),
-        name
-    );
-
-    if (need_bindless_update) {
-        cmd_list.UpdateBindlessArray(bindless_array);
-    }
+    RecordGraphicsBufferUpload(commands, bytes, target.buf->GetView(), name);
+    return resize;
 }
 
 RenderGraph::BufferHandle
@@ -143,7 +127,6 @@ void RecordSceneTlasBuild(CommandList& commands, const RaytracingSceneRef& scene
             RenderGraph::BufferAccessType::AccelerationStructureRead
         ));
     }
-    auto retained_command = MakeShared<UniquePtr<Command>>(std::move(command));
     graph.AddRecordPass(
         "Build",
         [=](RenderGraph::PassBuilder& builder) {
@@ -154,10 +137,8 @@ void RecordSceneTlasBuild(CommandList& commands, const RaytracingSceneRef& scene
                 builder.Read(input, RenderGraph::BufferAccessType::AccelerationStructureBuildInput);
             }
         },
-        [retained_command, scene](CommandList& list) {
-            list.UpdateRaytracingScene(std::move(*retained_command));
-            list.AddCallback([scene]() {});
-        },
+        // Recording finishes inside RecordGraphicsUploadGraph. The list retains the scene and its buffers.
+        [&command](CommandList& list) { list.UpdateRaytracingScene(std::move(command)); },
         RenderGraph::PassRecordPolicy::ParallelAllowed
     );
     RecordGraphicsUploadGraph(graph, commands);
@@ -169,103 +150,41 @@ static constexpr std::string_view s_rt_scene_update_tlas_scope_name = "RTScene U
 
 } // namespace
 
-GpuScene::GpuScene(BindlessArrayRef bindless_array) : m_bindless_array(std::move(bindless_array)) {}
+GpuScene::GpuScene(BindlessArrayRef bindless_array) :
+    m_bindless_array(std::move(bindless_array)) {}
 
-void GpuScene::ApplyUpdate(
-    GpuSceneUpdate&&                       update,
-    const PendingCommandListSetupCallback& setup_command_lists
-) {
-    assert(IsCurrentlyGameThread() || IsCurrentlyRenderThread());
-    assert(update.HasWork());
-
-    m_pending_commands = PendingCommandList{};
-    m_pending_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    if (setup_command_lists) {
-        setup_command_lists(m_pending_commands);
+void GpuScene::ApplyUpdate(GpuSceneUpdate& update, CommandList& commands) {
+    // CopyFrom snapshots the bytes during recording. The submission owns its GPU resources.
+    std::optional<ScopedGpuMarker> profile_root;
+    if (commands.HasGpuScopeRecorder() || commands.IsLegacyGpuProfilingSuppressedForGeneration()) {
+        profile_root.emplace(
+            commands,
+            update.full_rebuild ? "GpuScene Initial Graphics Update" : "GpuScene Graphics Update",
+            GpuMarkerPalette::Renderer(),
+            commands.HasGpuScopeRecorder() ? EGpuMarkerMode::Timestamp : EGpuMarkerMode::Label
+        );
     }
 
-    auto begin_profile_root =
-        [](CommandList& command_list,
-           std::string_view name,
-           float4 color) -> UniquePtr<ScopedGpuMarker> {
-            const bool modern_generation =
-                command_list.HasGpuScopeRecorder() ||
-                command_list
-                    .IsLegacyGpuProfilingSuppressedForGeneration();
-            if (!modern_generation) {
-                return {};
-            }
-            return MakeUnique<ScopedGpuMarker>(
-                command_list,
-                name,
-                color,
-                command_list.HasGpuScopeRecorder() ?
-                    EGpuMarkerMode::Timestamp :
-                    EGpuMarkerMode::Label
-            );
-        };
-    auto graphics_profile_root = begin_profile_root(
-        m_pending_commands,
-        update.full_rebuild ? "GpuScene Initial Graphics Update" : "GpuScene Graphics Update",
-        GpuMarkerPalette::Renderer()
-    );
-
-    auto update_data = MakeShared<GpuSceneUpdate>(std::move(update));
-    auto& pending_update = *update_data;
-
-    if (pending_update.full_rebuild) {
-        InitializeResources(pending_update);
-    } else {
-        auto& gfx_cmd_list = m_pending_commands;
-        if (pending_update.update_lights) {
-            UpdateLightBuffer(gfx_cmd_list, pending_update.lights);
-        }
-        if (pending_update.update_materials) {
-            UpdateMaterialBuffer(
-                gfx_cmd_list, pending_update.materials, pending_update.material_texture_refs
-            );
-        }
-        if (pending_update.update_meshes) {
-            UpdateDrawCommandBuffer(gfx_cmd_list, pending_update.draw_commands);
-            UpdatePrimitiveBuffer(gfx_cmd_list, pending_update.primitives);
-            UpdateInstanceBuffer(gfx_cmd_list, pending_update.instances);
-            UpdateClusterGroupBuffer(gfx_cmd_list, pending_update.cluster_groups);
-            UpdatePositionMegaBuffer(gfx_cmd_list, pending_update.positions);
-            UpdatePackedNormalMegaBuffer(gfx_cmd_list, pending_update.packed_normals);
-            UpdatePackedTangentMegaBuffer(gfx_cmd_list, pending_update.packed_tangents);
-            UpdateTexcoord0MegaBuffer(gfx_cmd_list, pending_update.texcoords0);
-            UpdateIndexMegaBuffer(gfx_cmd_list, pending_update.indices);
-        } else if (pending_update.raytracing_update != EGpuSceneRaytracingUpdate::None) {
-            UpdateInstanceBuffer(gfx_cmd_list, pending_update.instances);
-        }
-
-        if (RenderDevice::Get().SupportsRaytracingAccelerationStructures()) {
-            switch (pending_update.raytracing_update) {
-                case EGpuSceneRaytracingUpdate::None:
-                    break;
-                case EGpuSceneRaytracingUpdate::UpdateInstances:
-                    UpdateRaytracingScene(gfx_cmd_list, pending_update.rt_instances);
-                    break;
-                case EGpuSceneRaytracingUpdate::RebuildTlas:
-                    RebuildRaytracingSceneTlas(gfx_cmd_list, pending_update.rt_instances);
-                    break;
-                case EGpuSceneRaytracingUpdate::RebuildBlas:
-                    InitRaytracingScene(
-                        gfx_cmd_list, pending_update.rt_meshes, pending_update.rt_instances
-                    );
-                    break;
-            }
-        }
+    if (update.full_rebuild) {
+        InitializeTextureResources(commands, update.textures);
     }
-
-    if (graphics_profile_root) {
-        graphics_profile_root->Close();
+    if (update.update_materials) {
+        ResolveMaterialTextureHandles(update.materials, update.material_texture_refs);
     }
+    UploadBuffers(commands, update);
 
-    // Retain the scene update snapshot until the corresponding submission completes.
-    if (!m_pending_commands.IsEmpty()) {
-        m_pending_commands.AddCallback([update_data]() {});
+    using RtUpdate = EGpuSceneRaytracingUpdate;
+    if (update.raytracing_update == RtUpdate::None ||
+        !RenderDevice::Get().SupportsRaytracingAccelerationStructures()) {
+        return;
     }
+    if (update.raytracing_update == RtUpdate::RebuildBlas) {
+        BuildRaytracingMeshes(commands, update.rt_meshes);
+    } else if (update.raytracing_update == RtUpdate::RebuildTlas && m_raytracing_meshes.empty()) {
+        LOG_WARNING("Cannot rebuild TLAS because RenderScene has no BLAS cache.");
+        return;
+    }
+    UpdateRaytracingInstances(commands, update.rt_instances, update.raytracing_update != RtUpdate::UpdateInstances);
 }
 
 void GpuScene::ResolveMaterialTextureHandles(
@@ -287,8 +206,8 @@ void GpuScene::ResolveMaterialTextureHandles(
     };
 
     for (size_t index = 0; index < materials.size(); ++index) {
-        auto&       material = materials[index];
-        const auto& refs     = texture_refs[index];
+        auto&       material                = materials[index];
+        const auto& refs                    = texture_refs[index];
         material.normal_map_hdl             = resolve(refs.normal);
         material.ao_map_hdl                 = resolve(refs.ao);
         material.albedo_map_hdl             = resolve(refs.albedo);
@@ -297,29 +216,11 @@ void GpuScene::ResolveMaterialTextureHandles(
     }
 }
 
-void GpuScene::InitializeResources(GpuSceneUpdate& update) {
-    assert(update.full_rebuild);
-    auto& device = RenderDevice::Get();
-
-    m_res = Res{};
-    m_map_texture_key_to_bindless_handle.clear();
-    InitializeTextureResources(device, update.textures);
-
-    ResolveMaterialTextureHandles(update.materials, update.material_texture_refs);
-    m_draw_commands = update.draw_commands;
-
-    InitializeBufferResources(device, update);
-    m_pending_commands.UpdateBindlessArray(m_bindless_array);
-
-    if (device.SupportsRaytracingAccelerationStructures()) {
-        InitRaytracingScene(m_pending_commands, update.rt_meshes, update.rt_instances);
-    }
-}
-
 void GpuScene::InitializeTextureResources(
-    RenderDevice&                     device,
+    CommandList&                      commands,
     const Array<GpuSceneTextureData>& textures
 ) {
+    auto&         device = RenderDevice::Get();
     const Sampler default_sampler(SF_LINEAR, SAM_REPEAT);
     m_res.texture_array.reserve(textures.size());
 
@@ -343,7 +244,7 @@ void GpuScene::InitializeTextureResources(
             const uint32 mip_byte_size = gpu_texture.tex->GetMipByteSize(mip);
             assert(offset + mip_byte_size <= texture.data.size());
             RecordNewGraphicsTextureUpload(
-                m_pending_commands,
+                commands,
                 std::as_bytes(std::span(texture.data)).subspan(offset, mip_byte_size),
                 gpu_texture.tex->GetView(mip, 1).Slice(layer)
             );
@@ -358,299 +259,28 @@ void GpuScene::InitializeTextureResources(
     }
 }
 
-void GpuScene::InitializeBufferResources(RenderDevice& device, const GpuSceneUpdate& update) {
-    auto create_byte_buffer = [&](BufferWithHandle& target,
-                                  std::string_view  name,
-                                  uint64            byte_size,
-                                  EBufferUsageFlags usage) {
-        if (byte_size == 0) {
-            return;
-        }
-        target.buf = device.CreateBuffer<byte>(name, static_cast<uint32>(byte_size), usage);
+void GpuScene::UploadBuffers(CommandList& commands, const GpuSceneUpdate& update) {
+    using Usage           = EBufferUsageFlags;
+    bool bindings_changed = update.full_rebuild;
+    const auto upload = [&](BufferWithHandle& buffer, std::string_view name, const auto& data, Usage usage = Usage::NONE) {
+        bindings_changed |= UploadSceneBuffer(commands, m_bindless_array, buffer, name, data, usage);
     };
 
-    create_byte_buffer(
-        m_res.light_buf,
-        "GpuScene::LightBuffer",
-        update.lights.size() * sizeof(GLight),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-    create_byte_buffer(
-        m_res.material_buf,
-        "GpuScene::MaterialBuffer",
-        update.materials.size() * sizeof(GMaterial),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-    if (!update.draw_commands.empty()) {
-        m_res.draw_cmd_buf.buf = device.CreateBuffer<DrawIndexedCmdData>(
-            "GpuScene::DrawCmdBuffer",
-            static_cast<uint32>(update.draw_commands.size()),
-            EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::INDIRECT_BUFFER
-        );
+    // CpuScene copies only changed arrays into the update. Empty arrays require no upload.
+    upload(m_res.light_buf, "GpuScene::LightBuffer", update.lights);
+    upload(m_res.material_buf, "GpuScene::MaterialBuffer", update.materials);
+    upload(m_res.draw_cmd_buf, "GpuScene::DrawCmdBuffer", update.draw_commands, Usage::INDIRECT_BUFFER);
+    upload(m_res.primitive_buf, "GpuScene::PrimitiveBuffer", update.primitives);
+    upload(m_res.instance_buf, "GpuScene::InstanceBuffer", update.instances);
+    upload(m_res.cluster_group_buf, "GpuScene::ClusterGroupBuffer", update.cluster_groups);
+    upload(m_res.position_buf, "GpuScene::PositionMegaBuffer", update.positions, Usage::VERTEX_BUFFER);
+    upload(m_res.packed_normal_buf, "GpuScene::NormalMegaBuffer", update.packed_normals, Usage::VERTEX_BUFFER);
+    upload(m_res.packed_tangent_buf, "GpuScene::TangentMegaBuffer", update.packed_tangents, Usage::VERTEX_BUFFER);
+    upload(m_res.texcoord0_buf, "GpuScene::Texcoord0MegaBuffer", update.texcoords0, Usage::VERTEX_BUFFER);
+    upload(m_res.index_buf, "GpuScene::IndexMegaBuffer", update.indices, Usage::INDEX_BUFFER);
+    if (bindings_changed) {
+        commands.UpdateBindlessArray(m_bindless_array);
     }
-    create_byte_buffer(
-        m_res.primitive_buf,
-        "GpuScene::PrimitiveBuffer",
-        update.primitives.size() * sizeof(GPrimitive),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-    create_byte_buffer(
-        m_res.instance_buf,
-        "GpuScene::InstanceBuffer",
-        update.instances.size() * sizeof(GInstance),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-    create_byte_buffer(
-        m_res.cluster_group_buf,
-        "GpuScene::ClusterGroupBuffer",
-        update.cluster_groups.size() * sizeof(GClusterGroup),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-    create_byte_buffer(
-        m_res.position_buf,
-        "GpuScene::PositionMegaBuffer",
-        update.positions.size() * sizeof(float3),
-        EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::VERTEX_BUFFER
-    );
-    create_byte_buffer(
-        m_res.packed_normal_buf,
-        "GpuScene::NormalMegaBuffer",
-        update.packed_normals.size() * sizeof(uint32),
-        EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::VERTEX_BUFFER
-    );
-    create_byte_buffer(
-        m_res.packed_tangent_buf,
-        "GpuScene::TangentMegaBuffer",
-        update.packed_tangents.size() * sizeof(uint32),
-        EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::VERTEX_BUFFER
-    );
-    create_byte_buffer(
-        m_res.texcoord0_buf,
-        "GpuScene::Texcoord0MegaBuffer",
-        update.texcoords0.size() * sizeof(float2),
-        EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::VERTEX_BUFFER
-    );
-    create_byte_buffer(
-        m_res.index_buf,
-        "GpuScene::IndexMegaBuffer",
-        update.indices.size() * sizeof(uint32),
-        EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::INDEX_BUFFER
-    );
-
-    auto record_copy = [&](const auto& source, BufferWithHandle& target, std::string_view name) {
-        if (source.empty()) {
-            return;
-        }
-        RecordGraphicsBufferUpload(
-            m_pending_commands,
-            std::as_bytes(std::span(source)),
-            target.buf->GetView(),
-            name
-        );
-    };
-
-    record_copy(update.lights, m_res.light_buf, "CopyFrom GpuScene::LightBuffer");
-    record_copy(update.materials, m_res.material_buf, "CopyFrom GpuScene::MaterialBuffer");
-    record_copy(update.draw_commands, m_res.draw_cmd_buf, "CopyFrom GpuScene::DrawCmdBuffer");
-    record_copy(update.primitives, m_res.primitive_buf, "CopyFrom GpuScene::PrimitiveBuffer");
-    record_copy(update.instances, m_res.instance_buf, "CopyFrom GpuScene::InstanceBuffer");
-    record_copy(
-        update.cluster_groups, m_res.cluster_group_buf, "CopyFrom GpuScene::ClusterGroupBuffer"
-    );
-    record_copy(update.positions, m_res.position_buf, "CopyFrom GpuScene::PositionMegaBuffer");
-    record_copy(
-        update.packed_normals, m_res.packed_normal_buf, "CopyFrom GpuScene::NormalMegaBuffer"
-    );
-    record_copy(
-        update.packed_tangents, m_res.packed_tangent_buf, "CopyFrom GpuScene::TangentMegaBuffer"
-    );
-    record_copy(update.texcoords0, m_res.texcoord0_buf, "CopyFrom GpuScene::Texcoord0MegaBuffer");
-    record_copy(update.indices, m_res.index_buf, "CopyFrom GpuScene::IndexMegaBuffer");
-
-    BufferWithHandle* buffers[] = {
-        &m_res.light_buf,
-        &m_res.material_buf,
-        &m_res.draw_cmd_buf,
-        &m_res.primitive_buf,
-        &m_res.instance_buf,
-        &m_res.cluster_group_buf,
-        &m_res.position_buf,
-        &m_res.packed_normal_buf,
-        &m_res.packed_tangent_buf,
-        &m_res.texcoord0_buf,
-        &m_res.index_buf,
-    };
-    for (BufferWithHandle* buffer : buffers) {
-        if (buffer->buf != nullptr) {
-            buffer->hdl = m_bindless_array->AllocateBuffer(buffer->buf->GetView());
-        }
-    }
-}
-
-void GpuScene::UpdateLightBuffer(CommandList& cmd_list, const Array<GLight>& lights) {
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.light_buf,
-        "GpuScene::LightBuffer",
-        lights.data(),
-        lights.size() * sizeof(GLight),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-}
-
-void GpuScene::UpdateMaterialBuffer(
-    CommandList&                              cmd_list,
-    Array<GMaterial>&                         materials,
-    const Array<GpuSceneMaterialTextureRefs>& texture_refs
-) {
-    ResolveMaterialTextureHandles(materials, texture_refs);
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.material_buf,
-        "GpuScene::MaterialBuffer",
-        materials.data(),
-        materials.size() * sizeof(GMaterial),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-}
-
-void GpuScene::UpdateDrawCommandBuffer(
-    CommandList& cmd_list, const Array<DrawIndexedCmdData>& draw_commands
-) {
-    m_draw_commands = draw_commands;
-    if (draw_commands.empty()) {
-        return;
-    }
-
-    bool need_bindless_update = false;
-    if (m_res.draw_cmd_buf.buf == nullptr ||
-        m_res.draw_cmd_buf.buf->GetNumElement() < draw_commands.size()) {
-        if (m_res.draw_cmd_buf.hdl != 0) {
-            m_bindless_array->UnbindBuffer(m_res.draw_cmd_buf.hdl);
-        }
-        m_res.draw_cmd_buf.buf = RenderDevice::Get().CreateBuffer<DrawIndexedCmdData>(
-            "GpuScene::DrawCmdBuffer",
-            static_cast<uint32>(draw_commands.size()),
-            EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::INDIRECT_BUFFER
-        );
-        m_res.draw_cmd_buf.hdl =
-            m_bindless_array->AllocateBuffer(m_res.draw_cmd_buf.buf->GetView());
-        need_bindless_update = true;
-    }
-
-    RecordGraphicsBufferUpload(
-        cmd_list,
-        std::as_bytes(std::span(draw_commands)),
-        m_res.draw_cmd_buf.buf->GetView(),
-        "CopyFrom GpuScene::DrawCmdBuffer"
-    );
-    if (need_bindless_update) {
-        cmd_list.UpdateBindlessArray(m_bindless_array);
-    }
-}
-
-void GpuScene::UpdateInstanceBuffer(CommandList& cmd_list, const Array<GInstance>& instances) {
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.instance_buf,
-        "GpuScene::InstanceBuffer",
-        instances.data(),
-        instances.size() * sizeof(GInstance),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-}
-
-void GpuScene::UpdatePrimitiveBuffer(CommandList& cmd_list, const Array<GPrimitive>& primitives) {
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.primitive_buf,
-        "GpuScene::PrimitiveBuffer",
-        primitives.data(),
-        primitives.size() * sizeof(GPrimitive),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-}
-
-void GpuScene::UpdateClusterGroupBuffer(
-    CommandList& cmd_list, const Array<GClusterGroup>& cluster_groups
-) {
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.cluster_group_buf,
-        "GpuScene::ClusterGroupBuffer",
-        cluster_groups.data(),
-        cluster_groups.size() * sizeof(GClusterGroup),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-}
-
-void GpuScene::UpdatePositionMegaBuffer(CommandList& cmd_list, const Array<float3>& positions) {
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.position_buf,
-        "GpuScene::PositionMegaBuffer",
-        positions.data(),
-        positions.size() * sizeof(float3),
-        EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::VERTEX_BUFFER
-    );
-}
-
-void GpuScene::UpdatePackedNormalMegaBuffer(
-    CommandList& cmd_list, const Array<uint32>& packed_normals
-) {
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.packed_normal_buf,
-        "GpuScene::NormalMegaBuffer",
-        packed_normals.data(),
-        packed_normals.size() * sizeof(uint32),
-        EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::VERTEX_BUFFER
-    );
-}
-
-void GpuScene::UpdatePackedTangentMegaBuffer(
-    CommandList& cmd_list, const Array<uint32>& packed_tangents
-) {
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.packed_tangent_buf,
-        "GpuScene::TangentMegaBuffer",
-        packed_tangents.data(),
-        packed_tangents.size() * sizeof(uint32),
-        EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::VERTEX_BUFFER
-    );
-}
-
-void GpuScene::UpdateTexcoord0MegaBuffer(CommandList& cmd_list, const Array<float2>& texcoords0) {
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.texcoord0_buf,
-        "GpuScene::Texcoord0MegaBuffer",
-        texcoords0.data(),
-        texcoords0.size() * sizeof(float2),
-        EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::VERTEX_BUFFER
-    );
-}
-
-void GpuScene::UpdateIndexMegaBuffer(CommandList& cmd_list, const Array<uint32>& indices) {
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.index_buf,
-        "GpuScene::IndexMegaBuffer",
-        indices.data(),
-        indices.size() * sizeof(uint32),
-        EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::INDEX_BUFFER
-    );
 }
 
 GpuScene::~GpuScene() noexcept {
@@ -687,17 +317,11 @@ GpuScene::~GpuScene() noexcept {
     }
 }
 
-void GpuScene::InitRaytracingScene(
-    CommandList&                         cmd_list,
-    const Array<GpuSceneRtMeshData>&     meshes,
-    const Array<GpuSceneRtInstanceData>& instances
-) {
+void GpuScene::BuildRaytracingMeshes(CommandList& commands, const Array<GpuSceneRtMeshData>& meshes) {
     auto& device = RenderDevice::Get();
-    m_res.rt_scene = device.CreateRaytracingScene();
-    m_mesh_key_to_blas.clear();
-    m_rt_primitive_table_cache.clear();
-    m_mesh_key_to_primitive_table_offset.clear();
+    m_raytracing_meshes.clear();
 
+    Array<uint32>                          primitive_table;
     Array<AccelerationStructureBuildParam> build_params;
     for (const GpuSceneRtMeshData& mesh : meshes) {
         RaytracingGeometryInfo geometry_info{};
@@ -706,8 +330,7 @@ void GpuScene::InitRaytracingScene(
         geometry_info.vertex_format = EVertexFormat::Float3;
         geometry_info.index_type    = IET_UINT32;
 
-        m_mesh_key_to_primitive_table_offset[mesh.key] =
-            static_cast<uint32>(m_rt_primitive_table_cache.size());
+        const auto offset = static_cast<uint32>(primitive_table.size());
         for (const GpuSceneRtGeometryData& geometry : mesh.geometries) {
             geometry_info.segments.emplace_back(
                 0,
@@ -725,184 +348,82 @@ void GpuScene::InitRaytracingScene(
                 false,
                 false
             );
-            m_rt_primitive_table_cache.push_back(geometry.primitive_id);
+            primitive_table.push_back(geometry.primitive_id);
         }
 
         if (!geometry_info.segments.empty()) {
             RaytracingGeometryRef blas = device.CreateRaytracingGeometry(geometry_info);
-            m_mesh_key_to_blas[mesh.key] = blas;
+            m_raytracing_meshes.emplace(mesh.key, RaytracingMesh{blas, offset});
             build_params.push_back({blas, ERaytracingBuildMode::BUILD});
         }
     }
 
-    m_rt_instance_cache.clear();
-    for (const GpuSceneRtInstanceData& source : instances) {
-        const auto blas_it = m_mesh_key_to_blas.find(source.mesh_key);
-        const auto offset_it = m_mesh_key_to_primitive_table_offset.find(source.mesh_key);
-        if (blas_it == m_mesh_key_to_blas.end() ||
-            offset_it == m_mesh_key_to_primitive_table_offset.end()) {
-            continue;
-        }
-
-        const uint32 instance_index = static_cast<uint32>(m_rt_instance_cache.size());
-        auto&      instance       = m_res.rt_scene->AddInstance();
-        instance.geom             = blas_it->second;
-        instance.transform        = source.world_transform.ToTransposedMatrix3x4f();
-        instance.flag.need_create = true;
-        instance.custom_index     = instance_index;
-        instance.visible_mask     = RTVM_ALL;
-        m_res.rt_scene->MarkModified(instance.instance_id);
-
-        GRtInstance gpu_instance{};
-        gpu_instance.world_transform        = source.world_transform;
-        gpu_instance.primitive_table_offset = offset_it->second;
-        gpu_instance.primitive_count        = source.primitive_count;
-        gpu_instance.first_primitive_id     = source.first_primitive_id;
-        m_rt_instance_cache.push_back(gpu_instance);
+    if (UploadSceneBuffer(
+            commands, m_bindless_array, m_res.rt_primitive_table_buf, "GpuScene::RtPrimitiveTableBuffer", primitive_table
+        )) {
+        commands.UpdateBindlessArray(m_bindless_array);
     }
-
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.rt_instance_buf,
-        "GpuScene::RtInstanceBuffer",
-        m_rt_instance_cache.data(),
-        m_rt_instance_cache.size() * sizeof(GRtInstance),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.rt_primitive_table_buf,
-        "GpuScene::RtPrimitiveTableBuffer",
-        m_rt_primitive_table_cache.data(),
-        m_rt_primitive_table_cache.size() * sizeof(uint32),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-
     if (!build_params.empty()) {
-        cmd_list.PushScopeWithTimeScope(s_rt_scene_build_blas_scope_name);
-        RecordSceneBlasBuild(cmd_list, std::move(build_params));
-        cmd_list.PopScopeWithTimeScope();
+        commands.PushScopeWithTimeScope(s_rt_scene_build_blas_scope_name);
+        RecordSceneBlasBuild(commands, std::move(build_params));
+        commands.PopScopeWithTimeScope();
     }
-    cmd_list.PushScopeWithTimeScope(s_rt_scene_build_tlas_scope_name);
-    RecordSceneTlasBuild(cmd_list, m_res.rt_scene);
-    cmd_list.PopScopeWithTimeScope();
-
-    LOG_DEBUG(
-        "[RTSceneProfile] Build summary: mesh_blas_count={} tlas_instance_count={} primitive_table_size={}",
-        m_mesh_key_to_blas.size(),
-        m_res.rt_scene->GetInstanceCount(),
-        m_rt_primitive_table_cache.size()
-    );
 }
 
-void GpuScene::RebuildRaytracingSceneTlas(
-    CommandList&                             cmd_list,
-    const Array<GpuSceneRtInstanceData>& instances
+void GpuScene::UpdateRaytracingInstances(
+    CommandList&                         commands,
+    const Array<GpuSceneRtInstanceData>& instances,
+    bool                                 rebuild
 ) {
-    if (m_mesh_key_to_blas.empty()) {
-        LOG_WARNING("Cannot rebuild TLAS because RenderScene has no BLAS cache.");
-        return;
+    if (!rebuild) {
+        if (!m_res.rt_scene) {
+            LOG_WARNING("Cannot update TLAS because RenderScene has no ray tracing scene.");
+            return;
+        }
+        const auto count = std::ranges::count_if(instances, [&](const auto& source) {
+            return m_raytracing_meshes.contains(source.mesh_key);
+        });
+        rebuild          = static_cast<uint32>(count) != m_res.rt_scene->GetInstanceCount();
     }
 
-    m_res.rt_scene = RenderDevice::Get().CreateRaytracingScene();
-    m_rt_instance_cache.clear();
-    for (const GpuSceneRtInstanceData& source : instances) {
-        const auto blas_it = m_mesh_key_to_blas.find(source.mesh_key);
-        const auto offset_it = m_mesh_key_to_primitive_table_offset.find(source.mesh_key);
-        if (blas_it == m_mesh_key_to_blas.end() ||
-            offset_it == m_mesh_key_to_primitive_table_offset.end()) {
+    if (rebuild) {
+        m_res.rt_scene = RenderDevice::Get().CreateRaytracingScene();
+        m_rt_instance_cache.clear();
+        m_rt_instance_cache.reserve(instances.size());
+    }
+
+    uint32 index = 0;
+    for (const auto& source : instances) {
+        const auto mesh = m_raytracing_meshes.find(source.mesh_key);
+        if (mesh == m_raytracing_meshes.end()) {
             continue;
         }
 
-        const uint32 instance_index = static_cast<uint32>(m_rt_instance_cache.size());
-        auto&      instance       = m_res.rt_scene->AddInstance();
-        instance.geom             = blas_it->second;
-        instance.transform        = source.world_transform.ToTransposedMatrix3x4f();
-        instance.flag.need_create = true;
-        instance.custom_index     = instance_index;
-        instance.visible_mask     = RTVM_ALL;
-        m_res.rt_scene->MarkModified(instance.instance_id);
+        auto& instance = rebuild ? m_res.rt_scene->AddInstance() : m_res.rt_scene->GetInstance(index);
+        if (rebuild) {
+            instance.geom             = mesh->second.blas;
+            instance.flag.need_create = true;
+            instance.custom_index     = index;
+            instance.visible_mask     = RTVM_ALL;
 
-        GRtInstance gpu_instance{};
-        gpu_instance.world_transform        = source.world_transform;
-        gpu_instance.primitive_table_offset = offset_it->second;
-        gpu_instance.primitive_count        = source.primitive_count;
-        gpu_instance.first_primitive_id     = source.first_primitive_id;
-        m_rt_instance_cache.push_back(gpu_instance);
-    }
-
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.rt_instance_buf,
-        "GpuScene::RtInstanceBuffer",
-        m_rt_instance_cache.data(),
-        m_rt_instance_cache.size() * sizeof(GRtInstance),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-    cmd_list.PushScopeWithTimeScope(s_rt_scene_build_tlas_scope_name);
-    RecordSceneTlasBuild(cmd_list, m_res.rt_scene);
-    cmd_list.PopScopeWithTimeScope();
-}
-
-void GpuScene::UpdateRaytracingScene(
-    CommandList&                             cmd_list,
-    const Array<GpuSceneRtInstanceData>& instances
-) {
-    if (!m_res.rt_scene) {
-        LOG_WARNING("Cannot update TLAS because RenderScene has no ray tracing scene.");
-        return;
-    }
-
-    uint32 valid_instance_count = 0;
-    for (const GpuSceneRtInstanceData& source : instances) {
-        if (m_mesh_key_to_blas.contains(source.mesh_key)) {
-            ++valid_instance_count;
+            auto& gpu_instance                  = m_rt_instance_cache.emplace_back();
+            gpu_instance.primitive_table_offset = mesh->second.primitive_table_offset;
+            gpu_instance.primitive_count        = source.primitive_count;
+            gpu_instance.first_primitive_id     = source.first_primitive_id;
         }
-    }
-    if (valid_instance_count != m_res.rt_scene->GetInstanceCount()) {
-        RebuildRaytracingSceneTlas(cmd_list, instances);
-        return;
-    }
-
-    uint32 instance_index = 0;
-    for (const GpuSceneRtInstanceData& source : instances) {
-        if (!m_mesh_key_to_blas.contains(source.mesh_key)) {
-            continue;
-        }
-        auto& instance     = m_res.rt_scene->GetInstance(instance_index);
         instance.transform = source.world_transform.ToTransposedMatrix3x4f();
         m_res.rt_scene->MarkModified(instance.instance_id);
-        m_rt_instance_cache[instance_index].world_transform = source.world_transform;
-        ++instance_index;
+        m_rt_instance_cache[index++].world_transform = source.world_transform;
     }
 
-    UploadByteBuffer(
-        cmd_list,
-        m_bindless_array,
-        m_res.rt_instance_buf,
-        "GpuScene::RtInstanceBuffer",
-        m_rt_instance_cache.data(),
-        m_rt_instance_cache.size() * sizeof(GRtInstance),
-        EBufferUsageFlags::UNORDERED_ACCESS
-    );
-    cmd_list.PushScopeWithTimeScope(s_rt_scene_update_tlas_scope_name);
-    RecordSceneTlasBuild(cmd_list, m_res.rt_scene);
-    cmd_list.PopScopeWithTimeScope();
-}
-
-void GpuScene::RestoreDrawCommands(CommandList& cmd_list) {
-    if (m_draw_commands.empty() || m_res.draw_cmd_buf.buf == nullptr) {
-        return;
+    if (UploadSceneBuffer(
+            commands, m_bindless_array, m_res.rt_instance_buf, "GpuScene::RtInstanceBuffer", m_rt_instance_cache
+        )) {
+        commands.UpdateBindlessArray(m_bindless_array);
     }
-    RecordGraphicsBufferUpload(
-        cmd_list,
-        std::as_bytes(std::span(m_draw_commands)),
-        m_res.draw_cmd_buf.buf->GetView(),
-        "RestoreDrawCommands"
-    );
+    commands.PushScopeWithTimeScope(rebuild ? s_rt_scene_build_tlas_scope_name : s_rt_scene_update_tlas_scope_name);
+    RecordSceneTlasBuild(commands, m_res.rt_scene);
+    commands.PopScopeWithTimeScope();
 }
 
 } // namespace Moer::Render
