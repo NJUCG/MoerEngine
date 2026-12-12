@@ -5,7 +5,6 @@
 #include "scripting/ScriptExecutionFuture.h"
 #include "scripting/ScriptExecutionRequest.h"
 #include "scripting/ScriptingApi.h"
-#include "scripting/SessionRegistry.h"
 
 #include <condition_variable>
 #include <deque>
@@ -58,7 +57,6 @@ private:
 
     PythonRuntimeConfig                           m_runtime_config;
     MainThreadCommandQueue                        m_main_thread_command_queue;
-    SessionRegistry                               m_session_registry;
     std::thread                                   m_worker_thread;
     std::condition_variable                       m_condition;
     std::deque<std::unique_ptr<PendingExecution>> m_pending_executions;

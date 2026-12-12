@@ -12,17 +12,12 @@ class HttpServer;
 
 namespace Moer::remote {
 
-class RemoteRequestRegistry;
 class RemoteScriptService;
 
 // 基于 libhv 的 HTTP 传输层服务端实现
 class REMOTE_API RemoteHttpServer {
 public:
-    RemoteHttpServer(
-        const RemoteConfig&    config,
-        RemoteScriptService&   script_service,
-        RemoteRequestRegistry& registry
-    );
+    RemoteHttpServer(const RemoteConfig& config, RemoteScriptService& script_service);
     ~RemoteHttpServer();
 
     bool Start();
@@ -35,7 +30,6 @@ private:
 
     RemoteConfig                     m_config;
     RemoteScriptService&             m_script_service;
-    RemoteRequestRegistry&           m_registry;
     std::unique_ptr<hv::HttpService> m_router;
     std::unique_ptr<hv::HttpServer>  m_server;
     bool                             m_running = false;
