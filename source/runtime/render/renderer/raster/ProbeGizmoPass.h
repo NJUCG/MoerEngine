@@ -303,11 +303,6 @@ public:
         std::span<const RenderGraph::SetupPassHandle> setup_dependencies = {}
     );
 
-    void Process(RasterContext& context, const RasterConfig& config, const Camera& camera) {
-        const RecordParameters parameters = Prepare(context, config, camera);
-        Record(context.cmd_list, parameters);
-    }
-
 private:
     static void AppendBounds(
         RecordParameters& parameters,
