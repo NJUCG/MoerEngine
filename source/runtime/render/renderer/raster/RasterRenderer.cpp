@@ -465,9 +465,7 @@ RasterRenderer::PrepareFrame(const SharedPtr<EditorConfig> editor_config, const 
             );
         }
 
-        auto& scene_test_case_runner = SceneTestCaseRunner::Get();
-        is_run_scene_test_case =
-            scene_test_case_runner.HasActiveCase() || scene_test_case_runner.HasPendingCase();
+        is_run_scene_test_case = SceneTestCaseRunner::Get().HasCase();
     }
 
     {

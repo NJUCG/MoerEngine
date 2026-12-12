@@ -10,34 +10,6 @@
 
 namespace Moer {
 
-namespace {
-
-bool IsSaveStateCacheSuiteStep(ESceneTestCaseId test_case_id) {
-    return test_case_id == ESceneTestCaseId::SuiteSaveStateCache;
-}
-
-bool IsLoadStateCacheSuiteStep(ESceneTestCaseId test_case_id) {
-    return test_case_id == ESceneTestCaseId::SuiteLoadStateCache;
-}
-
-bool IsSuiteSpecialCase(ESceneTestCaseId test_case_id) {
-    return IsSaveStateCacheSuiteStep(test_case_id) || IsLoadStateCacheSuiteStep(test_case_id);
-}
-
-SceneTestCaseRunResult
-BuildImmediateResult(ESceneTestCaseId test_case_id, bool passed, std::string_view failure_summary = {}) {
-    SceneTestCaseRunResult result{};
-    result.test_case_id    = test_case_id;
-    result.case_name       = std::string(GetSceneTestCaseName(test_case_id));
-    result.begin_frame     = 0;
-    result.end_frame       = 0;
-    result.passed          = passed;
-    result.failure_summary = std::string(failure_summary);
-    return result;
-}
-
-} // namespace
-
 SceneTestSuiteRunner& SceneTestSuiteRunner::Get() {
     static SceneTestSuiteRunner s_runner;
     return s_runner;
@@ -45,7 +17,7 @@ SceneTestSuiteRunner& SceneTestSuiteRunner::Get() {
 
 bool SceneTestSuiteRunner::RequestRunAll(bool renderable_stress_create_enabled, bool stop_on_failure) {
     auto& case_runner = SceneTestCaseRunner::Get();
-    if (m_is_running || case_runner.HasActiveCase() || case_runner.HasPendingCase()) {
+    if (IsRunning() || case_runner.HasCase()) {
         LOG_WARNING("SceneTestSuite request ignored because another testcase or suite is already running.");
         return false;
     }
@@ -56,199 +28,98 @@ bool SceneTestSuiteRunner::RequestRunAll(bool renderable_stress_create_enabled, 
         return false;
     }
 
-    case_runner.ClearCompletedResult();
+    case_runner.ConsumeCompletedResult();
 
-    m_is_running                       = true;
     m_stop_on_failure                  = stop_on_failure;
     m_renderable_stress_create_enabled = renderable_stress_create_enabled;
     m_has_saved_state_cache            = false;
-    m_pending_ids                      = all_case_ids;
-    m_results.clear();
-
+    m_pending_ids.assign(all_case_ids.begin(), all_case_ids.end());
     m_status                  = {};
     m_status.is_running       = true;
     m_status.total_case_count = static_cast<uint32>(m_pending_ids.size());
-    m_status.current_case_name.clear();
 
     LOG_INFO("SceneTestSuite started: {} cases queued.", m_status.total_case_count);
     return true;
 }
 
-void SceneTestSuiteRunner::TickDispatch(Scene& scene) {
-    auto& case_runner = SceneTestCaseRunner::Get();
+void SceneTestSuiteRunner::Finish() {
+    m_pending_ids.clear();
+    m_status.is_running = false;
+    m_status.current_case_name.clear();
+    LOG_INFO(
+        "SceneTestSuite finished: {}/{} passed, {} failed.",
+        m_status.passed_case_count,
+        m_status.total_case_count,
+        m_status.failed_case_count
+    );
+}
 
-    auto append_completed_result = [&](const SceneTestCaseRunResult& completed_result) {
-        m_results.push_back(completed_result);
+void SceneTestSuiteRunner::RecordResult(const SceneTestCaseRunResult& result) {
+    m_status.current_case_name.clear();
+    if (result.passed) {
+        ++m_status.passed_case_count;
+        return;
+    }
 
-        m_status.completed_case_count = static_cast<uint32>(m_results.size());
-        if (completed_result.passed) {
-            m_status.passed_case_count += 1;
-        } else {
-            m_status.failed_case_count += 1;
-            m_status.last_failed_case_name = completed_result.case_name;
-            m_status.last_failed_summary   = completed_result.failure_summary;
-        }
-    };
-
-    auto stop_suite = [&]() {
-        m_is_running = false;
+    ++m_status.failed_case_count;
+    m_status.last_failed_case_name = result.case_name;
+    m_status.last_failed_summary   = result.failure_summary;
+    LOG_WARNING("SceneTestSuite failed: case='{}', summary='{}'.", result.case_name, result.failure_summary);
+    if (m_stop_on_failure) {
         m_pending_ids.clear();
-        m_status.is_running = false;
-        m_status.current_case_name.clear();
-    };
-
-    SceneTestCaseRunResult completed_result{};
-    if (case_runner.ConsumeCompletedResult(completed_result)) {
-        append_completed_result(completed_result);
-
-        m_status.current_case_name.clear();
-
-        if (m_is_running && !completed_result.passed && m_stop_on_failure) {
-            if (m_has_saved_state_cache) {
-                m_pending_ids.clear();
-                m_pending_ids.push_back(ESceneTestCaseId::SuiteLoadStateCache);
-                LOG_WARNING(
-                    "SceneTestSuite stopped on failure: case='{}', summary='{}'. Restore step queued.",
-                    completed_result.case_name,
-                    completed_result.failure_summary
-                );
-            } else {
-                stop_suite();
-                LOG_WARNING(
-                    "SceneTestSuite stopped on failure: case='{}', summary='{}'.",
-                    completed_result.case_name,
-                    completed_result.failure_summary
-                );
-                return;
-            }
+        if (m_has_saved_state_cache) {
+            m_pending_ids.push_back(ESceneTestCaseId::SuiteLoadStateCache);
         }
     }
+}
 
-    if (!m_is_running) {
+void SceneTestSuiteRunner::TickDispatch(Scene& scene) {
+    auto& runner = SceneTestCaseRunner::Get();
+    if (!IsRunning() || runner.HasCase()) {
         return;
     }
-
-    if (case_runner.HasActiveCase() || case_runner.HasPendingCase()) {
-        return;
+    if (const auto result = runner.ConsumeCompletedResult()) {
+        RecordResult(*result);
     }
-
     if (m_pending_ids.empty()) {
-        m_is_running        = false;
-        m_status.is_running = false;
-        m_status.current_case_name.clear();
-        LOG_INFO(
-            "SceneTestSuite finished: {}/{} passed, {} failed.",
-            m_status.passed_case_count,
-            m_status.total_case_count,
-            m_status.failed_case_count
-        );
+        Finish();
         return;
     }
 
-    const ESceneTestCaseId next_case_id = m_pending_ids.front();
-    m_pending_ids.erase(m_pending_ids.begin());
+    const auto id = m_pending_ids.front();
+    m_pending_ids.pop_front();
+    const std::string name(GetSceneTestCaseName(id));
 
-    if (IsSaveStateCacheSuiteStep(next_case_id)) {
-        const bool save_result = scene.SaveStateCache();
-        append_completed_result(BuildImmediateResult(
-            next_case_id, save_result, save_result ? "" : "Scene::SaveStateCache returned false."
-        ));
-        m_has_saved_state_cache = save_result;
-
-        if (!save_result && m_stop_on_failure) {
-            stop_suite();
-            LOG_WARNING("SceneTestSuite stopped because SuiteSaveStateCache failed.");
-        }
+    if (id == ESceneTestCaseId::SuiteSaveStateCache) {
+        m_has_saved_state_cache = scene.SaveStateCache();
+        RecordResult({name, m_has_saved_state_cache, "Scene::SaveStateCache returned false."});
         return;
     }
 
-    if (IsLoadStateCacheSuiteStep(next_case_id)) {
+    if (id == ESceneTestCaseId::SuiteLoadStateCache) {
+        const auto path = scene.GetSourceFilePath();
         if (!m_has_saved_state_cache) {
-            append_completed_result(
-                BuildImmediateResult(next_case_id, false, "No saved suite state cache is available.")
-            );
-
-            if (m_stop_on_failure) {
-                stop_suite();
-            }
-            return;
+            RecordResult({name, false, "No saved suite state cache is available."});
+        } else if (path.empty()) {
+            m_has_saved_state_cache = false;
+            RecordResult({name, false, "Scene source file path is empty."});
+        } else {
+            m_has_saved_state_cache = false;
+            scene.LoadSceneFromFile(path);
+            RecordResult({name, scene.IsReady(), "Scene::LoadSceneFromFile failed to restore the saved state cache."});
         }
-
-        const std::filesystem::path source_file_path = scene.GetSourceFilePath();
-        if (source_file_path.empty()) {
-            append_completed_result(
-                BuildImmediateResult(next_case_id, false, "Scene source file path is empty.")
-            );
-
-            if (m_stop_on_failure) {
-                stop_suite();
-            }
-            return;
-        }
-
-        scene.LoadSceneFromFile(source_file_path);
-
-        append_completed_result(BuildImmediateResult(
-            next_case_id,
-            scene.IsReady(),
-            scene.IsReady() ? "" : "Scene::LoadSceneFromFile failed to restore the saved state cache."
-        ));
-
-        m_has_saved_state_cache = false;
-        m_is_running            = false;
-        m_status.is_running     = false;
-        m_status.current_case_name.clear();
-
-        LOG_INFO("SceneTestSuite restored the saved state cache via Scene::LoadSceneFromFile.");
-        LOG_INFO(
-            "SceneTestSuite finished: {}/{} passed, {} failed.",
-            m_status.passed_case_count,
-            m_status.total_case_count,
-            m_status.failed_case_count
-        );
+        Finish();
         return;
     }
 
-    SceneTestCaseRequest request{};
-    request.test_case_id                     = next_case_id;
-    request.renderable_stress_create_enabled = m_renderable_stress_create_enabled;
-
-    auto test_case = CreateSceneTestCase(request);
+    auto test_case = CreateSceneTestCase({id, m_renderable_stress_create_enabled});
     if (!test_case) {
-        const auto failed_result = BuildImmediateResult(
-            next_case_id,
-            false,
-            IsSuiteSpecialCase(next_case_id) ?
-                "Suite special step should have been intercepted before factory dispatch." :
-                "CreateSceneTestCase returned nullptr."
-        );
-        append_completed_result(failed_result);
-
-        if (m_stop_on_failure) {
-            if (m_has_saved_state_cache) {
-                m_pending_ids.clear();
-                m_pending_ids.push_back(ESceneTestCaseId::SuiteLoadStateCache);
-            } else {
-                stop_suite();
-            }
-        }
-        return;
+        RecordResult({name, false, "CreateSceneTestCase returned nullptr."});
+    } else if (runner.RequestCase(std::move(test_case))) {
+        m_status.current_case_name = name;
+    } else {
+        m_pending_ids.push_front(id);
     }
-
-    if (!case_runner.RequestCase(next_case_id, std::move(test_case))) {
-        m_pending_ids.insert(m_pending_ids.begin(), next_case_id);
-        return;
-    }
-
-    m_status.current_case_name = GetSceneTestCaseName(next_case_id);
-}
-
-bool SceneTestSuiteRunner::IsRunning() const {
-    return m_is_running;
-}
-
-const SceneTestSuiteStatus& SceneTestSuiteRunner::GetStatus() const {
-    return m_status;
 }
 
 } // namespace Moer
