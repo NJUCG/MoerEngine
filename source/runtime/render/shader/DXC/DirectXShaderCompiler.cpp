@@ -1,6 +1,6 @@
 // 负责调用 DXC 编译 Shader，并从 DXIL/SPIR-V 结果中提取资源绑定信息。
 
-#include "DirectXShaderCompiler.h"
+#include "shader/ShaderCompiler.h"
 #include "config/ConfigManager.h"
 #include "misc/Hash.h"
 #include "misc/STL.h"
@@ -38,7 +38,6 @@
 #include <string_view>
 
 #include "dxcapi.h"
-#include "shader/ShaderCommon.h"
 #include "spirv_cross.hpp"
 #if defined(__APPLE__)
 #include "spirv_msl.hpp"
@@ -197,18 +196,22 @@ private:
     Moer::Array<ShaderFileDependency> m_included_files;
 };
 
-struct DXCompiler::Impl {
-    Impl();
-    ~Impl();
+class DXCompiler final {
+public:
+    static DXCompiler& GetInstance() {
+        static DXCompiler instance;
+        return instance;
+    }
+
+    void Compile(const ShaderCompilerInput& input, ShaderCompilerOutput& output);
 
 private:
-    friend class DXCompiler;
-    ComPtr<IDxcCompiler3>      compiler        = nullptr;
-    ComPtr<IDxcLibrary>        library         = nullptr;
-    ComPtr<IDxcUtils>          utils           = nullptr;
-    ComPtr<IDxcIncludeHandler> include_handler = nullptr;
+    DXCompiler();
 
-    void Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput& _output);
+    ComPtr<IDxcCompiler3>      compiler;
+    ComPtr<IDxcLibrary>        library;
+    ComPtr<IDxcIncludeHandler> include_handler;
+    ComPtr<IDxcUtils>          utils;
 
     void ReflectSPIRV(ComPtr<IDxcResult> result, ShaderParametersInfoMap& _param_map);
 #if defined(_WIN32)
@@ -220,7 +223,7 @@ private:
 #endif
 };
 
-DXCompiler::Impl::Impl() {
+DXCompiler::DXCompiler() {
     // Library 提供 include handler，Compiler 与 Utils 分别负责编译和结果处理。
     HRESULT hres = DxcCreateInstance(CLSID_DxcLibrary, IID_PPV_ARGS(&library));
     if (FAILED(hres)) {
@@ -242,26 +245,7 @@ DXCompiler::Impl::Impl() {
     }
 }
 
-DXCompiler::Impl::~Impl() {
-    utils           = nullptr;
-    include_handler = nullptr;
-    library         = nullptr;
-    compiler        = nullptr;
-}
-
-DXCompiler& DXCompiler::GetInstance() {
-    static DXCompiler s_compiler;
-    return s_compiler;
-}
-DXCompiler::~DXCompiler() {
-    MoerDelete(impl);
-}
-
-DXCompiler::DXCompiler() {
-    impl = MoerNew(Impl)();
-}
-
-void DXCompiler::Impl::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput& _output) {
+void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput& _output) {
     const auto dxc_header_path = std::filesystem::path(MOER_DXC_SHADER_INCLUDE_DIR);
     const auto dxc_hlsl_header_path = dxc_header_path / "hlsl";
 
@@ -532,80 +516,28 @@ void DXCompiler::Impl::Compile(const ShaderCompilerInput& _input, ShaderCompiler
     }
 }
 
-ShaderCompilerOutput* DXCompiler::Compile(const ShaderCompilerInput& _input) {
-    auto* output_ptr = MoerNew(ShaderCompilerOutput)();
-    impl->Compile(_input, *output_ptr);
-    return output_ptr;
+void ShaderCompiler::Init() {
+    static_cast<void>(DXCompiler::GetInstance());
 }
 
-ShaderCompilerOutput DXCompiler::Compile(ShaderCompilerInput&& _input) {
+ShaderCompilerOutput* ShaderCompiler::Compile(const ShaderCompilerInput& input) {
+    auto* output = MoerNew(ShaderCompilerOutput)();
+    DXCompiler::GetInstance().Compile(input, *output);
+    return output;
+}
+
+ShaderCompilerOutput ShaderCompiler::Compile(ShaderCompilerInput&& input) {
     ShaderCompilerOutput output;
-    impl->Compile(_input, output);
-    return std::move(output);
+    DXCompiler::GetInstance().Compile(input, output);
+    return output;
 }
 
-bool DXCompiler::IsSupportTarget(const ShaderTargetInfo& _target_info) {
-    bool b_support_platform = false;
-    switch (_target_info.shader_platform) {
-
-        case SP_WIN_D3D_SM6:
-        case SP_VULKAN_SM6:
-            b_support_platform = true;
-            break;
-#if defined(__APPLE__)
-        case SP_METAL_MSL:
-            return _target_info.shader_type == ST_VERTEX ||
-                   _target_info.shader_type == ST_FRAGMENT ||
-                   _target_info.shader_type == ST_COMPUTE ||
-                   _target_info.shader_type == ST_HULL ||
-                   _target_info.shader_type == ST_DOMAIN;
-#else
-        case SP_METAL_MSL:
-            break;
-#endif
-        case SP_Num:
-        case SP_NumBits:
-            break;
-    }
-    bool b_support_shader_type = false;
-
-    switch (_target_info.shader_type) {
-
-        case ST_VERTEX:
-        case ST_GEOMETRY:
-        case ST_FRAGMENT:
-        case ST_COMPUTE:
-
-        case ST_MESH:
-        case ST_AMPLIFICATION:
-        case ST_HULL:
-        case ST_DOMAIN:
-
-        case ST_RAY_GEN:
-        case ST_RAY_MISS:
-        case ST_RAY_CLOSESTHIT:
-        case ST_RAY_CALLABLE:
-        case ST_RAY_ANYHIT:
-        case ST_RAY_INTERSECTION:
-            b_support_shader_type = true;
-            break;
-        case ST_Num:
-            break;
-        default:
-            break;
-    }
-    return b_support_platform && b_support_shader_type;
-}
-
-void DXCompiler::Impl::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMap& _param_map) {
+void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMap& _param_map) {
     IDxcBlob* code;
     _result->GetResult(&code);
     const Moer::uint8* data = (Moer::uint8*)code->GetBufferPointer();
     Moer::uint32       size = code->GetBufferSize();
 
-    ShaderReflectInfo reflect_info;
-
-    Moer::UnorderedMap<std::string, ParameterInfo> param_map;
     using namespace Moer;
 
     constexpr std::string_view bdles_suffix      = "_114514_bdls";
@@ -867,7 +799,7 @@ void DXCompiler::Impl::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParameters
     } while (0)
 
 #if defined(_WIN32)
-void DXCompiler::Impl::ReflectDXIL(
+void DXCompiler::ReflectDXIL(
     ComPtr<IDxcResult>         result,
     const ShaderCompilerInput& _input,
     ShaderParametersInfoMap&   _param_map

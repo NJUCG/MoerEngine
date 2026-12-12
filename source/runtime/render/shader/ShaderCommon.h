@@ -2,7 +2,6 @@
 #define MOERENGINE_SHADER_COMMON_H
 #include "misc/Hash.h"
 #include "misc/STL.h"
-// #include "rhi/RHI.h"
 #include "misc/MacroUtils.h"
 #include "misc/Types.h"
 #include "resources/vertexfactory/VertexAttributes.h"
@@ -12,39 +11,6 @@
 #include <functional>
 #include <string>
 #include <variant>
-
-// extern const char* g_global_shader_resource_root_dir;
-// extern const char* g_global_shader_resource_output_dir;
-
-struct ShaderCompiledInitializer;
-using ShaderTypeKey = Moer::uint32;
-
-enum class EShaderPrecisionModifier : Moer::uint8 {
-    FLOAT,
-    HALF,
-    FIXED,
-    INVALID
-};
-ENUM_BIT_OP_IMPL(EShaderPrecisionModifier)
-
-/** The use case of parameter struct. */
-enum class EShaderParameterUseCase : Moer::uint8 {
-    /** Stand alone shader parameter struct used for render passes and shader parameters. */
-    SHADER_ROOT_PARAMETERS,
-
-    /** For Structured buffer creation */
-    SHADER_CONSTANT_STRUCT
-};
-/**
- * @brief Shader Param meta data for Shader Root Parameters and Structured Buffer Struct
- * 
- */
-
-//compiled shader platform and type information
-
-struct ShaderReflectInfo {
-    Moer::UnorderedMap<std::string, ParameterInfo> param_map;
-};
 
 namespace Moer::Render {
 struct ShaderEntry {

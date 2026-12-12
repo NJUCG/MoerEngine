@@ -3,7 +3,6 @@
 
 #include "PixelFormat.h"
 #include "RenderAPI.h"
-#include "RenderCommon.h"
 #include "VertexFormat.h"
 #include "math/Base.h"
 #include "misc/EnumBitOperation.h"
@@ -643,93 +642,6 @@ enum ECubeFace {
 
 #pragma region Shader Resources
 
-enum class EShaderCodeResourceBindingType : Moer::uint8 {
-    INVALID,
-    SAMPLER,
-
-    TEXTURE_2D,
-    TEXTURE_2D_ARRAY,
-    TEXTURE_2D_MULTISAMPLE,
-    TEXTURE_3D,
-    TEXTURE_CUBE,
-    TEXTURE_CUBE_ARRAY,
-    TEXTURE_META_DATA,
-
-    CONSTANT_BUFFER,
-    STRUCTURED_BUFFER,
-    BYTE_ADDRESS_BUFFER,
-    RAYTRACING_ACCELERATION_STRUCTURE,
-
-    RW_TEXTURE_2D,
-    RW_TEXTURE_2D_ARRAY,
-    RW_TEXTURE_3D,
-    RW_TEXTURE_CUBE,
-    RW_TEXTURE_META_DATA,
-
-    RW_STRUCTURED_BUFFER,
-    RW_BYTE_ADDRESSED_BUFFER,
-};
-
-BEGIN_ENUM_STR_DEFINITION(EShaderCodeResourceBindingType)
-
-ENUM_STR_ELEMENT(INVALID)
-ENUM_STR_ELEMENT(SAMPLER)
-ENUM_STR_ELEMENT(TEXTURE_2D)
-ENUM_STR_ELEMENT(TEXTURE_2D_ARRAY)
-ENUM_STR_ELEMENT(TEXTURE_2D_MULTISAMPLE)
-ENUM_STR_ELEMENT(TEXTURE_3D)
-ENUM_STR_ELEMENT(TEXTURE_CUBE)
-ENUM_STR_ELEMENT(TEXTURE_CUBE_ARRAY)
-ENUM_STR_ELEMENT(TEXTURE_META_DATA)
-ENUM_STR_ELEMENT(CONSTANT_BUFFER)
-ENUM_STR_ELEMENT(STRUCTURED_BUFFER)
-ENUM_STR_ELEMENT(BYTE_ADDRESS_BUFFER)
-ENUM_STR_ELEMENT(RAYTRACING_ACCELERATION_STRUCTURE)
-ENUM_STR_ELEMENT(RW_TEXTURE_2D)
-ENUM_STR_ELEMENT(RW_TEXTURE_2D_ARRAY)
-ENUM_STR_ELEMENT(RW_TEXTURE_3D)
-ENUM_STR_ELEMENT(RW_TEXTURE_CUBE)
-ENUM_STR_ELEMENT(RW_TEXTURE_META_DATA)
-ENUM_STR_ELEMENT(RW_STRUCTURED_BUFFER)
-ENUM_STR_ELEMENT(RW_BYTE_ADDRESSED_BUFFER)
-END_ENUM_STR_DEFINITION(EShaderCodeResourceBindingType)
-
-enum EShaderBindingBaseType : Moer::uint8 {
-    SBT_INVALID,
-
-    // Invalid type when trying to use bool, to have explicit error message to programmer on why
-    // they shouldn't use bool in shader parameter structures.
-    SBT_BOOL,
-
-    // Parameter types.
-    SBT_INT32,
-    SBT_UINT32,
-    SBT_FLOAT32,
-    SBT_CONST_STRUCT,
-    // RHI resources not tracked by render graph.
-    SBT_CBV,
-    SBT_SRV,
-    SBT_UAV,
-    SBT_SAMPLER,
-
-    SBT_ResourceNum     = 4,
-    SBT_ResourceNumBits = 4,
-    SBT_Num,
-    SBT_NumBits = 4,
-};
-BEGIN_ENUM_STR_DEFINITION(EShaderBindingBaseType)
-ENUM_STR_ELEMENT(SBT_INVALID)
-ENUM_STR_ELEMENT(SBT_BOOL)
-ENUM_STR_ELEMENT(SBT_INT32)
-ENUM_STR_ELEMENT(SBT_FLOAT32)
-ENUM_STR_ELEMENT(SBT_CONST_STRUCT)
-ENUM_STR_ELEMENT(SBT_CBV)
-ENUM_STR_ELEMENT(SBT_SRV)
-ENUM_STR_ELEMENT(SBT_UAV)
-ENUM_STR_ELEMENT(SBT_SAMPLER)
-END_ENUM_STR_DEFINITION(EShaderBindingBaseType)
-static_assert(SBT_Num <= (1 << SBT_NumBits), "SBT_Num will not fit on SBT_NumBits");
-
 enum EShaderResourceType : Moer::uint8 {
     SRT_INVALID,
 
@@ -901,52 +813,6 @@ struct ShaderTargetInfo {
     operator EShaderPlatform() const {
         return static_cast<EShaderPlatform>(shader_platform);
     }
-};
-/**
- * @brief Binding Parameter Enum
- *
- */
-enum class EShaderParameterType : Moer::uint8 {
-    UNKNOWN,
-    CONSTANT_STRUCT,
-    CBV,
-    SAMPLER,
-    SRV,
-    UAV,
-
-    BINDLESS_RESOURCE_INDEX,
-    BINDLESS_SAMPLER_INDEX,
-
-    TEXTURE,
-    RWTEXTURE,
-    RWBUFFER,
-    CBUFFER,
-
-    Num,
-    NumBits = 4
-};
-BEGIN_ENUM_STR_DEFINITION(EShaderParameterType)
-
-ENUM_STR_ELEMENT(UNKNOWN)
-ENUM_STR_ELEMENT(CBV)
-ENUM_STR_ELEMENT(SAMPLER)
-ENUM_STR_ELEMENT(SRV)
-ENUM_STR_ELEMENT(UAV)
-ENUM_STR_ELEMENT(BINDLESS_RESOURCE_INDEX)
-ENUM_STR_ELEMENT(BINDLESS_SAMPLER_INDEX)
-END_ENUM_STR_DEFINITION(EShaderParameterType)
-struct ParameterInfo {
-    // source pipeline stage
-    ERHIPipelineStageFlags stage{ERHIPipelineStageFlags::PS_NONE};
-    // slot in dx12 while binding in Vulkan
-    Moer::int8 slot = -1;
-    // space in dx12 while set in Vulkan
-    Moer::int8 space = -1;
-    // array size, invalid for root cbv
-    Moer::int8 num = 0;
-    // parameter type enum
-    EShaderParameterType type{EShaderParameterType::Num};
-    Moer::uint32         type_flags = 0;
 };
 
 #pragma endregion

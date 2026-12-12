@@ -36,31 +36,6 @@ ERHIPipelineStageFlags ToPipelineStageFlag(spv::ExecutionModel _stage) {
     return ERHIPipelineStageFlags::PS_NONE;
 }
 
-EShaderParameterType BindingTypeToParameterType(EShaderBindingBaseType _type) {
-    switch (_type) {
-
-        case SBT_INVALID:
-        case SBT_BOOL:
-        case SBT_INT32:
-        case SBT_UINT32:
-        case SBT_FLOAT32:
-            return EShaderParameterType::Num;
-        case SBT_CBV:
-            return EShaderParameterType::CBV;
-        case SBT_CONST_STRUCT:
-            return EShaderParameterType::CONSTANT_STRUCT;
-        case SBT_SRV:
-            return EShaderParameterType::SRV;
-        case SBT_UAV:
-            return EShaderParameterType::UAV;
-        case SBT_SAMPLER:
-            return EShaderParameterType::SAMPLER;
-
-        defualt:
-            break;
-    }
-    return EShaderParameterType::Num;
-}
 const auto* GetShaderTypeWChar(EShaderType _type) {
     switch (_type) {
         case ST_VERTEX:
