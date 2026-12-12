@@ -1,5 +1,13 @@
 set(moer_test_folder "test")
 
+# Keep target and CTest names stable for external build scripts and test filters.
+function(moer_add_contract target test_name source)
+    add_executable(${target} "${source}")
+    target_link_libraries(${target} PRIVATE ${ARGN})
+    set_target_properties(${target} PROPERTIES FOLDER ${moer_test_folder})
+    add_test(NAME ${test_name} COMMAND $<TARGET_FILE:${target}>)
+endfunction()
+
 # Explicit integration test: requires a Vulkan device and runtime shader compilation.
 if (NOT APPLE)
     add_executable(TestGaussianRasterGpu GaussianRasterGpuTest.cpp
@@ -36,28 +44,13 @@ add_subdirectory(math)
 add_subdirectory(remote)
 add_subdirectory(scripting)
 
-add_executable(TestHashValue "HashValueTest.cpp")
-target_link_libraries(TestHashValue PRIVATE Moer::Core)
-set_target_properties(TestHashValue PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME HashValueContract COMMAND $<TARGET_FILE:TestHashValue>)
+moer_add_contract(TestHashValue HashValueContract HashValueTest.cpp Moer::Core)
 set_tests_properties(HashValueContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestCVarCommandCore)
-add_executable(${test_target} "CVarCommandCoreTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Core
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME CVarCommandCoreContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestCVarCommandCore CVarCommandCoreContract CVarCommandCoreTest.cpp Moer::Core)
 set_tests_properties(CVarCommandCoreContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestConsoleLogCore)
-add_executable(${test_target} "ConsoleLogCoreTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Core
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME ConsoleLogCoreContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestConsoleLogCore ConsoleLogCoreContract ConsoleLogCoreTest.cpp Moer::Core)
 set_tests_properties(ConsoleLogCoreContract PROPERTIES TIMEOUT 60)
 
 set(test_target TestConsoleSessionModel)
@@ -77,13 +70,7 @@ set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
 add_test(NAME ConsoleSessionModelContract COMMAND $<TARGET_FILE:${test_target}>)
 set_tests_properties(ConsoleSessionModelContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestEngineConsoleControl)
-add_executable(${test_target} "EngineConsoleControlTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Runtime
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME EngineConsoleControlContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestEngineConsoleControl EngineConsoleControlContract EngineConsoleControlTest.cpp Moer::Runtime)
 set_tests_properties(EngineConsoleControlContract PROPERTIES TIMEOUT 60)
 
 set(test_target TestEditorUISettings)
@@ -132,13 +119,7 @@ set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
 add_test(NAME ProfileDumpCoreContract COMMAND $<TARGET_FILE:${test_target}>)
 set_tests_properties(ProfileDumpCoreContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestProfileDumpConsumer)
-add_executable(${test_target} "ProfileDumpConsumerTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::ProfileConsumer
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME ProfileDumpConsumerContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestProfileDumpConsumer ProfileDumpConsumerContract ProfileDumpConsumerTest.cpp Moer::ProfileConsumer)
 set_tests_properties(ProfileDumpConsumerContract PROPERTIES TIMEOUT 120)
 
 set(test_target TestProfileSummaryCli)
@@ -157,32 +138,10 @@ add_test(
 )
 set_tests_properties(ProfileSummaryCliContract PROPERTIES TIMEOUT 120)
 
-set(test_target TestProfileTimelineIndex)
-add_executable(${test_target} "ProfileTimelineIndexTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE
-        Moer::ProfileConsumer
-        Moer::Core
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(
-    NAME ProfileTimelineIndexContract
-    COMMAND $<TARGET_FILE:${test_target}>
-)
+moer_add_contract(TestProfileTimelineIndex ProfileTimelineIndexContract ProfileTimelineIndexTest.cpp Moer::ProfileConsumer Moer::Core)
 set_tests_properties(ProfileTimelineIndexContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestProfileDocumentLoader)
-add_executable(${test_target} "ProfileDocumentLoaderTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE
-        Moer::ProfileConsumer
-        Moer::Core
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(
-    NAME ProfileDocumentLoaderContract
-    COMMAND $<TARGET_FILE:${test_target}>
-)
+moer_add_contract(TestProfileDocumentLoader ProfileDocumentLoaderContract ProfileDocumentLoaderTest.cpp Moer::ProfileConsumer Moer::Core)
 set_tests_properties(ProfileDocumentLoaderContract PROPERTIES TIMEOUT 120)
 
 set(test_target TestProfileViewerModel)
@@ -237,13 +196,7 @@ if(MOER_SHADER_GPU_TESTS)
         WORKING_DIRECTORY "${BINARY_ROOT_DIR}/bin/$<CONFIG>" TIMEOUT 180 LABELS "gpu;shader")
 endif()
 
-set(test_target TestShaderStageSupport)
-add_executable(${test_target} "ShaderStageSupportTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME ShaderStageSupportContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestShaderStageSupport ShaderStageSupportContract ShaderStageSupportTest.cpp Moer::Render)
 
 set(test_target TestShaderConstants)
 add_executable(${test_target} "ShaderConstantsTest.cpp")
@@ -261,13 +214,7 @@ set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
 add_test(NAME ShaderParameterReflectionContract COMMAND $<TARGET_FILE:${test_target}>)
 set_tests_properties(ShaderParameterReflectionContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestRenderGraph)
-add_executable(${test_target} "RenderGraphTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RenderGraphContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRenderGraph RenderGraphContract RenderGraphTest.cpp Moer::Render)
 
 # Manual CPU benchmark; timing and allocation diagnostics use separate compilations.
 set(test_target TestRenderGraphCompilerBenchmark)
@@ -280,170 +227,56 @@ if(MOER_RDG_DIAGNOSTICS)
 endif()
 set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
 
-set(test_target TestCountableRef)
-add_executable(${test_target} "CountableRefTest.cpp")
-target_link_libraries(${test_target} PRIVATE Moer::Core)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME CountableRefContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestCountableRef CountableRefContract CountableRefTest.cpp Moer::Core)
 
-set(test_target TestRenderGraphParameterAccess)
-add_executable(${test_target} "RenderGraphParameterAccessTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(
-    NAME RenderGraphParameterAccessContract
-    COMMAND $<TARGET_FILE:${test_target}>
-)
+moer_add_contract(TestRenderGraphParameterAccess RenderGraphParameterAccessContract RenderGraphParameterAccessTest.cpp Moer::Render)
 set_tests_properties(RenderGraphParameterAccessContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestRenderGraphAsyncSetup)
-add_executable(${test_target} "RenderGraphAsyncSetupTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(
-    NAME RenderGraphAsyncSetupContract
-    COMMAND $<TARGET_FILE:${test_target}>
-)
+moer_add_contract(TestRenderGraphAsyncSetup RenderGraphAsyncSetupContract RenderGraphAsyncSetupTest.cpp Moer::Render)
 set_tests_properties(RenderGraphAsyncSetupContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestRenderGraphLowering)
-add_executable(${test_target} "RenderGraphLoweringTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RenderGraphLoweringContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRenderGraphLowering RenderGraphLoweringContract RenderGraphLoweringTest.cpp Moer::Render)
 
-set(test_target TestRenderGraphActiveLowering)
-add_executable(${test_target} "RenderGraphActiveLoweringTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RenderGraphActiveLoweringContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRenderGraphActiveLowering RenderGraphActiveLoweringContract RenderGraphActiveLoweringTest.cpp Moer::Render)
 
-set(test_target TestRenderGraphResourcePool)
-add_executable(${test_target} "RenderGraphResourcePoolTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RenderGraphResourcePoolContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRenderGraphResourcePool RenderGraphResourcePoolContract RenderGraphResourcePoolTest.cpp Moer::Render)
 
-set(test_target TestSceneRenderExtent)
-add_executable(${test_target} "SceneRenderExtentTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME SceneRenderExtentContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestSceneRenderExtent SceneRenderExtentContract SceneRenderExtentTest.cpp Moer::Render)
 
-set(test_target TestWindowSurfaceSource)
-add_executable(${test_target} "WindowSurfaceSourceContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME WindowSurfaceSourceContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestWindowSurfaceSource WindowSurfaceSourceContract WindowSurfaceSourceContractTest.cpp Moer::Render)
 set_tests_properties(WindowSurfaceSourceContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestWindowFrameSnapshot)
-add_executable(${test_target} "WindowFrameSnapshotContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME WindowFrameSnapshotContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestWindowFrameSnapshot WindowFrameSnapshotContract WindowFrameSnapshotContractTest.cpp Moer::Render)
 set_tests_properties(WindowFrameSnapshotContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestWindowPlacementPersistence)
-add_executable(${test_target} "WindowPlacementPersistenceContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME WindowPlacementPersistenceContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestWindowPlacementPersistence WindowPlacementPersistenceContract WindowPlacementPersistenceContractTest.cpp Moer::Render)
 set_tests_properties(WindowPlacementPersistenceContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestPresentationSurface)
-add_executable(${test_target} "PresentationSurfaceContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME PresentationSurfaceContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestPresentationSurface PresentationSurfaceContract PresentationSurfaceContractTest.cpp Moer::Render)
 set_tests_properties(PresentationSurfaceContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestWindowInputSnapshot)
-add_executable(${test_target} "WindowInputSnapshotContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME WindowInputSnapshotContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestWindowInputSnapshot WindowInputSnapshotContract WindowInputSnapshotContractTest.cpp Moer::Render)
 set_tests_properties(WindowInputSnapshotContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestRHIResourceLifetime)
-add_executable(${test_target} "RHIResourceLifetimeTest.cpp")
-target_link_libraries(${test_target} PRIVATE Moer::Render)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHIResourceLifetimeContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHIResourceLifetime RHIResourceLifetimeContract RHIResourceLifetimeTest.cpp Moer::Render)
 set_tests_properties(RHIResourceLifetimeContract PROPERTIES TIMEOUT 60)
 
 # CPU-only explicit barrier payload and exact-range validation.
-set(test_target TestRHIExplicitBarrier)
-add_executable(${test_target} "RHIExplicitBarrierTest.cpp")
-target_link_libraries(${test_target} PRIVATE Moer::Render Moer::VulkanHeaders)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHIExplicitBarrierContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHIExplicitBarrier RHIExplicitBarrierContract RHIExplicitBarrierTest.cpp Moer::Render Moer::VulkanHeaders)
 set_tests_properties(RHIExplicitBarrierContract PROPERTIES TIMEOUT 60)
 
 # CPU-only contract for Vulkan-style multiview masks and attachment layer
 # coverage. The Vulkan integration test below owns the real GPU draw/readback.
-set(test_target TestRHIMultiviewContract)
-add_executable(${test_target} "RHIMultiviewContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHIMultiviewContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHIMultiviewContract RHIMultiviewContract RHIMultiviewContractTest.cpp Moer::Render)
 set_tests_properties(RHIMultiviewContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestRHICommandMarker)
-add_executable(${test_target} "RHICommandMarkerTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHICommandMarkerContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHICommandMarker RHICommandMarkerContract RHICommandMarkerTest.cpp Moer::Render)
 
-set(test_target TestPixelFormatContract)
-add_executable(${test_target} "PixelFormatContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME PixelFormatContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestPixelFormatContract PixelFormatContract PixelFormatContractTest.cpp Moer::Render)
 
-set(test_target TestVertexFormatContract)
-add_executable(${test_target} "VertexFormatContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render Moer::VulkanHeaders
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME VertexFormatContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestVertexFormatContract VertexFormatContract VertexFormatContractTest.cpp Moer::Render Moer::VulkanHeaders)
 
-set(test_target TestRHIQuery)
-add_executable(${test_target} "RHIQueryContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHIQueryContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHIQuery RHIQueryContract RHIQueryContractTest.cpp Moer::Render)
 
 # CPU-only contract for the bounded, Completion-fed GPU scope stream. It
 # validates queue-domain hierarchy, ordered frame visibility, capacity
@@ -481,13 +314,7 @@ set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
 add_test(NAME RenderProfileCaptureContract COMMAND $<TARGET_FILE:${test_target}>)
 set_tests_properties(RenderProfileCaptureContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestProfileCaptureController)
-add_executable(${test_target} "ProfileCaptureControllerTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Runtime
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME ProfileCaptureControllerContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestProfileCaptureController ProfileCaptureControllerContract ProfileCaptureControllerTest.cpp Moer::Runtime)
 set_tests_properties(ProfileCaptureControllerContract PROPERTIES TIMEOUT 60)
 
 set(test_target TestProfileCaptureControlModel)
@@ -510,47 +337,17 @@ add_test(
 )
 set_tests_properties(ProfileCaptureControlModelContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestRHIGpuCompletion)
-add_executable(${test_target} "RHIGpuCompletionContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHIGpuCompletionContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHIGpuCompletion RHIGpuCompletionContract RHIGpuCompletionContractTest.cpp Moer::Render)
 set_tests_properties(RHIGpuCompletionContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestRHIReadback)
-add_executable(${test_target} "RHIReadbackContractTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHIReadbackContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHIReadback RHIReadbackContract RHIReadbackContractTest.cpp Moer::Render)
 set_tests_properties(RHIReadbackContract PROPERTIES TIMEOUT 60)
 
-set(test_target TestExternalCpuJoin)
-add_executable(${test_target} "ExternalCpuJoinTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME ExternalCpuJoinContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestExternalCpuJoin ExternalCpuJoinContract ExternalCpuJoinTest.cpp Moer::Render)
 
-set(test_target TestRHISubmissionTopology)
-add_executable(${test_target} "RHISubmissionTopologyTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHISubmissionTopologyContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHISubmissionTopology RHISubmissionTopologyContract RHISubmissionTopologyTest.cpp Moer::Render)
 
-set(test_target TestRHIExecutorWorkQueue)
-add_executable(${test_target} "RHIExecutorWorkQueueTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHIExecutorWorkQueueContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHIExecutorWorkQueue RHIExecutorWorkQueueContract RHIExecutorWorkQueueTest.cpp Moer::Render)
 set_tests_properties(
     RHIExecutorWorkQueueContract
     PROPERTIES TIMEOUT 60
@@ -558,24 +355,12 @@ set_tests_properties(
 
 # CPU-only ownership contract for the Executor -> Translate -> Submission ->
 # Completion pipeline and the move-only queue lease crossing Translate/Submit.
-set(test_target TestRHIThreadOwnership)
-add_executable(${test_target} "RHIThreadOwnershipTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHIThreadOwnershipContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHIThreadOwnership RHIThreadOwnershipContract RHIThreadOwnershipTest.cpp Moer::Render)
 
 # CPU-only contract for the bounded cross-batch submission policy. It verifies
 # the configured window clamp and the correctness-critical Graphics/Compute
 # native-queue alias fallback without requiring alias-capable Vulkan hardware.
-set(test_target TestRHISubmissionPipelinePolicy)
-add_executable(${test_target} "RHISubmissionPipelinePolicyTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME RHISubmissionPipelinePolicyContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestRHISubmissionPipelinePolicy RHISubmissionPipelinePolicyContract RHISubmissionPipelinePolicyTest.cpp Moer::Render)
 
 # Header-only submission worker fault-injection and completion ownership.
 set(test_target TestVulkanSubmissionRequestDispatch)
@@ -598,10 +383,6 @@ if (NOT APPLE)
     add_test(NAME VulkanTranslateWaveSchedulerContract COMMAND $<TARGET_FILE:${test_target}>)
 endif()
 
-# Compile-time contract for the engine's Volk integration. The source
-# intentionally includes vulkan_core.h before engine Vulkan headers to ensure
-# VK_NO_PROTOTYPES propagates through the same lightweight header interface
-# used by Moer::Render.
 set(test_target TestVulkanFailure)
 add_executable(${test_target} "VulkanFailureTest.cpp")
 target_link_libraries(${test_target} PRIVATE Moer::VulkanHeaders Moer::Render)
@@ -609,12 +390,12 @@ target_compile_definitions(${test_target} PRIVATE NDEBUG)
 set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
 add_test(NAME VulkanFailureContract COMMAND $<TARGET_FILE:${test_target}>)
 
-set(test_target TestVulkanRaytracingInstance)
-add_executable(${test_target} "VulkanRaytracingInstanceTest.cpp")
-target_link_libraries(${test_target} PRIVATE Moer::VulkanHeaders Moer::Render)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME VulkanRaytracingInstanceContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestVulkanRaytracingInstance VulkanRaytracingInstanceContract VulkanRaytracingInstanceTest.cpp Moer::VulkanHeaders Moer::Render)
 
+# Compile-time contract for the engine's Volk integration. The source
+# intentionally includes vulkan_core.h before engine Vulkan headers to ensure
+# VK_NO_PROTOTYPES propagates through the same lightweight header interface
+# used by Moer::Render.
 set(test_target TestVulkanHeaderContract)
 add_executable(${test_target} "VulkanHeaderContractTest.cpp")
 # Public Render headers contain inline code that references Render symbols.
@@ -730,79 +511,11 @@ if (NOT APPLE AND MOER_VULKAN_TEST_SUPPORT)
     set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
 endif()
 
-set(test_target TestProbePhysicalAllocator)
-add_executable(${test_target} "ProbePhysicalAllocatorTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-
-set(test_target TestProbeAdaptiveLayout)
-add_executable(${test_target} "ProbeAdaptiveLayoutTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-
-set(test_target TestProbeGeometryClassifier)
-add_executable(${test_target} "ProbeGeometryClassifierTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-
-set(test_target TestProbeDirtyTracker)
-add_executable(${test_target} "ProbeDirtyTrackerTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-
-set(test_target TestProbeClipmap)
-add_executable(${test_target} "ProbeClipmapTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-
-set(test_target TestProbeStreaming)
-add_executable(${test_target} "ProbeStreamingTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Render
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-
-# add_executable(RuntimeTest EngineTest.cpp)
-# target_include_directories(RuntimeTest
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime>
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime/core/include>
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime/render/include>
-# )
-# target_link_libraries(RuntimeTest PUBLIC Moer::Runtime)
-# set_target_properties(RuntimeTest PROPERTIES FOLDER ${moer_test_folder})
-
-# add_executable(ShaderReflectionTest ShaderReflectionTest.cpp)
-# target_include_directories(ShaderReflectionTest
-#     PUBLIC $<BUILD_INTERFACE:${moer_source_dir}/runtime>
-#     PUBLIC $<BUILD_INTERFACE:${moer_source_dir}/runtime/core/include>
-#     PUBLIC $<BUILD_INTERFACE:${moer_source_dir}/runtime/render/include>
-# )
-# target_link_libraries(ShaderReflectionTest
-#     PRIVATE Moer::Render
-#     PRIVATE dxc
-#     )
-# set_target_properties(ShaderReflectionTest PROPERTIES FOLDER ${moer_test_folder})
-
-# add_executable(VulkanRHITest VulkanRHITest.cpp)
-# target_include_directories(VulkanRHITest
-#     PUBLIC $<BUILD_INTERFACE:${moer_third_party_dir}/glfw/include>
-#     PUBLIC $<BUILD_INTERFACE:${moer_source_dir}/runtime/render/include>
-# )
-# target_link_libraries(VulkanRHITest
-#     PRIVATE Moer::Render
-#     PRIVATE glfw
-# )
-# set_target_properties(VulkanRHITest PROPERTIES FOLDER ${moer_test_folder})
+foreach(probe IN ITEMS PhysicalAllocator AdaptiveLayout GeometryClassifier DirtyTracker Clipmap Streaming)
+    add_executable(TestProbe${probe} "Probe${probe}Test.cpp")
+    target_link_libraries(TestProbe${probe} PRIVATE Moer::Render)
+    set_target_properties(TestProbe${probe} PROPERTIES FOLDER ${moer_test_folder})
+endforeach()
 
 set(test_target TestTaskGraph)
 add_executable(${test_target} "TaskGraphTest.cpp")
@@ -835,13 +548,7 @@ set_tests_properties(
     PROPERTIES TIMEOUT 60 CONFIGURATIONS Debug
 )
 
-set(test_target TestTaskGraphScheduler)
-add_executable(${test_target} "TaskGraphSchedulerTest.cpp")
-target_link_libraries(${test_target}
-    PRIVATE Moer::Core
-)
-set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-add_test(NAME TaskGraphSchedulerContract COMMAND $<TARGET_FILE:${test_target}>)
+moer_add_contract(TestTaskGraphScheduler TaskGraphSchedulerContract TaskGraphSchedulerTest.cpp Moer::Core)
 set_tests_properties(TaskGraphSchedulerContract PROPERTIES TIMEOUT 60)
 
 add_executable(MeshProcessTest "MeshProcessTest.cpp")
@@ -852,85 +559,6 @@ target_link_libraries(MeshProcessTest
     PRIVATE metis
 )
 set_target_properties(MeshProcessTest PROPERTIES FOLDER ${moer_test_folder})
-
-# add_executable(VulkanRTRHITest VulkanRTRHITest.cpp)
-# target_include_directories(VulkanRTRHITest
-#     PUBLIC $<BUILD_INTERFACE:${moer_third_party_dir}/glfw/include>
-#     PUBLIC $<BUILD_INTERFACE:${moer_source_dir}/runtime/render/include>
-# )
-# target_link_libraries(VulkanRTRHITest
-#     PRIVATE Moer::Render
-#     PRIVATE glfw
-# )
-# set_target_properties(VulkanRTRHITest PROPERTIES FOLDER ${moer_test_folder})
-
-# Raster
-# file(GLOB_RECURSE RASTER_TEST_CPPS Raster/*.cpp)
-# add_executable(RHITest ${RASTER_TEST_CPPS})
-# target_include_directories(RHITest
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime>
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime/core/include>
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime/render/include>
-#     PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Raster>
-# )
-# target_link_libraries(RHITest
-#     PRIVATE Moer::Render
-#     PRIVATE glfw
-#     PRIVATE Moer::Resource
-# )
-# set_target_properties(RHITest PROPERTIES FOLDER ${moer_test_folder})
-
-# # RaytracingTest
-# file(GLOB_RECURSE RT_TEST_CPPS Raytracing/*.cpp)
-# add_executable(RaytracingTest ${RT_TEST_CPPS})
-# target_include_directories(RaytracingTest
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime>
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime/core/include>
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime/render/include>
-#     PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Raytracing>
-# )
-# target_link_libraries(RaytracingTest
-#     PRIVATE Moer::Render
-#     PRIVATE glfw
-#     PRIVATE Moer::Resource
-
-# )
-# set_target_properties(RaytracingTest PROPERTIES FOLDER ${moer_test_folder})
-
-# nrd
-# file(GLOB_RECURSE RT_NRD_TEST_CPPS RTNRD/*.cpp)
-# add_executable(NRDTest ${RT_NRD_TEST_CPPS})
-# target_include_directories(NRDTest
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime>
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime/core/include>
-#     PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime/render/include>
-#     PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/Raytracing>
-#     PRIVATE $<BUILD_INTERFACE:${moer_shader_dir}/nrd>
-# )
-# target_link_libraries(NRDTest
-#     PRIVATE Moer::Render
-#     PRIVATE glfw
-#     PRIVATE Moer::Resource
-
-# )
-# set_target_properties(NRDTest PROPERTIES FOLDER ${moer_test_folder})
-
-# DX RHI Test
-if (WIN32)
-    set(test_target TestDxRhi)
-    add_executable(${test_target} RHITest/dxrhitest.cpp)
-    target_include_directories(${test_target}
-        PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime>
-        PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime/core/include>
-        PRIVATE $<BUILD_INTERFACE:${moer_source_dir}/runtime/render/include>
-        PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dxrhitest>
-    )
-    target_link_libraries(${test_target}
-        PRIVATE Moer::Render
-        PRIVATE glfw
-    )
-    set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
-endif()
 
 # CUDA Test
 if (TARGET Moer::Cuda)
