@@ -14,11 +14,4 @@ struct SingleDrawParam {
     uint32 first_instance;
 };
 
-struct DrawCmdData {
-    uint32 vertex_cnt;
-    uint32 instance_cnt;
-    uint32 first_vtx;
-    uint32 first_instance;
-};
-
 } // namespace Moer::Render

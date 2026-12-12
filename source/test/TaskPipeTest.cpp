@@ -1,133 +1,76 @@
 #include "taskgraph/TaskPipe.h"
 #include "taskgraph/TaskSystem.h"
-#include <iostream>
 #include <atomic>
-#include <chrono>
-#include <thread>
 #include <cassert>
-#include <vector>
 
 using namespace Moer;
 
-void TestTaskPipeBasic() {
-    std::cout << "Starting TestTaskPipeBasic...\n";
-    TaskPipe pipe;
+void TestTaskPipeOrderAndDependencies() {
+    TaskPipe         pipe;
     std::atomic<int> counter{0};
+    auto             start = GraphEvent::CreateGraphEvent();
+    auto             pause = GraphEvent::CreateGraphEvent();
+    assert(!pipe.GetLastEvent());
 
-    pipe.Enqueue([&]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        counter++;
-        std::cout << "Task 1 finished (counter=" << counter << ")\n";
-    });
-
-    pipe.Enqueue([&]() {
-        int val = counter.load();
-        assert(val == 1);
-        counter++;
-        std::cout << "Task 2 finished (counter=" << counter << ")\n";
-    });
-
-    pipe.Enqueue([&]() {
-        int val = counter.load();
-        assert(val == 2);
-        counter++;
-        std::cout << "Task 3 finished (counter=" << counter << ")\n";
-    });
-
-    GraphEventRef last_event = pipe.Close();
-    
-    if (last_event) {
-        TaskGraph::GetInterface().WaitUntilTaskComplete(last_event, EThread::EMainThread);
-    }
-
-    assert(counter == 3);
-    std::cout << "TestTaskPipeBasic passed!\n\n";
-}
-
-void TestTaskPipeDependencies() {
-    std::cout << "Starting TestTaskPipeDependencies...\n";
-    TaskPipe pipe;
-    std::atomic<int> counter{0};
-
-    GraphEventRef external_event = GraphEvent::CreateGraphEvent();
-
-    pipe.Enqueue([&]() {
-        counter++;
-        std::cout << "Dependent task finished (counter=" << counter << ")\n";
-    }, {external_event});
-
-    pipe.Enqueue([&]() {
+    pipe.Enqueue([&] { ++counter; }, {start});
+    auto prefix = pipe.Enqueue([&] {
         assert(counter == 1);
-        counter++;
-        std::cout << "Subsequent task finished (counter=" << counter << ")\n";
+        ++counter;
+    });
+    assert(prefix.Get() == pipe.GetLastEvent().Get());
+    pipe.Enqueue([&] {
+        assert(counter == 2);
+        ++counter;
+    }, {pause});
+    auto last = pipe.Enqueue([&] {
+        assert(counter == 3);
+        ++counter;
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    assert(counter == 0);
-    std::cout << "Verified tasks are waiting for external event\n";
-
-    external_event->TryUnlockSubsequents();
-
-    GraphEventRef last_event = pipe.Close();
-    if (last_event) {
-        TaskGraph::GetInterface().WaitUntilTaskComplete(last_event, EThread::EMainThread);
-    }
-
-    assert(counter == 2);
-    std::cout << "TestTaskPipeDependencies passed!\n\n";
+    assert(!prefix->IsComplete() && counter == 0);
+    start->TryUnlockSubsequents();
+    TaskGraph::GetInterface().WaitUntilTaskComplete(prefix, EThread::EMainThread);
+    assert(!last->IsComplete() && counter == 2);
+    pause->TryUnlockSubsequents();
+    last->Wait();
+    assert(counter == 4);
 }
 
-void TestTaskPipeCloseAndEnqueue() {
-    std::cout << "Starting TestTaskPipeCloseAndEnqueue...\n";
+void TestTaskPipeThreadAndLifetime() {
     TaskPipe pipe;
-    std::atomic<int> counter{0};
 
-    pipe.Enqueue([&]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        counter++;
-        std::cout << "Chain1-Task1 finished (counter=" << counter << ")\n";
-    });
+    // Queue both tasks before releasing the first, forcing a change of execution thread.
+    GraphEventRef gate  = GraphEvent::CreateGraphEvent();
+    GraphEventRef extra = GraphEvent::CreateGraphEvent();
+    auto first = pipe.Enqueue([] {}, {gate});
+    auto second = pipe.Enqueue(
+        [&] {
+            assert(first->IsComplete());
+            assert(extra->IsComplete());
+            assert(TaskGraph::GetInterface().GetCurrentThread() == EThread::EMainThread);
+        },
+        {extra},
+        EThread::EMainThread
+    );
+    gate->TryUnlockSubsequents();
+    first->Wait();
+    assert(!second->IsComplete());
+    extra->TryUnlockSubsequents();
+    second->Wait();
 
-    pipe.Enqueue([&]() {
-        int val = counter.load();
-        assert(val == 1);
-        counter++;
-        std::cout << "Chain1-Task2 finished (counter=" << counter << ")\n";
-    });
-
-    GraphEventRef close_event = pipe.Close();
-    assert(close_event);
-    std::cout << "First chain closed\n";
-
-    pipe.Enqueue([&]() {
-        int val = counter.load();
-        assert(val == 2);
-        counter++;
-        std::cout << "Chain2-Task1 finished (counter=" << counter << ")\n";
-    });
-
-    pipe.Enqueue([&]() {
-        int val = counter.load();
-        assert(val == 3);
-        counter++;
-        std::cout << "Chain2-Task2 finished (counter=" << counter << ")\n";
-    });
-
-    GraphEventRef last_event = pipe.Close();
-    if (last_event) {
-        TaskGraph::GetInterface().WaitUntilTaskComplete(last_event, EThread::EMainThread);
+    // The old tail may have been reclaimed by its worker before a new append.
+    for (int i = 0; i < 100; ++i) {
+        auto done = pipe.Enqueue([] {});
+        done->Wait();
+        assert(pipe.GetLastEvent().Get() == done.Get());
     }
-
-    assert(counter == 4);
-    std::cout << "TestTaskPipeCloseAndEnqueue passed!\n\n";
+    assert(pipe.GetLastEvent()->IsComplete());
 }
 
 int main() {
     TaskSystem::Init();
-    
-    TestTaskPipeBasic();
-    TestTaskPipeDependencies();
-    TestTaskPipeCloseAndEnqueue();
+    TestTaskPipeOrderAndDependencies();
+    TestTaskPipeThreadAndLifetime();
 
     TaskSystem::ShutDown();
     return 0;

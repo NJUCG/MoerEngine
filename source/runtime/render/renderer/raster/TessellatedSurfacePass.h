@@ -45,7 +45,6 @@ public:
         const RasterConfig&  config,
         const Camera&        camera
     ) const;
-    void Record(CommandList& cmd_list, const RecordParameters& parameters);
     void                            RecordUpload(CommandList& cmd_list, const RecordParameters& parameters);
     void                            RecordDraw(CommandList& cmd_list, const RecordParameters& parameters);
     void AddToGraph(
@@ -55,7 +54,6 @@ public:
         const Camera& camera,
         GraphResources resources
     );
-    void Process(RasterContext& context, const RasterConfig& config, const Camera& camera);
 
     bool IsSupported() const {
         return supported;

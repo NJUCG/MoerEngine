@@ -1,6 +1,5 @@
 #include "remote/transport/http/RemoteHttpServer.h"
 
-#include "remote/RemoteRequestRegistry.h"
 #include "remote/service/RemoteScriptService.h"
 #include "remote/transport/http/RemoteHttpJson.h"
 
@@ -20,14 +19,9 @@ int WriteJson(HttpResponse* response, int status_code, const std::string& body) 
 
 } // namespace
 
-RemoteHttpServer::RemoteHttpServer(
-    const RemoteConfig&    config,
-    RemoteScriptService&   script_service,
-    RemoteRequestRegistry& registry
-) :
+RemoteHttpServer::RemoteHttpServer(const RemoteConfig& config, RemoteScriptService& script_service) :
     m_config(config),
-    m_script_service(script_service),
-    m_registry(registry) {}
+    m_script_service(script_service) {}
 
 RemoteHttpServer::~RemoteHttpServer() {
     Stop();
@@ -89,7 +83,7 @@ void RemoteHttpServer::RegisterRoutes() {
 
     m_router->GET("/api/script/requests/:request_id", [this](HttpRequest* request, HttpResponse* response) {
         const std::string request_id = request->GetParam("request_id");
-        auto              record     = m_registry.Find(request_id);
+        auto              record     = m_script_service.FindRequest(request_id);
         if (!record.has_value()) {
             return WriteJson(response, HTTP_STATUS_NOT_FOUND, MakeErrorJson("Remote request not found."));
         }

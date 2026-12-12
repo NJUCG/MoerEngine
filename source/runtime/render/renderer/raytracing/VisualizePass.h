@@ -72,11 +72,6 @@ public:
     };
 
     VisualizePass(RenderDevice& device, class ShaderManager& manager);
-    void Process(
-        CommandList&           cmd_list,
-        RTContext&             rt_ctx,
-        const VisualizeConfig& config
-    );
     bool AddPasses(
         RenderGraph&                 graph,
         const RTGraphFrameResources& graph_resources,

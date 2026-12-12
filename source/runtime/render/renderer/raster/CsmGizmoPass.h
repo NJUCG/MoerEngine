@@ -145,11 +145,6 @@ public:
         return parameters;
     }
 
-    void Record(CommandList& cmd_list, const RecordParameters& parameters) {
-        RecordUpload(cmd_list, parameters);
-        RecordDraw(cmd_list, parameters);
-    }
-
     void RecordUpload(CommandList& cmd_list, const RecordParameters& parameters) {
         if (!parameters.enabled) {
             return;
@@ -194,18 +189,6 @@ public:
         GraphResources resources,
         std::span<const RenderGraph::SetupPassHandle> setup_dependencies = {}
     );
-
-    void Process(
-        RasterContext&              context,
-        const RasterConfig&         raster_config,
-        const SceneViewGizmoConfig& gizmo_config,
-        const Camera&               scene_camera,
-        const Camera&               main_camera
-    ) {
-        const RecordParameters parameters =
-            Prepare(context, raster_config, gizmo_config, scene_camera, main_camera);
-        Record(context.cmd_list, parameters);
-    }
 
 private:
     static constexpr uint32 k_frustum_edge_count   = 12u;

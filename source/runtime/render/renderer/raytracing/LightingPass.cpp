@@ -128,7 +128,7 @@ LightingPass::Prepare(const RTContext& rt_ctx, const DI::LightBufferParams& ligh
         1
     );
     command.presample_grid_dispatch =
-        uint3(div_ceil(is_ctx.GetGridRuntimeConfig().num_light_slot, DI_PRESAMPLE_GRID_SIZE), 1, 1);
+        uint3(div_ceil(is_ctx.GetGridLightSlotCount(), DI_PRESAMPLE_GRID_SIZE), 1, 1);
     const uint2 lighting_extent = rt_ctx.frame_rt.diffuse_lighting->GetExtent().xy;
     command.screen_dispatch     = uint3(
         div_ceil(lighting_extent.x, DI_SCREEN_TILE_SIZE), div_ceil(lighting_extent.y, DI_SCREEN_TILE_SIZE), 1
@@ -137,7 +137,6 @@ LightingPass::Prepare(const RTContext& rt_ctx, const DI::LightBufferParams& ligh
 }
 
 LightingPass::RecordResources LightingPass::CaptureResources(const RTContext& rt_ctx) const {
-    const bool        current_frame = rt_ctx.b_current_frame;
     RaytracingTlasRef tlas          = rt_ctx.rt_scene ? rt_ctx.rt_scene->GetTlas() : RaytracingTlasRef{};
     RaytracingTlasRef prev_tlas     = rt_ctx.rt_scene ? rt_ctx.rt_scene->GetPrevTlas() : RaytracingTlasRef{};
     if (!prev_tlas) {
@@ -157,10 +156,6 @@ LightingPass::RecordResources LightingPass::CaptureResources(const RTContext& rt
         .primitive_to_light_buf = rt_ctx.primitive_to_light_buf,
         .diffuse_lighting       = rt_ctx.frame_rt.diffuse_lighting,
         .specular_lighting      = rt_ctx.frame_rt.specular_lighting,
-        .temporal_sample_pos    = rt_ctx.frame_rt.temporal_sample_pos,
-        .gradients              = rt_ctx.frame_rt.gradients,
-        .restir_luminance = current_frame ? rt_ctx.frame_rt.restir_luminance : rt_ctx.frame_rt.prev_luminance,
-        .prev_diffuse_lighting = rt_ctx.frame_rt.prev_diffuse_lighting,
         .local_light_pdf       = rt_ctx.local_light_pdf_tex,
         .env_pdf               = rt_ctx.env_pdf_tex,
         .env_map               = rt_ctx.env_map,
@@ -184,11 +179,9 @@ void LightingPass::RecordDispatch(
     const RecordResources& resources,
     ELightingDispatch      dispatch
 ) {
-#define DI_BINDING_ARGS(ctx)                                                                     \
-    ctx.tlas, ctx.prev_tlas, ctx.constants_buf, ctx.light_reservoir_buf, ctx.diffuse_lighting,   \
-        ctx.specular_lighting, ctx.temporal_sample_pos, ctx.gradients, ctx.restir_luminance,     \
-        ctx.prev_diffuse_lighting, ctx.ris_buf, ctx.ris_light_data_buf, ctx.neighbor_offset_buf, \
-        ctx.bindless_array
+#define DI_BINDING_ARGS(ctx)                                                                               \
+    ctx.tlas, ctx.prev_tlas, ctx.constants_buf, ctx.light_reservoir_buf, ctx.diffuse_lighting,               \
+        ctx.specular_lighting, ctx.ris_buf, ctx.ris_light_data_buf, ctx.neighbor_offset_buf, ctx.bindless_array
 
     switch (dispatch) {
         case ELightingDispatch::PresampleLight:
@@ -237,36 +230,6 @@ void LightingPass::RecordDispatch(
 #undef DI_BINDING_ARGS
 }
 
-LightingPass::LocalLightSamplingDecision LightingPass::Process(
-    CommandList&                 cmd_list,
-    RTContext&                   rt_ctx,
-    const DI::LightBufferParams& light_buffer_params,
-    bool                         temporal_history_valid
-) {
-    const PreparedCommand command   = Prepare(rt_ctx, light_buffer_params);
-    const RecordResources resources = CaptureResources(rt_ctx);
-
-    cmd_list.PushScopeWithTimeScope("LightingPass");
-    RecordConstantsUpload(cmd_list, command, resources);
-    if (command.record_presample_light) {
-        RecordDispatch(cmd_list, command, resources, ELightingDispatch::PresampleLight);
-    }
-    if (command.record_presample_env) {
-        RecordDispatch(cmd_list, command, resources, ELightingDispatch::PresampleEnvMap);
-    }
-    if (command.record_presample_grid) {
-        RecordDispatch(cmd_list, command, resources, ELightingDispatch::PresampleLightGrid);
-    }
-    RecordDispatch(cmd_list, command, resources, ELightingDispatch::GenerateInitialSample);
-    if (temporal_history_valid) {
-        RecordDispatch(cmd_list, command, resources, ELightingDispatch::TemporalResample);
-    }
-    RecordDispatch(cmd_list, command, resources, ELightingDispatch::SpatialResample);
-    RecordDispatch(cmd_list, command, resources, ELightingDispatch::ShadeSample);
-    cmd_list.PopScopeWithTimeScope();
-    return command.sampling_decision;
-}
-
 bool LightingPass::AddPasses(
     RenderGraph&                 graph,
     const RTGraphFrameResources& graph_resources,
@@ -287,8 +250,7 @@ bool LightingPass::AddPasses(
         !resources.constants_buf || !resources.light_reservoir_buf || !resources.ris_buf ||
         !resources.ris_light_data_buf || !resources.neighbor_offset_buf || !resources.light_mapping_buf ||
         !resources.light_data_buf || !resources.primitive_to_light_buf || !resources.diffuse_lighting ||
-        !resources.specular_lighting || !resources.temporal_sample_pos || !resources.gradients ||
-        !resources.restir_luminance || !resources.prev_diffuse_lighting || !resources.bindless_array ||
+        !resources.specular_lighting || !resources.bindless_array ||
         (command.record_presample_light && !resources.local_light_pdf) ||
         (command.record_presample_env && !resources.env_pdf) ||
         (command.constants.scene_params.enable_env_map != 0 && !resources.env_map)) {

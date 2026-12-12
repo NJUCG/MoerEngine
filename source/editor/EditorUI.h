@@ -2,6 +2,7 @@
 
 // 协调编辑器顶层 ImGui 窗口，并将其状态传递给运行时渲染器。
 
+#include "EditorUISettings.h"
 #include "misc/Traits.h"
 #include "remote/RemoteModuleController.h"
 #include "renderer/EditorConfig.h"
@@ -67,24 +68,13 @@ public:
         return m_window_input_snapshot;
     }
 
-    float2 GetSceneColorResolution() const {
-        return m_scene_color_resolution;
-    }
-    float2 GetSceneColorPos() const {
-        return m_scene_color_pos;
-    }
-    const SharedPtr<EditorConfig> GetConfig() const {
-        return m_config;
-    }
+    Render::UiCompositionFrameData CaptureUiComposition() const;
     bool NeedsReload() const {
         return m_b_need_reload;
     }
     void SetShowRenderConfigSubUI(bool show) {
         m_b_show_render_config_sub_ui = show;
     }
-
-    bool               IsSeparateWindow() const;
-    Render::TextureRef GetWindowFrameBuffer();
 
 public: // Sub UI
     ConsolePanel    m_console_panel;
@@ -96,11 +86,10 @@ public: // Sub UI
     ProfileViewerUI  m_profile_viewer_ui;
 
 private:
-    void ResetFrameState();
     void ShowFileMenu(Scene& scene, bool is_scene_loading);
     void PollGaussianImport(Scene& scene);
     void ShowGameView();
-    void ShowSceneView(Scene& scene);
+    void ShowSceneView();
     void ShowViewportWindow(const char* window_name, bool* p_open, EEditorViewportMode viewport_mode);
     void ShowConfig(Scene& scene);
     void ShowGaussianSettings(Scene& scene);
@@ -109,23 +98,14 @@ private:
     void ShowInspector(Scene& scene);
     const char* GetActiveViewportWindowName() const;
 
-    // 同步顶层子窗口开关到 ImGui ini 自定义段
-    void SyncWindowVisibilitySettings();
 #if WITH_PROFILE
     void ShowMemoryProfiler(bool* p_open);
     void DrawPassAndChildren(const char* parent_name, int depth);
 #endif
 
 private:
-    bool   m_b_show_scene_color           = true;
-    bool   m_b_show_scene_view            = true;
-    bool   m_b_show_hierarchy             = true;
-    bool   m_b_show_inspector             = true;
-    bool   m_b_show_config                = true;
-    bool   m_b_show_scene_editing         = true;
-    bool   m_b_show_console               = false;
-    bool   m_b_show_profile_capture       = false;
-    bool   m_b_show_profile_viewer          = false;
+    EditorWindowVisibilitySettings m_visibility;
+
     bool   m_b_active_viewport_window_seen = false;
     bool   m_b_active_viewport_hovered      = false;
     uint32 m_active_input_viewport_id       = 0;
@@ -135,7 +115,6 @@ private:
     // ImGui 窗口几何信息使用浮点屏幕坐标表示。
     float2 m_scene_color_resolution;
     float2 m_scene_color_pos;
-    bool   m_b_show = true;
 
     bool        m_b_need_reload               = false;
     bool        m_b_show_render_config_sub_ui = true; // 当前 renderer 的专属配置面板是否可见。
@@ -146,12 +125,6 @@ private:
 
     // Hierarchy selection state
     entt::entity m_selected_node = entt::null;
-
-#if WITH_PROFILE
-    bool   m_b_show_memory_profiler = false;
-    float2 m_memory_profiler_pos{};
-    float2 m_memory_profiler_resolution{300, 200};
-#endif
 
     SharedPtr<EditorConfig>        m_config;
     remote::RemoteModuleController m_remote_controller;

@@ -49,8 +49,7 @@ public:
  * 
  * 注：Gamma矫正使用硬件sRGB实现，不需要在Shader中手动进行Gamma矫正
  * 
- * 创建光源或者实现曝光时，请参考 光源强度单位参考表
- * - 详见 source\runtime\render\scene\light\LightComponent.cpp: LightComponent::CreateDefaultLightComponents
+ * 调整曝光时注意光源单位。平行光使用辐照度（W/m²），点光源使用辐射通量（W）。
  */
 class RENDER_API TonemappingPass {
 public:

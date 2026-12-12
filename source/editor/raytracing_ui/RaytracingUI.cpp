@@ -101,12 +101,6 @@ void RaytracingUI::ShowConfig() {
     }
     ImGui::Separator();
 
-    if (ImGui::TreeNode("Process Light Configs")) {
-        ImGui::Checkbox("Parallel Mode", &m_config.process_light_cfg.parallel_mode);
-        ImGui::SliderInt("Num Threads", &m_config.process_light_cfg.num_threads, 1, 32);
-        ImGui::TreePop();
-    }
-
     // Grid Config
     if (ImGui::TreeNode("Grid Config")) {
 

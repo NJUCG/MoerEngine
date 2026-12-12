@@ -5,302 +5,161 @@
 #include "ThreadManager.h"
 #include "misc/CountableRef.h"
 #include "misc/LockFree.h"
-#include "misc/MMemory.h"
-#include "misc/MacroUtils.h"
+#include "misc/STL.h"
 #include "misc/Types.h"
 #include <atomic>
-#include <functional>
+#include <iterator>
 #include <memory>
 #include <type_traits>
 #include <utility>
 
 class GraphEvent;
-typedef CountableRef<GraphEvent>   GraphEventRef;
-typedef Moer::Array<GraphEventRef> GraphEventArray;
+using GraphEventRef   = CountableRef<GraphEvent>;
+using GraphEventArray = Moer::Array<GraphEventRef>;
+
 class BaseGraphTask {
 public:
-    BaseGraphTask(Moer::int32 count) : m_prerequests_count{count} {}
-    virtual ~BaseGraphTask() {}
-    virtual void ExecuteTasks(EThread::Type currentThread) = 0;
-    virtual void DestroyTask()                             = 0;
-    void         Execute(EThread::Type currentThread) {
-        ExecuteTasks(currentThread);
+    virtual ~BaseGraphTask()                          = default;
+    virtual void Execute(EThread::Type currentThread) = 0;
+
+    ThreadPriority GetPriority() const {
+        return EThread::GetThreadPriority(m_preferred_thread);
     }
-    void SetPreferredThread(EThread::Type thread) {
-        m_preferd_thread = thread;
-    }
-    void SetPriority(ThreadPriority priority) {
-        m_preferd_thread = EThread::SetPriority(m_preferd_thread, priority << EThread::PRIORITY_SHEFT);
-    }
+
     void QueueTask(EThread::Type currentThread, bool shouldWakeWorker) noexcept;
 
     CORE_API void
     PrerequestsComplete(EThread::Type currentThread, Moer::int32 finishedCount, bool unlock = true) noexcept;
 
     bool ConditionalQueueTask(EThread::Type currentThread, bool shouldWakeWorker) noexcept {
-        if (m_prerequests_count.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        if (m_remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
             QueueTask(currentThread, shouldWakeWorker);
             return true;
         }
         return shouldWakeWorker;
     }
-    ThreadPriority GetPriority() {
-        return EThread::GetThreadPriority(m_preferd_thread);
-    }
-    EThread::Type GetPreferredThread() {
-        return m_preferd_thread;
-    }
 
 protected:
-    EThread::Type        m_preferd_thread{EThread::Invalid};
-    std::atomic<Moer::int32> m_prerequests_count;
-};
-
-template<Moer::int32 size>
-struct Container {
-    Moer::uint8 pad[size];
+    EThread::Type            m_preferred_thread{EThread::Invalid};
+    std::atomic<Moer::int32> m_remaining{0};
 };
 
 class GraphEvent : public Countable {
-    friend class GraphEventPool;
-
 public:
-    GraphEvent() : thread_to_wait_on{EThread::UNKNOWN_THREAD} {};
-    ~GraphEvent() = default;
     CORE_API static GraphEventRef CreateGraphEvent();
     CORE_API bool                 AddSubsequent(BaseGraphTask* subsequent);
-    void                          Destroy() override {
+    CORE_API bool                 IsComplete() const;
+    CORE_API void                 TryUnlockSubsequents(EThread::Type currentThread = EThread::UNKNOWN_THREAD);
+    CORE_API void                 Wait(EThread::Type currentThread = EThread::UNKNOWN_THREAD);
+
+    void Destroy() override {
         delete this;
     }
-    CORE_API bool IsComplete() const;
-    void          WaitUntil(GraphEventRef _eventRef) {
+
+    void WaitUntil(GraphEventRef event) {
         assert(!IsComplete());
-
-        m_events_to_wait.emplace_back(std::move(_eventRef));
-    }
-    CORE_API void TryUnlockSubsequents(EThread::Type currentThread = EThread::UNKNOWN_THREAD);
-
-    CORE_API void Wait(EThread::Type currentThread = EThread::UNKNOWN_THREAD);
-    GraphEventRef GetHandle() {
-        return this;
+        m_events_to_wait.emplace_back(std::move(event));
     }
 
 private:
     ClosableLockFreeMpScStack<BaseGraphTask> m_subsequents;
-
-    GraphEventArray m_events_to_wait;
-
-    EThread::Type thread_to_wait_on;
+    GraphEventArray                          m_events_to_wait;
 };
+
 template<typename TaskType>
 class GraphTask final : public BaseGraphTask {
-
-    class Constructor {
-    public:
-        friend class GraphTask;
-        Constructor(
-            GraphTask*             _owner,
-            const GraphEventArray* _prerequests   = nullptr,
-            EThread::Type          _currentThread = EThread::AnyThread_NormalPri
-        ) :
-            owner{_owner},
-            prerequests{_prerequests},
-            current_thread{_currentThread} {}
-
-    public:
-        template<typename... Ts>
-        GraphEventRef ConstructAndDispatchWhenReady(Ts&&... arg_left) {
-            new ((void*)&owner->task_slot) TaskType(std::forward<Ts>(arg_left)...);
-            return owner->Setup(prerequests, current_thread);
-        }
-        template<typename... Ts>
-        GraphTask* ConstructAndHold(Ts&&... arg_left) {
-            new ((void*)&owner->task_slot) TaskType(std::forward<Ts>(arg_left)...);
-            return owner->Hold();
-        }
-
-    private:
-        GraphTask*             owner;
-        const GraphEventArray* prerequests;
-        EThread::Type          current_thread;
-    };
-
 public:
     class CreateInfo {
     public:
-        CreateInfo() = default;
-        CreateInfo(GraphTask* _task_holder) : task_holder{_task_holder} {}
-        CreateInfo& Wait(const GraphEventArray& _waits) {
-            task_holder->m_prerequests_count.fetch_add(_waits.size());
+        explicit CreateInfo(GraphTask* task) : m_task(task) {}
 
-            waits.insert(waits.end(), _waits.begin(), _waits.end());
+        CreateInfo& Wait(const GraphEventArray& events) {
+            m_waits.insert(m_waits.end(), events.begin(), events.end());
             return *this;
         }
-        // CreateInfo& Wait(const GraphEventArray* _waits) {
-        //     // task_holder->m_prerequests_count.fetch_add(_waits.size());
-        //     waits = _waits;
-        //     // waits.insert(waits.end(), _waits.begin(), _waits.end());
-        //     return *this;
-        // }
-        CreateInfo& Wait(GraphEventArray&& _waits) {
-            task_holder->m_prerequests_count.fetch_add(_waits.size());
-            if (waits.empty()) {
-                waits = std::move(_waits);
+
+        CreateInfo& Wait(GraphEventArray&& events) {
+            if (m_waits.empty()) {
+                m_waits = std::move(events);
             } else {
-                waits.insert(waits.end(), _waits.begin(), _waits.end());
+                m_waits.insert(
+                    m_waits.end(), std::make_move_iterator(events.begin()), std::make_move_iterator(events.end())
+                );
             }
             return *this;
         }
-        CreateInfo& Wait(GraphEventRef _event_to_wait) {
-            task_holder->m_prerequests_count.fetch_add(1);
-            waits.emplace_back(_event_to_wait);
+
+        CreateInfo& Wait(GraphEventRef event) {
+            m_waits.emplace_back(std::move(event));
             return *this;
         }
-        CreateInfo& Next(GraphEventRef _subsequent) {
-            task_holder->m_subsequents = _subsequent;
+
+        CreateInfo& Next(GraphEventRef subsequent) {
+            m_task->m_completion = std::move(subsequent);
             return *this;
-        }
-        GraphEventRef Dispatch(EThread::Type _target_thread = EThread::Invalid) {
-            assert(task_holder != nullptr);
-            if (_target_thread != EThread::Invalid) {
-                task_holder->SetPreferredThread(_target_thread);
-            }
-            if (task_holder->GetPreferredThread() == EThread::Invalid) {
-                task_holder->SetPreferredThread(EThread::AnyThread_NormalPri);
-            }
-            if (task_holder->m_subsequents == nullptr) {
-                task_holder->m_subsequents = GraphEvent::CreateGraphEvent();
-            }
-            return task_holder->Setup(&waits);
         }
 
         GraphEventRef GetCompletionEvent() {
-            if (task_holder->m_subsequents == nullptr) {
-                task_holder->m_subsequents = GraphEvent::CreateGraphEvent();
+            if (!m_task->m_completion) {
+                m_task->m_completion = GraphEvent::CreateGraphEvent();
             }
-            return task_holder->m_subsequents;
+            return m_task->m_completion;
+        }
+
+        GraphEventRef Dispatch(EThread::Type target = EThread::Invalid) {
+            assert(m_task);
+            if (target != EThread::Invalid) {
+                m_task->m_preferred_thread = target;
+            }
+            // The task may finish and delete itself before publication returns.
+            GraphEventRef completion = GetCompletionEvent();
+            m_task.release()->Publish(m_waits);
+            return completion;
         }
 
     private:
-        friend class GraphTask;
-        GraphEventArray waits;
-        EThread::Type   current_thread;
-        GraphTask*      task_holder;
+        std::unique_ptr<GraphTask> m_task;
+        GraphEventArray            m_waits;
     };
 
-public:
-    ~GraphTask() {}
-
-public:
-    friend class Constructor;
-    template<typename... Ts>
-        requires std::is_constructible_v<TaskType, Ts...>
-    static CreateInfo Create(Ts&&... _args) {
-        auto* task_holder = MoerNew(GraphTask)();
-        new ((void*)&task_holder->task_slot) TaskType(std::forward<Ts>(_args)...);
-        TaskType& task = *(TaskType*)&task_holder->task_slot;
-        if (task.GetPreferredThread() != EThread::Invalid) {
-            task_holder->SetPreferredThread(task.GetPreferredThread());
-        }
-        return std::move(CreateInfo(task_holder));
+    template<typename... Args>
+        requires std::is_constructible_v<TaskType, Args...>
+    static CreateInfo Create(Args&&... args) {
+        return CreateInfo(new GraphTask(std::forward<Args>(args)...));
     }
-    virtual void ExecuteTasks(EThread::Type currentThread) override {
-
-        TaskType& task = *(TaskType*)&task_slot;
-
-        task.Fire(currentThread, m_subsequents);
-        task.~TaskType();
-
-        {
-            std::atomic_thread_fence(std::memory_order_acq_rel);
-            m_subsequents->TryUnlockSubsequents(currentThread);
-        }
-
-        DestroyTask();
-    };
-    void Dispatch(EThread::Type currentThread = EThread::UNKNOWN_THREAD) {
-        ConditionalQueueTask(currentThread, true);
-    }
-    virtual void DestroyTask() override {
-        MoerDelete(this);
-    }
-    static Constructor CreateTask(
-        GraphEventRef          subsequents,
-        const GraphEventArray* preRequests   = nullptr,
-        EThread::Type          currentThread = EThread::UNKNOWN_THREAD
-    ) {
-        int event_count = preRequests == nullptr ? 0 : preRequests->size();
-        return Constructor(MoerNew(GraphTask)(subsequents, event_count), preRequests, currentThread);
-    }
-    static Constructor CreateTask(
-        const GraphEventArray* preRequests   = nullptr,
-        EThread::Type          currentThread = EThread::UNKNOWN_THREAD
-    ) {
-        int event_count = preRequests == nullptr ? 0 : preRequests->size();
-        return Constructor(
-            MoerNew(GraphTask)(GraphEvent::CreateGraphEvent(), event_count), preRequests, currentThread
-        );
-    }
-    GraphEventRef GetCompletionEvent() {
-        return m_subsequents;
-    };
 
 private:
-    GraphTask(GraphEventRef _subsequents, Moer::int32 initialCount) : BaseGraphTask(initialCount + 1) {
-        m_subsequents.Swap(_subsequents);
+    template<typename... Args>
+    explicit GraphTask(Args&&... args) : m_task(std::forward<Args>(args)...) {
+        const auto preferred = m_task.GetPreferredThread();
+        m_preferred_thread   = preferred == EThread::Invalid ? EThread::AnyThread_NormalPri : preferred;
     }
-    GraphTask() : BaseGraphTask(1) {}
 
-    GraphEventRef Setup(
-        const GraphEventArray* prerequests   = nullptr,
-        EThread::Type          currentThread = EThread::UNKNOWN_THREAD,
-        bool                   unlock        = true
-    ) {
-        GraphEventRef prevent_deconstruct = m_subsequents;
-        TaskType&     task                = *(TaskType*)&task_slot;
-        Moer::int32   completed_prerequest_count{0};
-        if (m_preferd_thread == EThread::Invalid) {
-            BaseGraphTask::SetPreferredThread(task.GetPreferredThread());
-        }
-        if (prerequests != nullptr) {
-            for (Moer::int32 i = 0; i < prerequests->size(); i++) {
-                GraphEvent* event = (*prerequests)[i].Get();
-                if (event == nullptr || !event->AddSubsequent(this)) {
-                    completed_prerequest_count++;
-                }
+    void Publish(const GraphEventArray& waits) noexcept {
+        // The extra count holds the task until all dependencies have been registered.
+        m_remaining.store(static_cast<Moer::int32>(waits.size()) + 1, std::memory_order_relaxed);
+        Moer::int32 completed = 0;
+        for (const auto& event : waits) {
+            if (!event || !event->AddSubsequent(this)) {
+                ++completed;
             }
         }
-        PrerequestsComplete(currentThread, completed_prerequest_count, unlock);
-        return prevent_deconstruct;
+        PrerequestsComplete(EThread::UNKNOWN_THREAD, completed);
     }
 
-    GraphEventRef TryDispatch(GraphEventArray& _events_to_wait) {
-        GraphEventRef prevent_deconstruct = m_subsequents;
-        TaskType&     task                = *(TaskType*)&task_slot;
-        if (m_preferd_thread == EThread::Invalid) {
-            BaseGraphTask::SetPreferredThread(task.GetPreferredThread());
+    void Execute(EThread::Type currentThread) override {
+        GraphEventRef completion = std::move(m_completion);
+        {
+            // Release captures before making completion visible to dependents.
+            std::unique_ptr<GraphTask> owner(this);
+            m_task.Fire(currentThread, completion);
         }
-        Moer::uint32 completed_prerequest_count{0};
-        for (Moer::int32 i = 0; i < _events_to_wait.size(); i++) {
-            GraphEvent* event = _events_to_wait[i].Get();
-            if (event == nullptr || !event->AddSubsequent(this)) {
-                completed_prerequest_count++;
-            }
-        }
-        PrerequestsComplete(EThread::UNKNOWN_THREAD, completed_prerequest_count, false);
-        return prevent_deconstruct;
+        std::atomic_thread_fence(std::memory_order_acq_rel);
+        completion->TryUnlockSubsequents(currentThread);
     }
 
-    GraphTask* Hold(
-        const GraphEventArray* prerequests   = nullptr,
-        EThread::Type          currentThread = EThread::UNKNOWN_THREAD
-    ) {
-        Setup(prerequests, currentThread, false);
-        return this;
-    }
-
-    Container<sizeof(TaskType)> task_slot;
-    GraphEventRef               m_subsequents;
+    TaskType      m_task;
+    GraphEventRef m_completion;
 };
 
 #endif // !GRAPH_TASK_H

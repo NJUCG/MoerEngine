@@ -5,7 +5,6 @@
 #include "loader/LoaderInterface.h"
 #include "log/LogSystem.h"
 #include "misc/ScopedLogTimer.h"
-#include "rhi/RHI.h"
 #include "scene/NodeNameUtils.h"
 #include "scene/cache/SceneCache.h"
 #include "scene/cache/SceneCacheSerializer.h"
@@ -439,7 +438,6 @@ const std::filesystem::path& Scene::GetSourceFilePath() const {
 }
 
 void Scene::Reset() {
-    m_bindless_array = nullptr;
     m_last_gaussian_snapshot.reset();
 
     m_logical_scene.reset();

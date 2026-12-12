@@ -95,22 +95,6 @@ void ShowTexturePass::Record(
         );
 }
 
-void ShowTexturePass::Process(
-    CommandList&      cmd_list,
-    ShowTextureParams params,
-    const TextureRef& source,
-    const TextureRef& target
-) {
-    const auto owner = recording_owner;
-    if (!owner || !owner->bindless_array ||
-        !CanRecordShowTexture(source, target)) {
-        return;
-    }
-    const PreparedCommand command   = Prepare(params, source, target);
-    const RecordResources resources = CaptureResources(source, target);
-    Record(cmd_list, *owner, command, resources);
-}
-
 bool ShowTexturePass::AddPass(
     RenderGraph&               graph,
     RenderGraph::TextureHandle source_handle,

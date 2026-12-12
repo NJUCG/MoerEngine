@@ -13,11 +13,6 @@
 #include <memory>
 #include <optional>
 
-namespace Moer {
-class DirectionalLightComponent;
-class PointLightComponent;
-} // namespace Moer
-
 namespace Moer::Render::Raster {
 
 struct RasterContext;

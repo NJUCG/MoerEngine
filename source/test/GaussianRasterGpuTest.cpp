@@ -178,18 +178,18 @@ void Run(
         camera.Initialize(bounds.GetCenter() + float3(0, 0, radius * 2.4f), -90, 0, 60, 1, 0.001f, 100.f);
     }
     GaussianGpuScene scene;
-    auto             snapshot = std::make_shared<GaussianSceneSnapshot>();
-    snapshot->revision        = 1;
+    GaussianSceneSnapshot snapshot;
+    snapshot.revision        = 1;
     GaussianInstanceSnapshot instance;
     instance.asset = asset;
-    snapshot->instances.push_back(instance);
+    snapshot.instances.push_back(instance);
     if (should_test_instances) {
         instance.world_transform[0][0] = instance.world_transform[1][1] = instance.world_transform[2][2] =
             0.7f;
         instance.world_transform[0][3]       = 0.4f;
         instance.world_transform[2][3]       = -0.5f;
         instance.settings.opacity_multiplier = .6f;
-        snapshot->instances.push_back(instance);
+        snapshot.instances.push_back(instance);
     }
     CommandList commands(EQueueType::Graphics);
     scene.ApplyUpdate(snapshot, commands);
@@ -313,7 +313,7 @@ void Run(
         uint   gaussian_id;
     };
     std::vector<ReferenceSplat> order;
-    for (const auto& item : snapshot->instances)
+    for (const auto& item : snapshot.instances)
         for (uint gaussian_id = 0; gaussian_id < count; ++gaussian_id) {
             const auto&  gaussian = asset->gaussians[gaussian_id];
             const auto&  matrix   = item.world_transform;
@@ -398,10 +398,10 @@ void Run(
 }
 void RunViewSettings(ShaderManager& manager) {
     GaussianGpuScene         scene;
-    auto                     snapshot = std::make_shared<GaussianSceneSnapshot>();
+    GaussianSceneSnapshot snapshot;
     GaussianInstanceSnapshot instance;
     instance.asset = Synthetic(1);
-    snapshot->instances.push_back(instance);
+    snapshot.instances.push_back(instance);
     CommandList upload(EQueueType::Graphics);
     scene.ApplyUpdate(snapshot, upload);
     RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::FlushGPU);
@@ -465,10 +465,10 @@ void RunViewSettings(ShaderManager& manager) {
 
 void RunInFlightResize(ShaderManager& manager) {
     GaussianGpuScene         scene;
-    auto                     snapshot = std::make_shared<GaussianSceneSnapshot>();
+    GaussianSceneSnapshot snapshot;
     GaussianInstanceSnapshot instance;
     instance.asset = Synthetic(2);
-    snapshot->instances.push_back(instance);
+    snapshot.instances.push_back(instance);
     CommandList upload(EQueueType::Graphics);
     scene.ApplyUpdate(snapshot, upload);
     RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::None);
@@ -544,10 +544,10 @@ void RunNarrowReference(ShaderManager& manager) {
     Camera camera;
     camera.Initialize(float3(0), -90, 0, 60, float(size.x) / size.y, .01f, 100.f);
     GaussianGpuScene scene;
-    auto snapshot = std::make_shared<GaussianSceneSnapshot>();
+    GaussianSceneSnapshot snapshot;
     GaussianInstanceSnapshot instance;
     instance.asset = Synthetic(1);
-    snapshot->instances.push_back(instance);
+    snapshot.instances.push_back(instance);
     CommandList commands(EQueueType::Graphics);
     scene.ApplyUpdate(snapshot, commands);
 
@@ -665,12 +665,12 @@ void RunHybrid(
         );
     }
     GaussianGpuScene scene;
-    auto             snapshot = std::make_shared<GaussianSceneSnapshot>();
-    snapshot->revision        = 1;
+    GaussianSceneSnapshot snapshot;
+    snapshot.revision        = 1;
     GaussianInstanceSnapshot instance;
     instance.asset = asset;
     instance.settings.receive_shadows = shadow_strength >= 0;
-    snapshot->instances.push_back(instance);
+    snapshot.instances.push_back(instance);
     auto&      device = RenderDevice::Get();
     const auto usage =
         ETextureUsageFlags::SAMPLED | ETextureUsageFlags::TRANSFER_DST | ETextureUsageFlags::TRANSFER_SRC;
@@ -891,12 +891,12 @@ void RunGaussianShadows(ShaderManager& manager, bool cube, float opacity_multipl
         if (cube && i == 6)
             asset->gaussians[i].scale_opacity = float4(.5f, .5f, .5f, .8f);
     }
-    auto snapshot = std::make_shared<GaussianSceneSnapshot>(); snapshot->revision = 1;
+    GaussianSceneSnapshot snapshot; snapshot.revision = 1;
     GaussianInstanceSnapshot instance;
     instance.asset                       = asset;
     instance.settings.cast_shadows       = true;
     instance.settings.opacity_multiplier = opacity_multiplier;
-    snapshot->instances.push_back(instance);
+    snapshot.instances.push_back(instance);
     GaussianGpuScene scene; scene.ApplyUpdate(snapshot,commands);
     Raster::GaussianShadowPass shadows(manager,bindless,PF_D32_SFLOAT);
     Raster::GaussianShadowPass::RecordParameters parameters;

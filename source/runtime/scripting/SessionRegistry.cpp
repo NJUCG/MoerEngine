@@ -22,18 +22,6 @@ const py::dict& ScriptSession::RequireGlobals() const {
     return *globals;
 }
 
-namespace {
-
-py::dict CloneDict(const std::optional<py::dict>& source) {
-    if (!source.has_value() || !source->ptr()) {
-        return py::dict();
-    }
-
-    return source->attr("copy")().cast<py::dict>();
-}
-
-} // namespace
-
 void SessionRegistry::Reset(const py::dict& shared_globals, const py::dict& session_seed_globals) {
     py::gil_scoped_acquire guard;
 
@@ -78,7 +66,10 @@ ScriptSession SessionRegistry::CreateStatelessSession() const {
 }
 
 py::dict SessionRegistry::CloneSessionSeedGlobals() const {
-    return CloneDict(m_session_seed_globals);
+    if (!m_session_seed_globals || !m_session_seed_globals->ptr()) {
+        return py::dict();
+    }
+    return m_session_seed_globals->attr("copy")().cast<py::dict>();
 }
 
 } // namespace Moer::scripting

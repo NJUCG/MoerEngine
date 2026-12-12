@@ -22,7 +22,7 @@
 #define UNKNOWN_THREAD_NAME "UnknownThread"
 
 CORE_API Moer::uint32 ThreadManager::g_game_thread_id   = 0;
-CORE_API Moer::uint32 ThreadManager::g_render_thread_id = 0;
+CORE_API std::atomic<Moer::uint32> ThreadManager::g_render_thread_id{0};
 
 std::string GetPriorityStr(Moer::int32 priority) {
     assert(priority < EThread::PriorityCount);
@@ -223,24 +223,4 @@ Moer::uint32 RunnableThread::Run() {
 
 void RunnableThread::WaitUntilFinished() {
     m_end_event->Wait();
-}
-
-Moer::uint32 TestRunnanble::Run() {
-    SPDLOG_INFO("[{}] start running", Platform::GetCurrentThreadID());
-    while (!m_stop) {
-    }
-    SPDLOG_INFO("[{}] finish running", Platform::GetCurrentThreadID());
-    return 0;
-}
-
-void TestRunnanble::Init() {}
-
-void TestRunnanble::Stop() {
-    m_stop = true;
-}
-
-void TestRunnanble::Exit() {
-    SPDLOG_INFO(
-        "thread {} exit", static_cast<size_t>(std::hash<std::thread::id>()(std::this_thread::get_id()))
-    );
 }

@@ -313,22 +313,73 @@ void CollectAttachmentAccesses(const RenderPassInfo& pass, bool scoped, const Re
     }
 }
 
+// Draw summaries are scratch for this validation pass. Holding them in the
+// frontend commands would keep several maps alive through submission on every backend.
 template<typename Draw, typename Record>
 void CollectDrawAccesses(const Draw& draw, bool scoped, const Record& record) {
-    const auto buffers = [&](const auto& values, ERHIAccessFlags access) {
-        for (const auto& [buffer, range] : values) {
-            const auto [offset, size] = range;
-            // Legacy draw envelopes conservatively carry the whole buffer's
-            // size even when its starting offset is nonzero.
-            record(BufferAccess(buffer, offset, std::min(size, buffer->GetByteSize() - offset), access));
+    struct Range {
+        uint64 start;
+        uint64 end;
+    };
+    using Ranges = UnorderedMap<Buffer*, Range>;
+    Ranges vertices, indices, indirect, counts;
+    const auto merge = [](Ranges& ranges, const BufferView& view) {
+        const uint64 start = view.GetByteOffset();
+        const uint64 end   = start + view.GetByteSize();
+        auto [it, inserted] = ranges.try_emplace(view.GetBuffer(), Range{start, end});
+        if (!inserted) {
+            it->second.start = std::min(it->second.start, start);
+            it->second.end   = std::max(it->second.end, end);
         }
     };
-    buffers(draw.VertexBuffers(), ERHIAccessFlags::VERTEX_ATTRIBUTE_READ);
-    buffers(draw.IndexBuffers(), ERHIAccessFlags::INDEX_READ);
-    buffers(draw.IndirectBuffers(), ERHIAccessFlags::INDIRECT_COMMAND_READ);
-    if constexpr (requires { draw.DrawCountBuffers(); }) {
-        buffers(draw.DrawCountBuffers(), ERHIAccessFlags::INDIRECT_COMMAND_READ);
+    const auto add_indirect = [&](const IndirectDrawParam& param) {
+        if (param.count_buffer) {
+            // MultiDraw has one combined indirect envelope. Standalone draws
+            // keep the count range independent when it shares the same buffer.
+            merge(std::is_same_v<Draw, MultiDrawCmd> ? indirect : counts, *param.count_buffer);
+        }
+        merge(indirect, param.buffer);
+    };
+    const auto add_meshes = [&](const Array<MeshDrawData>& meshes) {
+        for (const auto& mesh : meshes) {
+            for (const auto& vertex : mesh.vtx_views) {
+                merge(vertices, BufferView(vertex.buffer, vertex.offset, vertex.buffer->GetByteSize(), 1));
+            }
+            if (const auto* index = std::get_if<IndexBuffer>(&mesh.idx_view)) {
+                merge(indices, index->buffer);
+            }
+            if (mesh.indirect_draw_param) {
+                add_indirect(*mesh.indirect_draw_param);
+            }
+        }
+    };
+    if constexpr (std::is_same_v<Draw, MultiDrawCmd>) {
+        for (const auto& element : draw.draw_batch.draw_cmds) {
+            if (const auto* meshes = std::get_if<Array<MeshDrawData>>(&element.mesh_dispatch_data)) {
+                add_meshes(*meshes);
+            } else {
+                for (const auto& dispatch : std::get<Array<DispatchMeshData>>(element.mesh_dispatch_data)) {
+                    if (const auto* param = std::get_if<IndirectDrawParam>(&dispatch.draw_param)) {
+                        add_indirect(*param);
+                    }
+                }
+            }
+        }
+    } else {
+        add_meshes(draw.DrawData());
     }
+
+    const auto buffers = [&](const Ranges& ranges, ERHIAccessFlags access) {
+        for (const auto& [buffer, range] : ranges) {
+            // Preserve the conservative envelope, bounded by the backing buffer.
+            const auto size = std::min(range.end, buffer->GetByteSize() - range.start);
+            record(BufferAccess(buffer, range.start, size, access));
+        }
+    };
+    buffers(vertices, ERHIAccessFlags::VERTEX_ATTRIBUTE_READ);
+    buffers(indices, ERHIAccessFlags::INDEX_READ);
+    buffers(indirect, ERHIAccessFlags::INDIRECT_COMMAND_READ);
+    buffers(counts, ERHIAccessFlags::INDIRECT_COMMAND_READ);
     CollectAttachmentAccesses(draw.RenderPassInfo(), scoped, record);
 }
 

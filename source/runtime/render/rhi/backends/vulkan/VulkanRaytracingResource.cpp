@@ -218,8 +218,6 @@ static VkAccelerationStructureInstanceKHR BuildNativeInstance(const RaytracingIn
 
 UniquePtr<Command> VulkanRaytracingScene::UpdateScene() {
 
-    UnorderedMap<uint64, uint32> related_geometries;
-    Array<byte> instance_update_data;
     if (instances.empty()) {
         pending_instance_indices.clear();
         modified_instance_indices.clear();
@@ -248,7 +246,7 @@ UniquePtr<Command> VulkanRaytracingScene::UpdateScene() {
         }
     }
 
-    instance_update_data.resize(pending_instance_indices.size() * sizeof(VkAccelerationStructureInstanceKHR));
+    Array<byte> instance_update_data(pending_instance_indices.size() * sizeof(VkAccelerationStructureInstanceKHR));
     for (size_t update_index = 0; update_index < pending_instance_indices.size(); ++update_index) {
         const auto native_instance = BuildNativeInstance(instances[pending_instance_indices[update_index]]);
         std::memcpy(
@@ -257,22 +255,16 @@ UniquePtr<Command> VulkanRaytracingScene::UpdateScene() {
         );
     }
 
-    Array<RaytracingGeometryRef> geometry_refs;
-    geometry_refs.reserve(instances.size());
+    // Only the strong references need to survive recording and submission.
+    UnorderedSet<RaytracingGeometry*> seen;
+    Array<RaytracingGeometryRef>     geometry_refs;
     for (const RaytracingInstance& instance : instances) {
-        if (!instance.geom) {
-            continue;
-        }
-        auto pair = related_geometries.try_emplace(uint64(instance.geom), 1);
-        if (pair.second) {
+        if (instance.geom && seen.insert(instance.geom).second) {
             geometry_refs.emplace_back(instance.geom);
-        } else {
-            ++pair.first->second;
         }
     }
 
     auto cmd = MakeUnique<UpdateRaytracingSceneCmd>(
-        std::move(related_geometries),
         RaytracingSceneRef(this),
         BufferRef(instance_buffer.Get()),
         BufferRef(scratch_buffer.Get()),
@@ -297,10 +289,6 @@ void VulkanRaytracingScene::AdvanceFrame() {
     previous_modified_instance_indices.swap(modified_instance_indices);
 
     std::swap(prev_instance_capacity, instance_capacity);
-    prev_size_infos.build_scratch_size  = size_infos.build_scratch_size;
-    prev_size_infos.update_scratch_size = size_infos.update_scratch_size;
-    std::swap(prev_size_infos, size_infos);
-
     std::swap(prev_tlas, tlas);
 }
 
@@ -388,8 +376,12 @@ RaytracingSizeInfos VulkanRaytracingScene::CalculateSizeInfos() {
 
 bool VulkanRaytracingScene::EnsureAccelerationStructureStorage() {
     const RaytracingSizeInfos required = CalculateSizeInfos();
-    const bool grow_tlas = required.result_size > size_infos.result_size;
-    const bool grow_scratch = required.build_scratch_size > size_infos.build_scratch_size;
+    // Each TLAS spans its entire backing buffer. Only the TLAS rotates with
+    // AdvanceFrame, while both slots use the same scratch allocation.
+    const uint64 tlas_capacity    = tlas ? tlas->underlying_buffer->GetByteSize() : 0;
+    const uint64 scratch_capacity = scratch_buffer ? scratch_buffer->GetByteSize() : 0;
+    const bool grow_tlas    = required.result_size > tlas_capacity;
+    const bool grow_scratch = required.build_scratch_size > scratch_capacity;
     if (!grow_tlas && !grow_scratch) {
         return false;
     }
@@ -434,7 +426,6 @@ bool VulkanRaytracingScene::EnsureAccelerationStructureStorage() {
     }
     scratch_buffer = std::move(next_scratch);
     tlas = std::move(next_tlas);
-    size_infos = required;
     return true;
 }
 

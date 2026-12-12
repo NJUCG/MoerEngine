@@ -12,11 +12,7 @@
 
 namespace Moer::Render::Raytracing {
 
-AntialiasPass::AntialiasPass(RenderDevice& _device, ShaderManager& _manager, CreateInfo _info) :
-    frame_idx(0),
-    jitter(float2(0.f)),
-    jitter_mode(EJitter::MSAA) {
-    RebindResources(_info);
+AntialiasPass::AntialiasPass(RenderDevice& _device, ShaderManager& _manager) {
     auto owner = MakeShared<RecordingOwner>();
     owner->pipeline =
         _manager.Compute<TAAPipeline>("pipelines/raytracing/postprocess/TAAPass.hlsl");
@@ -26,13 +22,9 @@ AntialiasPass::AntialiasPass(RenderDevice& _device, ShaderManager& _manager, Cre
     recording_owner = std::move(owner);
 }
 
-void AntialiasPass::RebindResources(const CreateInfo& info) {
-    motion              = info.motion;
-    feedback_color_ping = info.feedback_color_ping;
-    feedback_color_pong = info.feedback_color_pong;
-
-    frame_idx                = 0;
-    jitter                   = float2(0.f);
+void AntialiasPass::ResetHistory() {
+    frame_idx = 0;
+    jitter    = float2(0.f);
 }
 
 AntialiasPass::SetupInput AntialiasPass::CaptureSetupInput(
@@ -86,19 +78,6 @@ AntialiasPass::PreparedCommand AntialiasPass::Prepare(
     return command;
 }
 
-AntialiasPass::RecordResources AntialiasPass::CaptureResources(
-    TextureRef input,
-    TextureRef output
-) const {
-    return RecordResources{
-        .input          = std::move(input),
-        .output         = std::move(output),
-        .motion         = motion,
-        .feedback_read  = feedback_color_ping,
-        .feedback_write = feedback_color_pong
-    };
-}
-
 void AntialiasPass::RecordConstantsUpload(
     CommandList&           cmd_list,
     const RecordingOwner&  owner,
@@ -137,42 +116,29 @@ void AntialiasPass::RecordTAA(
 bool AntialiasPass::AddPasses(
     RenderGraph&                 graph,
     const RTGraphFrameResources& graph_resources,
-    const RTContext&             rt_ctx,
+    const FrameResources&        frame,
     Params                       params,
-    bool                         prev_view_valid,
-    TextureRef                   input,
-    TextureRef                   output
+    bool                         prev_view_valid
 ) {
     const auto owner = recording_owner;
-    if (!owner || !owner->constants || !input || !output || !motion ||
-        !feedback_color_ping || !feedback_color_pong) {
-        return false;
-    }
-    SetupInput setup_input =
-        CaptureSetupInput(params, prev_view_valid, input, output);
-    const RecordResources resources =
-        CaptureResources(std::move(input), std::move(output));
-    if (!resources.input || !resources.output || !resources.motion ||
-        !resources.feedback_read || !resources.feedback_write ||
-        resources.feedback_read.Get() == resources.feedback_write.Get() ||
-        resources.input.Get() != rt_ctx.frame_rt.hdr_color.Get() ||
-        resources.output.Get() != rt_ctx.frame_rt.resolved_color.Get() ||
-        resources.motion.Get() != rt_ctx.frame_rt.motion.Get()) {
+    if (!owner || !owner->constants || !frame.hdr_color || !frame.resolved_color || !frame.motion ||
+        !frame.feedback_color_ping || !frame.feedback_color_pong ||
+        frame.feedback_color_ping.Get() == frame.feedback_color_pong.Get()) {
         return false;
     }
 
-    const auto feedback_handle =
-        [&](const TextureRef& texture) -> RenderGraph::TextureHandle {
-            if (texture.Get() == rt_ctx.frame_rt.feedback_color_ping.Get()) {
-                return graph_resources.feedback_color_ping;
-            }
-            if (texture.Get() == rt_ctx.frame_rt.feedback_color_pong.Get()) {
-                return graph_resources.feedback_color_pong;
-            }
-            return {};
-        };
-    const auto feedback_read  = feedback_handle(resources.feedback_read);
-    const auto feedback_write = feedback_handle(resources.feedback_write);
+    // Only accepted TAA frames advance frame_idx. Use the same side for graph accesses and bindings.
+    const bool read_ping = (frame_idx & 1u) == 0;
+    const RecordResources resources{
+        .input          = frame.hdr_color,
+        .output         = frame.resolved_color,
+        .motion         = frame.motion,
+        .feedback_read  = read_ping ? frame.feedback_color_ping : frame.feedback_color_pong,
+        .feedback_write = read_ping ? frame.feedback_color_pong : frame.feedback_color_ping,
+    };
+    SetupInput setup_input = CaptureSetupInput(params, prev_view_valid, resources.input, resources.output);
+    const auto feedback_read  = read_ping ? graph_resources.feedback_color_ping : graph_resources.feedback_color_pong;
+    const auto feedback_write = read_ping ? graph_resources.feedback_color_pong : graph_resources.feedback_color_ping;
     if (!feedback_read.IsValid() || !feedback_write.IsValid() ||
         feedback_read == feedback_write) {
         return false;
@@ -193,10 +159,7 @@ bool AntialiasPass::AddPasses(
         RenderGraph::AccessMode::Read
     );
     for (const auto feedback : {feedback_read, feedback_write}) {
-        // UAV-capable legacy textures finish in the tracker's preferred
-        // GENERAL layout. Linear TAA explicitly normalizes its write side to
-        // a read dependency before that restore, and graph TAA exports both
-        // histories to the same SRV/read boundary.
+        // Both histories return to Sampled before the next frame selects the other side.
         graph.SetInitialState(
             feedback,
             RenderGraph::TextureAccessType::Sampled,
@@ -311,8 +274,6 @@ void AntialiasPass::CommitAcceptedFrame() {
         jitter[0]                 = std::fmodf(jitter[0] + a1, 1.f);
         jitter[1]                 = std::fmodf(jitter[1] + a2, 1.f);
     }
-
-    std::swap(feedback_color_ping, feedback_color_pong);
 }
 
 namespace {

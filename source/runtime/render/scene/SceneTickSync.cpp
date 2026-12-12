@@ -1,7 +1,7 @@
 #include "Scene.h"
 #include "misc/Types.h"
 
-#include "RenderThread.h"
+#include "Core.h"
 #include "log/LogSystem.h"
 #include "math/Transform.h"
 #include "scene/testcase/SceneTestCaseRunner.h"
@@ -193,43 +193,21 @@ SceneUpdateBatch Scene::PrepareUpdateBatch(bool is_run_test_case, bool capture_g
         return batch;
     }
 
-    bool full_gpu_scene_rebuild = false;
+    // A test case can replace the scene during Tick. Preserve both sides of this boundary.
     if (HasPendingGpuSceneUpdate()) {
-        batch.initial_gpu_update = m_cpu_scene->BuildGpuSceneUpdate(
-            true, true, true, true, true, true
-        );
-        ConsumePendingGpuSceneUpdate();
-        full_gpu_scene_rebuild = true;
+        batch.initial_gpu_update = BuildGpuSceneUpdate({});
     }
 
     batch.tick_state = Tick(is_run_test_case);
-    if (HasPendingGpuSceneUpdate()) {
-        batch.update_gpu_update = m_cpu_scene->BuildGpuSceneUpdate(
-            true, true, true, true, true, true
-        );
-        ConsumePendingGpuSceneUpdate();
-        full_gpu_scene_rebuild = true;
-    } else if (batch.tick_state) {
-        const bool update_lights = batch.tick_state.updated_light || batch.tick_state.created_light ||
-                                   batch.tick_state.destroyed_light;
-        const bool update_materials =
-            batch.tick_state.updated_material || batch.tick_state.created_material;
-        const bool update_rt_instances = batch.tick_state.updated_transform ||
-                                         batch.tick_state.created_transform ||
-                                         batch.tick_state.rebuilt_mesh;
-        batch.update_gpu_update = m_cpu_scene->BuildGpuSceneUpdate(
-            false,
-            update_lights,
-            update_materials,
-            batch.tick_state.rebuilt_mesh,
-            batch.tick_state.rebuilt_rt_blas,
-            update_rt_instances
-        );
+    if (HasPendingGpuSceneUpdate() || batch.tick_state) {
+        batch.tick_gpu_update = BuildGpuSceneUpdate(batch.tick_state);
     }
 
+    const bool full_gpu_scene_rebuild =
+        batch.initial_gpu_update || (batch.tick_gpu_update && batch.tick_gpu_update->full_rebuild);
     if (auto gaussian_update = CaptureGaussianUpdate(full_gpu_scene_rebuild)) {
-        if (!batch.update_gpu_update) batch.update_gpu_update.emplace();
-        batch.update_gpu_update->gaussian_update = std::move(gaussian_update);
+        if (!batch.tick_gpu_update) batch.tick_gpu_update.emplace();
+        batch.tick_gpu_update->gaussian_update = std::move(gaussian_update);
     }
 
     batch.main_camera = GetMainCamera().camera;
@@ -276,8 +254,26 @@ bool Scene::HasPendingGpuSceneUpdate() const {
     return m_has_pending_gpu_scene_update;
 }
 
-void Scene::ConsumePendingGpuSceneUpdate() {
+Render::GpuSceneUpdate Scene::BuildGpuSceneUpdate(const TickState& changes) {
+    Render::GpuSceneUpdate update{};
+    update.full_rebuild     = HasPendingGpuSceneUpdate();
+    update.update_lights    = update.full_rebuild || changes.updated_light || changes.created_light ||
+                              changes.destroyed_light;
+    update.update_materials = update.full_rebuild || changes.updated_material || changes.created_material;
+    update.update_meshes    = update.full_rebuild || changes.rebuilt_mesh;
+
+    using RtUpdate = Render::EGpuSceneRaytracingUpdate;
+    if (update.full_rebuild || changes.rebuilt_rt_blas) {
+        update.raytracing_update = RtUpdate::RebuildBlas;
+    } else if (changes.rebuilt_mesh) {
+        update.raytracing_update = RtUpdate::RebuildTlas;
+    } else if (changes.updated_transform || changes.created_transform) {
+        update.raytracing_update = RtUpdate::UpdateInstances;
+    }
+
+    m_cpu_scene->PopulateGpuSceneUpdate(update);
     m_has_pending_gpu_scene_update = false;
+    return update;
 }
 
 Scene::TickState Scene::BuildPendingTickState() const {

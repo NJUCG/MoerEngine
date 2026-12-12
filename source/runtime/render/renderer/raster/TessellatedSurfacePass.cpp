@@ -211,11 +211,6 @@ void TessellatedSurfacePass::RecordUpload(CommandList& cmd_list, const RecordPar
     cmd_list.CopyFrom(std::move(upload), parameters.surface_data->GetView());
 }
 
-void TessellatedSurfacePass::Record(CommandList& cmd_list, const RecordParameters& parameters) {
-    RecordUpload(cmd_list, parameters);
-    RecordDraw(cmd_list, parameters);
-}
-
 void TessellatedSurfacePass::RecordDraw(CommandList& cmd_list, const RecordParameters& parameters) {
     if (!parameters.enabled) {
         return;
@@ -251,15 +246,6 @@ void TessellatedSurfacePass::RecordDraw(CommandList& cmd_list, const RecordParam
             }
         );
     cmd_list.PopScopeWithTimeScope();
-}
-
-void TessellatedSurfacePass::Process(
-    RasterContext&      context,
-    const RasterConfig& config,
-    const Camera&       camera
-) {
-    const RecordParameters parameters = Prepare(context, config, camera);
-    Record(context.cmd_list, parameters);
 }
 
 } // namespace Moer::Render::Raster

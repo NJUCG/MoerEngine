@@ -125,14 +125,6 @@ void CompositionPass::RecordComposition(
         .Dispatch(command.dispatch_groups, "CompositionPass");
 }
 
-void CompositionPass::Process(CommandList& cmd_list, RTContext& rt_ctx) {
-    const PreparedCommand command   = Prepare(rt_ctx);
-    const RecordResources resources = CaptureResources(rt_ctx);
-    const auto            owner     = recording_owner;
-    RecordConstantsUpload(cmd_list, *owner, command);
-    RecordComposition(cmd_list, *owner, command, resources);
-}
-
 bool CompositionPass::AddPasses(
     RenderGraph&                 graph,
     const RTGraphFrameResources& graph_resources,

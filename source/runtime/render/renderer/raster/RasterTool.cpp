@@ -4,15 +4,11 @@
 #include "log/LogSystem.h"
 #include "misc/Timer.h"
 #include "misc/Types.h"
-#include "rhi/RHI.h"
-#include "rhi/RHICommand.h"
-#include "rhi/executor/RHIExecutor.h"
-#include "scene/Scene.h"
+#include "rhi/RHICommon.h"
 
 #include <cassert>
 #include <source_location>
 #include <sstream>
-#include <stdexcept>
 
 namespace Moer::Render::Raster {
 
@@ -76,9 +72,7 @@ static_assert(s_point_shadow_draw_scope_names.size() == CUBE_FACE_Num);
 
 // 返回屏幕空间全屏三角形绘制共用的 draw 参数。
 Array<SingleDrawParam> RasterTool::GetFullScreenDrawDatas() {
-    Array<SingleDrawParam> draw_data;
-    draw_data.emplace_back(SingleDrawParam{3, 1, 0, 0, 0});
-    return draw_data;
+    return {SingleDrawParam{3, 1, 0, 0, 0}};
 }
 
 // 返回整个阴影深度阶段使用的 profiling scope 名称。
@@ -157,37 +151,6 @@ bool RasterTool::ShouldLogDebugEverySeconds(
     auto timer_it = s_debug_log_timers.try_emplace(site_key.str(), seconds, true).first;
     return timer_it->second.Tick();
 #endif
-}
-
-// 执行 Scene 同步阶段积累的 copy/gfx command list。
-void RasterTool::ExecuteScenePendingCommands(
-    GpuScene::PendingCommandList&& commands,
-    RenderDevice&                  device,
-    CommandQueue&                  gfx_queue
-) {
-    assert(!IsRenderThreadInitialized() || IsCurrentlyRenderThread());
-    (void)gfx_queue;
-
-    auto accepted = device.CreateFence();
-    commands.Signal(accepted, 1);
-    const bool modern_graphics_profiling =
-        commands.HasGpuScopeRecorder() || commands.IsLegacyGpuProfilingSuppressedForGeneration();
-    Array<RHISubmissionRequest>           submissions{};
-    CmdSubmit                             graphics_submit = commands.Submit();
-    if (!modern_graphics_profiling) {
-        graphics_submit.TickProfiling();
-    }
-    submissions.emplace_back(
-        EQueueType::Graphics, std::move(graphics_submit)
-    );
-    RHIExecutor::Get().Submit(
-        std::move(submissions),
-        ERHIExecSubmitFlags::FlushGPU
-    );
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-    if (!accepted->WaitSubmitted(1)) {
-        throw std::runtime_error("Compiled scene update was rejected before native submission");
-    }
 }
 
 } // namespace Moer::Render::Raster

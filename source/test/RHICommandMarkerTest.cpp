@@ -301,7 +301,6 @@ void PreparedRaytracingUpdatesAreNullSafeAndOneShot() {
     Expect(cmd_list.IsEmpty(), "a null ray tracing scene emitted a command");
 
     auto prepared = MakeUnique<UpdateRaytracingSceneCmd>(
-        UnorderedMap<uint64, uint32>{},
         RaytracingSceneRef{},
         BufferRef{},
         BufferRef{},
@@ -347,7 +346,6 @@ void PreparedRaytracingUpdatesRetainEveryNativeInput() {
     const RaytracingGeometry* geometry_identity = geometry.Get();
 
     auto prepared = MakeUnique<UpdateRaytracingSceneCmd>(
-        UnorderedMap<uint64, uint32>{{uint64(geometry.Get()), 1}},
         scene,
         instance_buffer,
         scratch_buffer,

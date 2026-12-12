@@ -4,6 +4,8 @@
 #include "RenderAPI.h"
 #include "gaussian/GaussianGpuScene.h"
 
+#include <functional>
+
 namespace Moer::Render {
 
 class RENDER_API RenderScene {
@@ -14,26 +16,17 @@ public:
     RenderScene(const RenderScene&)            = delete;
     RenderScene& operator=(const RenderScene&) = delete;
 
-    GpuScene::PendingCommandList ApplyUpdate(
-        GpuSceneUpdate&&                                  update,
-        const GpuScene::PendingCommandListSetupCallback& setup_command_lists = {}
-    );
+    // Returns after native submission acceptance. GPU completion is tracked by the RHI.
+    void SubmitUpdate(GpuSceneUpdate update, const std::function<void(CommandList&)>& setup_profiling);
 
-    bool IsReady() const {
-        return m_gpu_scene != nullptr;
+    const GpuScene::Res&    GetGpuSceneRes() const;
+    const GaussianGpuScene* GetGaussianGpuScene() const {
+        return m_gaussian_scene.get();
     }
-
-    const GpuScene::Res& gpu_scene_res() const;
-    const GpuScene::Res& GetGpuSceneRes() const {
-        return gpu_scene_res();
-    }
-
-    void RestoreDrawCommands(CommandList& cmd_list);
-    const GaussianGpuScene* GetGaussianGpuScene() const { return m_gaussian_scene.get(); }
 
 private:
-    BindlessArrayRef    m_bindless_array;
-    UniquePtr<GpuScene> m_gpu_scene;
+    BindlessArrayRef            m_bindless_array;
+    UniquePtr<GpuScene>         m_gpu_scene;
     UniquePtr<GaussianGpuScene> m_gaussian_scene;
 };
 

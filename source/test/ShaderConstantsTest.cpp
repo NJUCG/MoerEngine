@@ -2,6 +2,7 @@
 #include "config/ConfigManager.h"
 #include "misc/Types.h"
 #include "rhi/ShaderConstantLayout.h"
+#include "renderer/raytracing/Configs.h"
 #include "shader/ShaderCompiler.h"
 #include "shader/ShaderPipeline.h"
 #include "shaderheaders/shared/raster/lighting_pass/Constants.h"
@@ -389,6 +390,27 @@ void CheckBindlessAddress(EShaderPlatform platform) {
             "Bilateral filter lost its bindless index-table address");
 }
 
+void CheckLightSamplingRanges() {
+    ImportanceSamplingParams params{};
+    params.render_size = uint2(1920, 1080);
+    params.local_light_ris_buffer_segment_params = {256, 4};
+    params.env_light_ris_buffer_segment_params   = {512, 2};
+    ImportanceSamplingContext context(params);
+    auto grid = context.GetGridConfig();
+    for (const uint32 lights : {512u, 1024u, 1u}) {
+        grid.SetLightsPerCell(lights);
+        context.SetGridConfig(grid);
+        context.TickFrame(0);
+        const auto& shader = context.GetGridParams().common_params;
+        Require(context.GetLocalLightRISBufferParams().buffer_offset == 0, "Unexpected local RIS offset");
+        Require(context.GetEnvLightRISBufferParams().buffer_offset == 1024, "Unexpected environment RIS offset");
+        Require(shader.ris_buffer_offset == 2048 && shader.lights_per_cell == lights, "Incorrect grid constants");
+        Require(context.GetGridLightSlotCount() == 16u * 16u * 16u * lights, "Stale grid dispatch size");
+        Require(context.GetRISSlotCount() == shader.ris_buffer_offset + context.GetGridLightSlotCount(),
+                "RIS capacity does not cover the grid dispatch");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -396,6 +418,7 @@ int main() {
         ConfigManager::GetInstance().Init(std::filesystem::path(MOER_TEST_WORKSPACE));
         ShaderCompiler::Init();
         CheckPacking();
+        CheckLightSamplingRanges();
         CheckMetadataOwnership();
         CheckReflection(SP_VULKAN_SM6);
         CheckBindlessAddress(SP_VULKAN_SM6);

@@ -122,11 +122,6 @@ void ProcessTransformMotionGroup(
     });
 }
 
-TransformMotionStateMap& RenderableMotionStates() {
-    static TransformMotionStateMap s_states;
-    return s_states;
-}
-
 TransformMotionStateMap& PointLightMotionStates() {
     static TransformMotionStateMap s_states;
     return s_states;
@@ -141,7 +136,7 @@ void DispatchRequestedSceneTestCase(SceneTestCaseConfig& config) {
     request.test_case_id                     = config.requested_test_case;
     request.renderable_stress_create_enabled = config.renderable_stress_create_enabled;
 
-    SceneTestCaseRunner::Get().RequestCase(request.test_case_id, CreateSceneTestCase(request));
+    SceneTestCaseRunner::Get().RequestCase(CreateSceneTestCase(request));
     config.requested_test_case = ESceneTestCaseId::None;
 }
 

@@ -87,14 +87,7 @@ void Editor::Run(const ExtraHooks& extra_hooks) {
                 },
             .on_capture_ui_composition =
                 [this]() {
-                    return UiCompositionFrameData{
-                        .enabled                = true,
-                        .separate_window        = m_editor_ui->IsSeparateWindow(),
-                        .output_resolution      = m_editor_ui->GetConfig()->GetResolution(),
-                        .scene_color_position   = m_editor_ui->GetSceneColorPos(),
-                        .scene_color_resolution = m_editor_ui->GetSceneColorResolution(),
-                        .window_frame_buffer    = m_editor_ui->GetWindowFrameBuffer()
-                    };
+                    return m_editor_ui->CaptureUiComposition();
                 },
             .on_capture_ui_draw_frame =
                 [this]() {

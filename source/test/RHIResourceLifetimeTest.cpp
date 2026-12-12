@@ -1,5 +1,8 @@
 #include "misc/Types.h"
 #include "rhi/RHICommand.h"
+#include "rhi/RHITransferCommands.h"
+
+#include <algorithm>
 
 #include <iostream>
 #include <stdexcept>
@@ -46,7 +49,8 @@ private:
         TextureInfo info{};
         info.extent = {2, 2};
         info.format = PF_R8G8B8A8_UNORM;
-        info.usage  = ETextureUsageFlags::COLOR_ATTACHMENT | ETextureUsageFlags::SAMPLED;
+        info.usage  = ETextureUsageFlags::COLOR_ATTACHMENT | ETextureUsageFlags::SAMPLED |
+                      ETextureUsageFlags::TRANSFER_DST;
         return info;
     }
     int& destroyed;
@@ -64,6 +68,24 @@ public:
 private:
     int& destroyed;
 };
+
+void TextureUploadOwnsSourceBytes() {
+    int destroyed = 0;
+    CommandList list;
+    {
+        TextureRef texture(MoerNew(TrackedTexture)(destroyed));
+        Array<byte> pixels(16, byte{0x2a});
+        list.CopyFrom(std::span<const byte>(pixels), texture->GetView());
+        std::fill(pixels.begin(), pixels.end(), byte{0xff});
+    }
+    auto submit = list.Submit();
+    Expect(destroyed == 0, "texture upload lost the destination at sealing");
+    Expect(submit.cmds.size() == 1 && submit.cmds.front()->Type() == Command::EType::UploadTexture,
+           "expected one texture upload");
+    const auto bytes = static_cast<const UploadTextureCmd&>(*submit.cmds.front()).Data();
+    Expect(bytes.size() == 16 && std::ranges::all_of(bytes, [](byte b) { return b == byte{0x2a}; }),
+           "texture upload borrowed the scene snapshot");
+}
 
 void RecordingAndCallbacksOwnDirectResources() {
     int         buffers = 0, textures = 0, pipelines = 0;
@@ -209,6 +231,7 @@ void OpaqueOwnersSurviveSealing() {
 
 int main() {
     try {
+        TextureUploadOwnsSourceBytes();
         RecordingAndCallbacksOwnDirectResources();
         AttachmentsAndMeshInputsAreOwned();
         MergeMoveAndRejectionTransferOwners();

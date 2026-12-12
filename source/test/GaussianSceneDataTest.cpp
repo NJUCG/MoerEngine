@@ -275,22 +275,22 @@ int main(int argc, char** argv) {
         );
         auto first = scene.PrepareUpdateBatch(false, false);
         Check(
-            first.initial_gpu_update.has_value() && first.update_gpu_update &&
-                first.update_gpu_update->gaussian_update,
+            first.initial_gpu_update.has_value() && first.tick_gpu_update &&
+                first.tick_gpu_update->gaussian_update,
             "first update includes independent Gaussian snapshot"
         );
-        auto snapshot = first.update_gpu_update->gaussian_update;
+        auto snapshot = first.tick_gpu_update->gaussian_update;
         Check(snapshot->instances.size() == 1, "one imported instance");
         const auto entity = static_cast<entt::entity>(snapshot->instances[0].key);
         auto       stable = scene.PrepareUpdateBatch(false, false);
         Check(
-            !stable.update_gpu_update || !stable.update_gpu_update->HasWork(), "unchanged scene emits no work"
+            !stable.tick_gpu_update || !stable.tick_gpu_update->HasWork(), "unchanged scene emits no work"
         );
         Check(scene.SetNodeTranslation(entity, float3(4, 5, 6)), "Gaussian node uses public transform API");
         auto moved = scene.PrepareUpdateBatch(false, false);
         Check(
-            moved.update_gpu_update && moved.update_gpu_update->gaussian_update &&
-                !moved.update_gpu_update->HasMeshWork(),
+            moved.tick_gpu_update && moved.tick_gpu_update->gaussian_update &&
+                !moved.tick_gpu_update->HasMeshWork(),
             "Gaussian leaf transform does not update Mesh/TLAS"
         );
         Check(
@@ -298,7 +298,7 @@ int main(int argc, char** argv) {
             "previous immutable snapshot survives edits"
         );
         Check(
-            Near(moved.update_gpu_update->gaussian_update->instances[0].world_transform.GetColumn(3).x, 4),
+            Near(moved.tick_gpu_update->gaussian_update->instances[0].world_transform.GetColumn(3).x, 4),
             "new snapshot captures world translation"
         );
 
@@ -307,7 +307,7 @@ int main(int argc, char** argv) {
         Check(duplicate_entt != entt::null && scene.GetGaussianAsset(duplicate_entt) == scene.GetGaussianAsset(entity), "duplicate shares immutable asset");
         Check(Near(scene.TryGetNodeLocalTransform(duplicate_entt)->translation.x, 4), "duplicate preserves local transform");
         auto       duplicated = scene.PrepareUpdateBatch(false, false);
-        const auto packed = Render::BuildGaussianGpuUpload(*duplicated.update_gpu_update->gaussian_update);
+        const auto packed = Render::BuildGaussianGpuUpload(*duplicated.tick_gpu_update->gaussian_update);
         Check(
             packed.gaussians.size() == 1 && packed.instances.size() == 2 && packed.assets.size() == 1,
             "shared asset geometry uploaded once for two instances"
@@ -325,7 +325,7 @@ int main(int argc, char** argv) {
         Check(std::count_if(shadow_upload.instances.begin(),shadow_upload.instances.end(),[](const auto& value) { return (value.range.w & 12u)==12u; })==1,
             "shadow flags reach the GPU instance without changing visibility bits");
         Check(
-            hidden.update_gpu_update && !hidden.update_gpu_update->HasMeshWork(),
+            hidden.tick_gpu_update && !hidden.tick_gpu_update->HasMeshWork(),
             "Gaussian visibility does not rebuild Mesh"
         );
         Check(
@@ -364,16 +364,16 @@ int main(int argc, char** argv) {
         );
         auto selected_light_batch = scene.PrepareUpdateBatch(false, false);
         Check(
-            selected_light_batch.update_gpu_update &&
+            selected_light_batch.tick_gpu_update &&
                 selected_light_batch.main_point_light_index <
-                    selected_light_batch.update_gpu_update->lights.size(),
+                    selected_light_batch.tick_gpu_update->lights.size(),
             "selected point light exposes its GPU slot"
         );
-        if (selected_light_batch.update_gpu_update &&
+        if (selected_light_batch.tick_gpu_update &&
             selected_light_batch.main_point_light_index <
-                selected_light_batch.update_gpu_update->lights.size()) {
+                selected_light_batch.tick_gpu_update->lights.size()) {
             const auto light =
-                selected_light_batch.update_gpu_update->lights[selected_light_batch.main_point_light_index];
+                selected_light_batch.tick_gpu_update->lights[selected_light_batch.main_point_light_index];
             Check(
                 Near(light.position.x, 1) && Near(light.position.y, 2) && Near(light.position.z, 3),
                 "shadow GPU slot belongs to tagged main light"
@@ -438,8 +438,8 @@ int main(int argc, char** argv) {
         );
         auto removed = scene.PrepareUpdateBatch(false, false);
         Check(
-            removed.update_gpu_update && !removed.update_gpu_update->HasMeshWork() &&
-                removed.update_gpu_update->gaussian_update->instances.empty(),
+            removed.tick_gpu_update && !removed.tick_gpu_update->HasMeshWork() &&
+                removed.tick_gpu_update->gaussian_update->instances.empty(),
             "last removal emits an empty snapshot without Mesh rebuild"
         );
         Check(
@@ -468,7 +468,7 @@ int main(int argc, char** argv) {
         Check(scene.GetGaussianImageExportStatus().is_successful,"current export completion applied");
         auto after = scene.PrepareUpdateBatch(false, false);
         Check(
-            !after.update_gpu_update || !after.update_gpu_update->HasWork(),
+            !after.tick_gpu_update || !after.tick_gpu_update->HasWork(),
             "empty scene has no repeating Gaussian update"
         );
         if (argc > 1) {

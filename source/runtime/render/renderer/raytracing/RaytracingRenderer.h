@@ -4,7 +4,6 @@
 #include "renderer/Renderer.h"
 
 #include "renderer/common/RuntimeAssets.h"
-#include "scene/GpuScene.h"
 
 #include <functional>
 #include <optional>
@@ -48,9 +47,6 @@ public:
 
 private:
     struct RuntimeState;
-    struct SceneUpdateResult {
-        bool rt_scene_replaced      = false;
-    };
 
     RuntimeAssets&           runtime_assets;
     SceneRenderExtentTracker scene_render_extent_tracker;
@@ -62,10 +58,7 @@ private:
     bool   export_request_in_flight        = false;
 
     bool RefreshSceneRuntimeRefs();
-    SceneUpdateResult ExecuteSceneUpdates(
-        SceneUpdateBatch&                                batch,
-        const GpuScene::PendingCommandListSetupCallback& setup_command_lists
-    );
+    bool SubmitSceneUpdates(SceneUpdateBatch& batch, const std::function<void(CommandList&)>& setup_profiling);
     bool RecreateSceneResources(uint2 new_extent);
     void RecreateOutputResources(uint2 new_extent);
 

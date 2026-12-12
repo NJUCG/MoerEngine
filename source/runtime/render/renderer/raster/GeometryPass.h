@@ -167,11 +167,6 @@ public:
         };
     }
 
-    void Record(CommandList& cmd_list, const RecordParameters& parameters) {
-        culling_pass.Record(cmd_list, parameters.culling);
-        RecordDraw(cmd_list, parameters);
-    }
-
     void RecordDraw(CommandList& cmd_list, const RecordParameters& parameters) {
         cmd_list.PushScopeWithTimeScope(RasterTool::GetGeometryDrawProfileScopeName());
         auto draw_command = cmd_list.Gfx(pipeline, parameters.bindless, parameters.shader);
@@ -200,16 +195,6 @@ public:
         GraphResources      resources,
         CullingStats&       out_stats
     );
-
-    void Process(
-        RasterContext&      context,
-        const RasterConfig& raster_config,
-        const Camera&       camera,
-        CullingStats&       out_stats
-    ) {
-        const auto parameters = Prepare(context, raster_config, camera, out_stats);
-        Record(context.cmd_list, parameters);
-    }
 
 private:
     GeometryPassPipeline pipeline;

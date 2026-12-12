@@ -75,8 +75,7 @@ target_link_libraries(moer_vulkan_headers INTERFACE
 
 target_compile_definitions(${target_name} PRIVATE RENDER_MODULE_SHARED_LIB)
 
-if (MSVC)
-elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${target_name} PRIVATE "-Wno-nullability-completeness" "-Wno-unknown-attributes")
 endif()
 
@@ -87,7 +86,6 @@ target_include_directories(${target_name}
     PRIVATE $<BUILD_INTERFACE:${moer_runtime_render_dir}/shaderheaders>
     PUBLIC $<BUILD_INTERFACE:${moer_runtime_core_dir}>
 	PUBLIC $<BUILD_INTERFACE:${moer_runtime_render_dir}>
-    PUBLIC $<BUILD_INTERFACE:${moer_runtime_resource_dir}>
     PUBLIC $<BUILD_INTERFACE:${moer_third_party_dir}/spdlog/include>
     PUBLIC $<BUILD_INTERFACE:${moer_third_party_dir}/glfw/include>
     PUBLIC $<BUILD_INTERFACE:${moer_third_party_dir}/imgui>
@@ -95,7 +93,6 @@ target_include_directories(${target_name}
     PUBLIC $<BUILD_INTERFACE:${moer_third_party_dir}/SPIRV-Cross>
 )
 target_link_libraries(${target_name}
-    # PUBLIC ${vulkan_lib}
     PUBLIC Moer::VulkanHeaders
 	PUBLIC dxc
     PUBLIC glfw
@@ -149,19 +146,14 @@ if (TARGET Moer::Cuda)
         PUBLIC Moer::Cuda # Link CUDA and add includes
     )
     message(STATUS "Moer::Render linked Moer::Cuda")
-else()
 endif()
 
-# 设置WITH_CUDA宏
-# 注意，这里必须为PUBLIC，需要扩散到其他模块
-if (WITH_CUDA)
-    target_compile_definitions(${target_name} PUBLIC WITH_CUDA=1)
-    message(STATUS "WITH_CUDA=1 in Moer::Render")
-else()
-# 不启用
-    target_compile_definitions(${target_name} PUBLIC WITH_CUDA=0)
-    message(STATUS "WITH_CUDA=0 in Moer::Render")
-endif()
+# The renderer and its consumers must agree on the optional feature set.
+target_compile_definitions(${target_name} PUBLIC
+    WITH_CUDA=$<BOOL:${WITH_CUDA}>
+    WITH_NRD=$<BOOL:${WITH_NRD}>
+    WITH_RENDERDOC=$<BOOL:${WITH_RENDERDOC}>
+)
 
 # Link NRD & 设置NRD宏
 if (WITH_NRD)
@@ -176,12 +168,6 @@ if (WITH_NRD)
     )
     
     add_dependencies(${target_name} CopyNRDEncodingFile)
-
-    target_compile_definitions(${target_name} PUBLIC WITH_NRD=1)
-    message(STATUS "WITH_NRD=1 in Moer::Render. Linked NRD library.")
-else()
-    target_compile_definitions(${target_name} PUBLIC WITH_NRD=0)
-    message(STATUS "WITH_NRD=0 in Moer::Render")
 endif()
 
 # Link RenderDoc & 设置RENDER_DOC宏
@@ -210,12 +196,6 @@ if (WITH_RENDERDOC)
     # 使用 RENDERDOC_TEMP_INCLUDE_DIR 这样你就可以直接 #include "renderdoc_app.h"
     target_include_directories(${target_name} PUBLIC $<BUILD_INTERFACE:${RENDERDOC_TEMP_INCLUDE_DIR}>)
 
-    # 5. 设置宏
-    target_compile_definitions(${target_name} PUBLIC WITH_RENDERDOC=1)
-    message(STATUS "WITH_RENDERDOC=1 in Moer::Render.")
-else()
-    target_compile_definitions(${target_name} PUBLIC WITH_RENDERDOC=0)
-    message(STATUS "WITH_RENDERDOC=0 in Moer::Render")
 endif()
 
 if (WIN32)
@@ -228,7 +208,6 @@ endif()
 
 if(WIN32)
     target_compile_definitions(${target_name} PUBLIC "NOMINMAX")
-elseif(LINUX)
 endif()
 
 if(MSVC)

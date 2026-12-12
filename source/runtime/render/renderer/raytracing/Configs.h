@@ -30,17 +30,6 @@ inline static uint32 JenkinsHash(uint32 _key) {
     return JenkinsHash(_key);
 }
 
-class SimpleSegmentAllocator {
-public:
-    SimpleSegmentAllocator();
-
-    uint32 Allocate(uint32 _size_elements);
-    uint32 GetTotalSize() const;
-
-private:
-    uint32 total_element_count;
-};
-
 struct GridConfig {
     uint3 grid_size{16};
     uint32 grid_mode = s_di_local_light_sample_mode_power_ris;
@@ -54,10 +43,6 @@ struct GridConfig {
     void SetLightsPerCell(uint32 lights_per_cell) {
         light_per_ceil = lights_per_cell;
     }
-};
-
-struct GridRuntimeConfig {
-    uint32 num_light_slot;
 };
 
 struct GridChangeableConfig {
@@ -82,14 +67,13 @@ struct ReSTIRDIConfig {
     uint32 render_height       = 0;
 };
 struct ReSTIRDIRuntimeConfig {
-    uint32                    resample_mode;
     DI::ReservoirBufferParams reservoir_buffer_params;
     DI::CommonParams          common_params;
 };
 } // namespace DI
 
 inline static DI::ReSTIRDIInitialSampleParams GetDefaultReSTIRDIInitialSampleParams() {
-    DI::ReSTIRDIInitialSampleParams params;
+    DI::ReSTIRDIInitialSampleParams params{};
     params.num_primary_local_lights    = 8;
     params.num_primary_infinite_lights = 1;
     params.num_primary_env_lights      = 1;
@@ -102,7 +86,7 @@ inline static DI::ReSTIRDIInitialSampleParams GetDefaultReSTIRDIInitialSamplePar
 }
 
 inline static DI::ReSTIRDITemporalResampleParams GetDefaultReSTIRDIResampleParams() {
-    DI::ReSTIRDITemporalResampleParams params;
+    DI::ReSTIRDITemporalResampleParams params{};
     params.enbale_boiling_filter        = 1;
     params.enable_permutation_sample    = 1;
     params.boiling_filter_scale         = 0.1f;
@@ -116,7 +100,7 @@ inline static DI::ReSTIRDITemporalResampleParams GetDefaultReSTIRDIResampleParam
 }
 
 inline static DI::ReSTIRDISpatialResampleParams GetDefaultReSTIRDISpatialResampleParams() {
-    DI::ReSTIRDISpatialResampleParams params;
+    DI::ReSTIRDISpatialResampleParams params{};
     params.bias_correction_mode     = s_di_bias_correction_pair_wise;
     params.depth_threshold          = 0.1f;
     params.normal_threshold         = 0.6f;
@@ -128,18 +112,12 @@ inline static DI::ReSTIRDISpatialResampleParams GetDefaultReSTIRDISpatialResampl
 }
 
 inline static DI::ReSTIRDIShadingParams GetDefaultReSTIRDIShadingParams() {
-    DI::ReSTIRDIShadingParams params;
+    DI::ReSTIRDIShadingParams params{};
     params.enable_denoiser_input_packing = 0;
     params.enable_final_visibility       = 1;
     params.final_visibility_max_age      = 4;
     params.final_visibility_max_distance = 16.f;
     params.reuse_final_visibility        = 1;
-    return params;
-}
-
-inline static DI::ReSTIRDIBufferIndices GetDefaultReSTIRDIBufferIndicesParams() {
-    DI::ReSTIRDIBufferIndices params;
-    std::memset(&params, 0, sizeof(DI::ReSTIRDIBufferIndices));
     return params;
 }
 
@@ -199,16 +177,8 @@ struct ImportanceSamplingContext {
     uint32 GetNeighborOffsetCnt() const {
         return restir_di_config.neighbor_offset_cnt;
     }
-    DI::RISBufferSegmentParams& GetLocalLightRISBufferParams() {
-        return local_light_ris_buffer_params;
-    }
-
     const DI::RISBufferSegmentParams& GetLocalLightRISBufferParams() const {
         return local_light_ris_buffer_params;
-    }
-
-    DI::RISBufferSegmentParams& GetEnvLightRISBufferParams() {
-        return env_light_ris_buffer_params;
     }
 
     const DI::RISBufferSegmentParams& GetEnvLightRISBufferParams() const {
@@ -242,7 +212,6 @@ struct ImportanceSamplingContext {
 
     void SetGridConfig(const GridConfig& _config) {
         grid_config = _config;
-        ComputeGridLightSlotCnt();
     }
 
     void SetReSTIRDIInitialSampleMode(uint32 _sample_mode) {
@@ -278,8 +247,13 @@ struct ImportanceSamplingContext {
         return grid_config;
     }
 
-    GridRuntimeConfig GetGridRuntimeConfig() const {
-        return grid_runtime_config;
+    uint32 GetGridLightSlotCount() const {
+        const auto& size = grid_config.grid_size;
+        return size.x * size.y * size.z * grid_config.GetLightsPerCell();
+    }
+
+    uint32 GetRISSlotCount() const {
+        return grid_params.common_params.ris_buffer_offset + GetGridLightSlotCount();
     }
 
     GridChangeableConfig GetGridChangeableConfig() const {
@@ -302,9 +276,6 @@ struct ImportanceSamplingContext {
     const DI::ReSTIRDIConfig& GetReSTIRDIConfig() const {
         return restir_di_config;
     }
-    const SimpleSegmentAllocator& GetSegmentAllocator() const {
-        return segment_allocator;
-    }
 
     uint32 GetFrameIdx() const {
         return frame_idx;
@@ -313,38 +284,28 @@ struct ImportanceSamplingContext {
     void TickFrame(uint32 _frame_idx);
 
 private:
-    void ComputeGridLightSlotCnt();
     void UpdateReSTIRDIBufferIndices();
-    void AdvanceFrameIdx(uint32 _frame_idx);
 
 private:
     DI::ReSTIRDIInitialSampleParams    di_initial_sample_params;
     DI::ReSTIRDITemporalResampleParams di_temporal_resample_params;
     DI::ReSTIRDISpatialResampleParams  di_spatial_resample_settings;
     DI::ReSTIRDIShadingParams          di_shading_params;
-    DI::ReSTIRDIBufferIndices          di_buffer_indices;
+    DI::ReSTIRDIBufferIndices          di_buffer_indices{};
 
     DI::ReSTIRDIConfig        restir_di_config;
-    DI::ReSTIRDIRuntimeConfig restir_di_runtime_config;
+    DI::ReSTIRDIRuntimeConfig restir_di_runtime_config{};
 
     DI::RISBufferSegmentParams local_light_ris_buffer_params;
     DI::RISBufferSegmentParams env_light_ris_buffer_params;
     DI::LightBufferParams      light_buffer_params;
 
     GridConfig           grid_config;
-    GridRuntimeConfig    grid_runtime_config;
     GridChangeableConfig grid_changeable_config;
 
-    Grid::Params grid_params;
-
-    SimpleSegmentAllocator segment_allocator;
-
-    uint32 grid_cell_offset = 0;
+    Grid::Params grid_params{};
 
     uint32 frame_idx = 0;
-
-    uint32 di_last_frame_output_reservoir    = 0;
-    uint32 di_current_frame_output_reservoir = 0;
 };
 
 } // namespace Moer::Render

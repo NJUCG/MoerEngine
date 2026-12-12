@@ -457,50 +457,46 @@ uint32 VulkanBindlessArray::WriteDescriptorUpdate(
 
 UniquePtr<Command> VulkanBindlessArray::CreateUpdateCommand() {
     std::unique_lock lock(slot_mutex);
-    const uint64 texture_stride = descriptor_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
-    const uint64 buffer_stride = descriptor_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
     const auto [array_count, texture_count, buffer_count] = SnapshotPendingUpdates();
+    const bool upload_descriptors = device->GetDescriptorMode() != VulkanDescriptorMode::Sets;
+    const auto texture_stride = descriptor_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    const auto buffer_stride  = descriptor_heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
 
-    Array<std::pair<uint32, uint32>> array_indices(array_count);
-    Array<std::pair<uint32, uint32>> texture_indices(texture_count);
-    Array<std::pair<uint32, uint32>> buffer_indices(buffer_count);
-    Array<byte> array_data(array_count * sizeof(uint32));
-    Array<byte> texture_data(texture_count * texture_stride);
-    Array<byte> buffer_data(buffer_count * buffer_stride);
+    using TableUpload = UpdateBindlessArrayCmd::TableUpload;
+    TableUpload index_table(array_count, sizeof(uint32));
+    TableUpload textures(upload_descriptors ? texture_count : 0, texture_stride);
+    TableUpload buffers(upload_descriptors ? buffer_count : 0, buffer_stride);
     uint32 array_index = 0, texture_index = 0, buffer_index = 0;
 
-    // Index entries remain relative to their descriptor binding's byte offset.
+    // Even in sets mode, publish the index table after writing the native sets.
     for (const UpdateCmd& update : update_cmds) {
         std::visit([&](const auto& command) {
-            if constexpr (std::is_same_v<std::decay_t<decltype(command)>, TextureUpdateInfo> || std::is_same_v<std::decay_t<decltype(command)>, BufferUpdateInfo>) {
+            using T = std::decay_t<decltype(command)>;
+            if constexpr (std::is_same_v<T, TextureUpdateInfo> || std::is_same_v<T, BufferUpdateInfo>) {
                 if (command.free) {
                     return;
                 }
-                constexpr bool texture = std::is_same_v<std::decay_t<decltype(command)>, TextureUpdateInfo>;
-                auto& data = texture ? texture_data : buffer_data;
-                auto& indices = texture ? texture_indices : buffer_indices;
-                auto& index = texture ? texture_index : buffer_index;
-                const uint64 stride = texture ? texture_stride : buffer_stride;
-                const uint32 handle = WriteDescriptorUpdate(command, std::span<byte>(data).subspan(index * stride, stride));
-                std::memcpy(array_data.data() + array_index * sizeof(uint32), &handle, sizeof(handle));
-                array_indices[array_index] = {array_index, command.array_idx};
-                indices[index] = {index, command.slot};
+                std::span<byte> descriptor;
+                if (upload_descriptors) {
+                    constexpr bool texture = std::is_same_v<T, TextureUpdateInfo>;
+                    auto&          table   = texture ? textures : buffers;
+                    auto&          index   = texture ? texture_index : buffer_index;
+                    const uint64   stride  = texture ? texture_stride : buffer_stride;
+                    descriptor          = std::span{table.data}.subspan(index * stride, stride);
+                    table.indices[index] = {index, command.slot};
+                    ++index;
+                }
+                const uint32 handle = WriteDescriptorUpdate(command, descriptor);
+                std::memcpy(index_table.data.data() + array_index * sizeof(uint32), &handle, sizeof(handle));
+                index_table.indices[array_index] = {array_index, command.array_idx};
                 ++array_index;
-                ++index;
             }
         }, update);
     }
-    if (device->GetDescriptorMode() == VulkanDescriptorMode::Sets) {
-        texture_indices.clear();
-        texture_data.clear();
-        buffer_indices.clear();
-        buffer_data.clear();
-    }
-    pending_slot_to_update_index.clear();
     auto command = MakeUnique<UpdateBindlessArrayCmd>(
-        this, std::move(update_cmds), std::move(array_data), std::move(array_indices),
-        std::move(buffer_data), std::move(buffer_indices), std::move(texture_data), std::move(texture_indices)
+        this, std::move(update_cmds), std::move(index_table), std::move(textures), std::move(buffers)
     );
+    pending_slot_to_update_index.clear();
     update_cmds.clear();
     return command;
 }

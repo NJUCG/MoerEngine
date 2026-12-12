@@ -95,11 +95,6 @@ public:
         GraphResources resources
     );
 
-    void Process(RasterContext& context, const Camera& scene_camera, const Camera& main_camera) {
-        const RecordParameters parameters = Prepare(context, scene_camera, main_camera);
-        Record(context.cmd_list, parameters);
-    }
-
 private:
     CameraGizmoPipeline m_pipeline;
 };

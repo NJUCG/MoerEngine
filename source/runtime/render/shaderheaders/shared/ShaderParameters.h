@@ -179,16 +179,11 @@ struct RaytracingBindlessHandles {
     uint gbuffer_prev_diffuse_albedo;
     uint gbuffer_prev_specular_roughness;
 
-    uint restir_prev_luminance;
+    uint padding0; // Keep the existing ResampleConstants offsets for cached shaders.
     uint motion;
     uint denoiser_normal_roughness;
 
-    // // deprecated gpu scene
-    // uint geom_data;
-    // uint instance_data;
-    // uint material_data;
-
-    // gpu scene (FIXME: 删除不要的hdl)
+    // GPU scene
     uint light_buf_hdl;
     uint material_buf_hdl;
 
@@ -210,7 +205,7 @@ struct RaytracingBindlessHandles {
     uint poly_light_data;
     uint light_index;
 
-    uint restir_luminance;
+    uint padding1;
     uint primitive_to_light;
     uint local_light_pdf;
     uint env_pdf;

@@ -811,7 +811,7 @@ public:
         info(_info),
         RHIResource(RRT_RAYTRACING_GEOMETRY) {}
 
-    RaytracingGeometryInfo GetInfo() const {
+    const RaytracingGeometryInfo& GetInfo() const {
         return info;
     }
     virtual Buffer* GetUnderlyingBuffer() const {

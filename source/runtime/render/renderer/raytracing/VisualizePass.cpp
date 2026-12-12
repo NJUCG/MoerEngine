@@ -104,21 +104,6 @@ void VisualizePass::RecordVisualize(
         .Dispatch(command.dispatch_groups, "Visualize");
 }
 
-void VisualizePass::Process(
-    CommandList&           cmd_list,
-    RTContext&             rt_ctx,
-    const VisualizeConfig& config
-) {
-    const PreparedCommand command   = Prepare(rt_ctx, config);
-    const RecordResources resources = CaptureResources(rt_ctx);
-    const auto            owner     = recording_owner;
-
-    cmd_list.PushScopeWithTimeScope("VisualizePass");
-    RecordConstantsUpload(cmd_list, *owner, command);
-    RecordVisualize(cmd_list, *owner, command, resources);
-    cmd_list.PopScopeWithTimeScope();
-}
-
 bool VisualizePass::AddPasses(
     RenderGraph&                 graph,
     const RTGraphFrameResources& graph_resources,

@@ -1,39 +1,22 @@
 #ifndef MOERENGINE_RENDER_THREAD_H
 #define MOERENGINE_RENDER_THREAD_H
-#include "API_Macro.h"
 #include "Core.h"
 #include "RenderAPI.h"
 #include "misc/STL.h"
 #include "misc/Types.h"
+#include "taskgraph/Event.h"
 #include <functional>
 #include <optional>
 #include <type_traits>
 #include <utility>
-class Runnable;
-class RunnableThread;
+
 namespace Moer {
-class RenderThread;
-extern Runnable*       g_render_thread_runnable;
-extern RunnableThread* g_render_thread;
-extern void RENDER_API StartRenderThread();
-
-extern void RENDER_API StopRenderThread();
-
-extern void RENDER_API ShutDownRenderThread();
-
-extern void RENDER_API RestartRenderThread();
-
-//
-extern void RENDER_API SuspendRenderThread(bool _restart_later = true);
-
-extern void RENDER_API ResumeRenderThread(bool _promised_restart_before = true);
-
-extern bool RENDER_API IsRenderThreadRunning();
 
 template<typename Function>
 class RenderThreadServiceTask {
 public:
-    explicit RenderThreadServiceTask(Function&& function) : m_function(std::move(function)) {}
+    explicit RenderThreadServiceTask(Function&& function) :
+        m_function(std::move(function)) {}
 
     static EThread::Type GetPreferredThread() {
         return EThread::ERenderThread;
@@ -56,17 +39,17 @@ struct RenderFrameFence {
     }
 };
 
-class RENDER_API RenderThreadService {
+class RENDER_API RenderThreadService final : private Runnable {
 public:
     ~RenderThreadService();
 
     void Start();
-    void Stop();
+    void Stop() override;
 
     template<typename Function>
         requires std::is_invocable_v<std::decay_t<Function>&>
     GraphEventRef Enqueue(Function&& task) {
-        assert(running && "Cannot enqueue work before the render thread starts.");
+        assert(m_thread && "Cannot enqueue work before the render thread starts.");
         assert(IsCurrentlyGameThread() && "RenderThreadService is submitted by the game thread.");
 
         using StoredFunction = std::decay_t<Function>;
@@ -91,14 +74,17 @@ public:
         Wait(event);
     }
 
-    void Flush();
-
-    bool IsRunning() const {
-        return running;
+private:
+    // The game thread owns the worker and waits for render-thread registration.
+    void        Init() override;
+    uint32      Run() override;
+    void        Exit() override;
+    ThreadIndex GetIndex() override {
+        return EThread::ERenderThread;
     }
 
-private:
-    bool running = false;
+    EventRef                  m_ready;
+    UniquePtr<RunnableThread> m_thread;
 };
 
 template<typename Feedback>
@@ -115,9 +101,9 @@ public:
     template<typename Function>
         requires std::is_invocable_r_v<Feedback, std::decay_t<Function>&>
     void Submit(uint64 frame_id, Function&& render_frame) {
-        auto feedback = MakeShared<std::optional<Feedback>>();
+        auto feedback        = MakeShared<std::optional<Feedback>>();
         using StoredFunction = std::decay_t<Function>;
-        auto fence = service.EnqueueFrame(
+        auto fence           = service.EnqueueFrame(
             frame_id,
             [feedback,
              render_frame = StoredFunction(std::forward<Function>(render_frame))]() mutable {
@@ -154,7 +140,7 @@ public:
 
 private:
     struct PendingFrame {
-        RenderFrameFence                  fence{};
+        RenderFrameFence                   fence{};
         SharedPtr<std::optional<Feedback>> feedback;
     };
 
@@ -174,32 +160,12 @@ private:
         std::invoke(apply_feedback, std::move(feedback));
     }
 
-    RenderThreadService& service;
+    RenderThreadService&  service;
     uint32                max_frame_lag = 0;
     DEQueue<PendingFrame> pending_frames;
 };
 
 RENDER_API void RunRenderThreadControlAndWait(std::function<void()> task);
-
-class RENDER_API ScopedResumeRenderThread {
-public:
-    ScopedResumeRenderThread();
-    ~ScopedResumeRenderThread();
-};
-
-class RENDER_API RenderThreadFence {
-public:
-    RenderThreadFence() {}
-
-    void BeginFence();
-
-    bool IsFenceComplete();
-
-    void Wait();
-
-private:
-    GraphEventRef complete_event;
-};
 
 } // namespace Moer
 

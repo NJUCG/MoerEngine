@@ -110,7 +110,8 @@ source/
           d3d12/                   #   D3D12 backend (partial)
       shader/
         ShaderPipeline.h         # ★ Pipeline class macros (DEFINE_SHADER_CONSTANT, etc.)
-        ShaderCompiler.cpp/h     #   DXC invocation, SPIR-V generation
+        ShaderCompiler.h          #   Shader compiler entry points
+        DXC/DirectXShaderCompiler.cpp # DXC invocation, SPIR-V generation
         ShaderManager.cpp        #   PSO caching, hot-reload
       shaderheaders/shared/      # ★ C++/HLSL SHARED HEADERS (dual-language via #ifdef __cplusplus)
         raster/

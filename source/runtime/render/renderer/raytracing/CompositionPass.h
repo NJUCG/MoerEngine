@@ -81,7 +81,6 @@ public:
         class ShaderManager& manager,
         BindlessArrayRef     bindless_array
     );
-    void Process(class CommandList& cmd_list, RTContext& rt_ctx);
     bool AddPasses(
         RenderGraph&                 graph,
         const RTGraphFrameResources& graph_resources,

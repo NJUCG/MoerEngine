@@ -8,77 +8,52 @@
 
 namespace Moer::Render {
 ImportanceSamplingContext::ImportanceSamplingContext(const ImportanceSamplingParams& _param) :
-    restir_di_config{},
+    di_initial_sample_params(GetDefaultReSTIRDIInitialSampleParams()),
+    di_temporal_resample_params(GetDefaultReSTIRDIResampleParams()),
+    di_spatial_resample_settings(GetDefaultReSTIRDISpatialResampleParams()),
+    di_shading_params(GetDefaultReSTIRDIShadingParams()),
     local_light_ris_buffer_params{},
     env_light_ris_buffer_params{},
     light_buffer_params{},
-    grid_config{},
-    grid_runtime_config{},
-    grid_changeable_config{},
-    segment_allocator{},
-    di_initial_sample_params{} {
+    grid_config(_param.grid_config) {
 
-    local_light_ris_buffer_params.buffer_offset = segment_allocator.Allocate(
-        _param.local_light_ris_buffer_segment_params.tile_size *
-        _param.local_light_ris_buffer_segment_params.tile_count
-    );
-    local_light_ris_buffer_params.tile_size = _param.local_light_ris_buffer_segment_params.tile_size;
-    local_light_ris_buffer_params.tile_cnt  = _param.local_light_ris_buffer_segment_params.tile_count;
-
-    env_light_ris_buffer_params.buffer_offset = segment_allocator.Allocate(
-        _param.env_light_ris_buffer_segment_params.tile_size *
-        _param.env_light_ris_buffer_segment_params.tile_count
-    );
-    env_light_ris_buffer_params.tile_size = _param.env_light_ris_buffer_segment_params.tile_size;
-    env_light_ris_buffer_params.tile_cnt  = _param.env_light_ris_buffer_segment_params.tile_count;
-
-    grid_config = _param.grid_config;
+    // The grid is the last RIS segment. Only its length can change after initialization.
+    const auto& local = _param.local_light_ris_buffer_segment_params;
+    const auto& env   = _param.env_light_ris_buffer_segment_params;
+    const uint32 env_offset = local.tile_size * local.tile_count;
+    local_light_ris_buffer_params = {0, local.tile_size, local.tile_count, 0};
+    env_light_ris_buffer_params   = {env_offset, env.tile_size, env.tile_count, 0};
+    grid_params.common_params.ris_buffer_offset = env_offset + env.tile_size * env.tile_count;
 
     restir_di_config.render_width        = _param.render_size.x;
     restir_di_config.render_height       = _param.render_size.y;
     restir_di_config.neighbor_offset_cnt = _param.neighbor_offset_cnt;
 
-    {
-        di_initial_sample_params     = GetDefaultReSTIRDIInitialSampleParams();
-        di_temporal_resample_params  = GetDefaultReSTIRDIResampleParams();
-        di_spatial_resample_settings = GetDefaultReSTIRDISpatialResampleParams();
-        di_shading_params            = GetDefaultReSTIRDIShadingParams();
-        di_buffer_indices            = GetDefaultReSTIRDIBufferIndicesParams();
+    const uint32 render_block_width =
+        (restir_di_config.render_width + s_di_reservoir_block_size - 1) / s_di_reservoir_block_size;
+    const uint32 render_block_height =
+        (restir_di_config.render_height + s_di_reservoir_block_size - 1) / s_di_reservoir_block_size;
 
-        uint32 render_block_width =
-            (restir_di_config.render_width + s_di_reservoir_block_size - 1) / s_di_reservoir_block_size;
-        uint32 render_block_height =
-            (restir_di_config.render_height + s_di_reservoir_block_size - 1) / s_di_reservoir_block_size;
+    auto& reservoir = restir_di_runtime_config.reservoir_buffer_params;
+    reservoir.block_row_pitch   = render_block_width * s_di_reservoir_block_size * s_di_reservoir_block_size;
+    reservoir.block_array_pitch = reservoir.block_row_pitch * render_block_height;
+    restir_di_runtime_config.common_params.neighbor_offset_mask = _param.neighbor_offset_cnt - 1;
 
-        restir_di_runtime_config.reservoir_buffer_params.block_row_pitch =
-            render_block_width * (s_di_reservoir_block_size * s_di_reservoir_block_size);
-        restir_di_runtime_config.reservoir_buffer_params.block_array_pitch =
-            restir_di_runtime_config.reservoir_buffer_params.block_row_pitch * render_block_height;
-        restir_di_runtime_config.common_params.neighbor_offset_mask = _param.neighbor_offset_cnt - 1;
-    }
-
-    ComputeGridLightSlotCnt();
-    // 网格使用本地光源与环境光 RIS 区段之后的一段持久区间。
-    grid_cell_offset = segment_allocator.Allocate(grid_runtime_config.num_light_slot);
-}
-void ImportanceSamplingContext::ComputeGridLightSlotCnt() {
-    grid_runtime_config.num_light_slot = grid_config.grid_size.x * grid_config.grid_size.y *
-                                         grid_config.grid_size.z * grid_config.GetLightsPerCell();
+    SetChangeableGridConfig({});
 }
 
 void ImportanceSamplingContext::UpdateReSTIRDIBufferIndices() {
+    const uint32 previous = di_buffer_indices.shading_input_buff_idx;
+    const uint32 initial  = (previous + 1) % s_num_restirdi_reservoir_buffer;
+    const uint32 spatial  = (initial + 1) % s_num_restirdi_reservoir_buffer;
 
-    di_buffer_indices.initial_sample_output_buff_idx =
-        (di_last_frame_output_reservoir + 1) % s_num_restirdi_reservoir_buffer;
-    di_buffer_indices.temperal_resample_input_buff_idx = di_last_frame_output_reservoir;
-
-    di_buffer_indices.temperal_resample_output_buff_idx =
-        (di_buffer_indices.temperal_resample_input_buff_idx + 1) % s_num_restirdi_reservoir_buffer;
-    di_buffer_indices.spatial_resample_input_buff_idx = di_buffer_indices.temperal_resample_output_buff_idx;
-    di_buffer_indices.spatial_resample_output_buff_idx =
-        (di_buffer_indices.spatial_resample_input_buff_idx + 1) % s_num_restirdi_reservoir_buffer;
-    di_buffer_indices.shading_input_buff_idx = di_buffer_indices.spatial_resample_output_buff_idx;
-    di_current_frame_output_reservoir        = di_buffer_indices.shading_input_buff_idx;
+    // Temporal resampling updates the initial slice in place. Spatial also reads it on a cold frame.
+    di_buffer_indices.initial_sample_output_buff_idx    = initial;
+    di_buffer_indices.temperal_resample_input_buff_idx  = previous;
+    di_buffer_indices.temperal_resample_output_buff_idx = initial;
+    di_buffer_indices.spatial_resample_input_buff_idx   = initial;
+    di_buffer_indices.spatial_resample_output_buff_idx  = spatial;
+    di_buffer_indices.shading_input_buff_idx            = spatial;
 }
 
 DI::LightBufferParams ImportanceSamplingContext::BuildLightBufferParams(
@@ -110,47 +85,19 @@ void ImportanceSamplingContext::SetLightBufferParams(
     ));
 }
 
-void ImportanceSamplingContext::AdvanceFrameIdx(uint32 _frame_idx) {
-
-    //ReSTIR DI
-    {
-        frame_idx                                 = _frame_idx;
-        di_last_frame_output_reservoir            = di_current_frame_output_reservoir;
-        di_temporal_resample_params.random_number = JenkinsHash(frame_idx);
-        UpdateReSTIRDIBufferIndices();
-
-        di_initial_sample_params.env_map_is = light_buffer_params.env_light.light_cnt;
-        grid_params.grid_params.cell_x      = grid_config.grid_size.x;
-        grid_params.grid_params.cell_y      = grid_config.grid_size.y;
-        grid_params.grid_params.cell_z      = grid_config.grid_size.z;
-
-        grid_params.common_params.center_x          = grid_changeable_config.center.x;
-        grid_params.common_params.center_y          = grid_changeable_config.center.y;
-        grid_params.common_params.center_z          = grid_changeable_config.center.z;
-        grid_params.common_params.cell_size         = grid_changeable_config.cell_size;
-        grid_params.common_params.jitter            = grid_changeable_config.grid_jitter;
-        grid_params.common_params.num_build_samples = grid_changeable_config.num_grid_build_samples;
-        grid_params.common_params.lights_per_cell   = grid_config.GetLightsPerCell();
-        grid_params.common_params.local_light_sampling_fallback_mode = s_di_local_light_sample_mode_power_ris;
-        grid_params.common_params.local_light_sample_mode            = grid_config.grid_mode;
-        grid_params.common_params.ris_buffer_offset                  = grid_cell_offset;
-    }
-}
-
 void ImportanceSamplingContext::TickFrame(uint32 _frame_idx) {
-    AdvanceFrameIdx(_frame_idx);
-}
+    frame_idx                                 = _frame_idx;
+    di_temporal_resample_params.random_number = JenkinsHash(frame_idx);
+    UpdateReSTIRDIBufferIndices();
 
-SimpleSegmentAllocator::SimpleSegmentAllocator() : total_element_count(0) {}
+    di_initial_sample_params.env_map_is = light_buffer_params.env_light.light_cnt;
+    grid_params.grid_params.cell_x      = grid_config.grid_size.x;
+    grid_params.grid_params.cell_y      = grid_config.grid_size.y;
+    grid_params.grid_params.cell_z      = grid_config.grid_size.z;
 
-uint32 SimpleSegmentAllocator::Allocate(uint32 _size_elements) {
-    const uint32 offset = total_element_count;
-    total_element_count += _size_elements;
-    return offset;
-}
-
-uint32 SimpleSegmentAllocator::GetTotalSize() const {
-    return total_element_count;
+    grid_params.common_params.lights_per_cell = grid_config.GetLightsPerCell();
+    grid_params.common_params.local_light_sampling_fallback_mode = s_di_local_light_sample_mode_power_ris;
+    grid_params.common_params.local_light_sample_mode            = grid_config.grid_mode;
 }
 
 } // namespace Moer::Render

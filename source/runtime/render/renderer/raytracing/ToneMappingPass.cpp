@@ -160,18 +160,6 @@ ToneMappingPass::PreparedCommand ToneMappingPass::Prepare(
     return command;
 }
 
-ToneMappingPass::RecordResources ToneMappingPass::CaptureResources(
-    TextureRef source_texture,
-    TextureRef target_texture
-) const {
-    TextureRef lut = color_lut ? color_lut : source_texture;
-    return RecordResources{
-        .source    = std::move(source_texture),
-        .target    = std::move(target_texture),
-        .color_lut = std::move(lut)
-    };
-}
-
 void ToneMappingPass::RecordConstantsUpload(
     CommandList&           cmd_list,
     const RecordingOwner&  owner,
@@ -267,62 +255,26 @@ void ToneMappingPass::RecordRender(
         );
 }
 
-void ToneMappingPass::Process(
-    CommandList& cmd_list,
-    Params       params,
-    TextureRef   source_texture,
-    TextureRef   target_texture
-) {
-    const PreparedCommand command =
-        Prepare(params, source_texture);
-    const RecordResources resources =
-        CaptureResources(
-            std::move(source_texture),
-            std::move(target_texture)
-        );
-    const auto owner = recording_owner;
-
-    cmd_list.PushScopeWithTimeScope("ToneMappingPass");
-    RecordConstantsUpload(cmd_list, *owner, command);
-    if (command.reset_exposure) {
-        RecordResetExposure(cmd_list, *owner);
-    }
-    RecordResetHistogram(cmd_list, *owner);
-    RecordHistogram(cmd_list, *owner, command, resources);
-    RecordExposure(cmd_list, *owner);
-    RecordRender(cmd_list, *owner, resources);
-    cmd_list.PopScopeWithTimeScope();
-}
-
 bool ToneMappingPass::AddPasses(
     RenderGraph&                 graph,
     const RTGraphFrameResources& graph_resources,
-    const RTContext&             rt_ctx,
-    Params                       params,
-    TextureRef                   source_texture,
-    TextureRef                   target_texture
+    const FrameResources&        frame,
+    Params                       params
 ) {
     const auto owner = recording_owner;
-    if (!owner || !owner->constants || !owner->histogram ||
-        !owner->exposure || !source_texture || !target_texture ||
-        source_texture->GetExtent() != target_texture->GetExtent() ||
-        source_texture.Get() != rt_ctx.frame_rt.resolved_color.Get() ||
-        target_texture.Get() != rt_ctx.frame_rt.ldr_color.Get() ||
-        !graph_resources.resolved_color.IsValid() ||
-        !graph_resources.ldr_color.IsValid()) {
+    if (!owner || !owner->constants || !owner->histogram || !owner->exposure ||
+        !frame.resolved_color || !frame.ldr_color ||
+        frame.resolved_color->GetExtent() != frame.ldr_color->GetExtent() ||
+        !graph_resources.resolved_color.IsValid() || !graph_resources.ldr_color.IsValid()) {
         return false;
     }
 
-    const PreparedCommand command =
-        Prepare(params, source_texture);
-    const RecordResources resources =
-        CaptureResources(
-            std::move(source_texture),
-            std::move(target_texture)
-        );
-    if (!resources.source || !resources.target || !resources.color_lut) {
-        return false;
-    }
+    const PreparedCommand command = Prepare(params, frame.resolved_color);
+    const RecordResources resources{
+        .source    = frame.resolved_color,
+        .target    = frame.ldr_color,
+        .color_lut = color_lut ? color_lut : frame.resolved_color,
+    };
 
     const auto constants = ImportRTGraphBuffer(
         graph,

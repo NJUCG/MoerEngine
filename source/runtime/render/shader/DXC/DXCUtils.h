@@ -10,8 +10,6 @@
 
 RENDER_API ERHIPipelineStageFlags ToPipelineStageFlag(spv::ExecutionModel _stage);
 
-EShaderParameterType BindingTypeToParameterType(EShaderBindingBaseType _type);
-
 EPixelFormat ToPixelFormat(spv::ImageFormat _format);
 RENDER_API std::wstring GetPlatform(EShaderType _type, EShaderPlatform _platform);
 

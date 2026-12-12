@@ -21,8 +21,6 @@
 #include "rhi/RHICommon.h"
 #include "rhi/RHIResource.h"
 #include "rhi/RHIPipelineState.h"
-#include "shader/Shader.h"
-#include "shader/ShaderParameterMacros.h"
 #include "shader/ShaderPipeline.h"
 #include "shader/ShaderResourceManager.h"
 
@@ -323,7 +321,7 @@ static uint32 UploadFontAtlasAndCreatePipelines(
          _height,
          font_pixels = std::move(_font_pixels),
          &font_texture_handle]() mutable {
-            assert(!IsRenderThreadRunning() || IsCurrentlyRenderThread());
+            assert(!IsRenderThreadInitialized() || IsCurrentlyRenderThread());
 
             auto& device            = _backend.device;
             _backend.bindless_array = device.CreateBindlessArray();
@@ -1025,7 +1023,7 @@ bool CreateOrResizeViewportResources(
     uint32                                       _viewport_index
 ) {
     assert(_resources);
-    assert(!IsRenderThreadRunning() || IsCurrentlyRenderThread());
+    assert(!IsRenderThreadInitialized() || IsCurrentlyRenderThread());
     if (!_surface_info.IsValid() || !_window_frame.IsDrawable() ||
         _surface_info.GetIdentity() != _window_frame.surface_identity) {
         return false;
@@ -1092,7 +1090,7 @@ void ReleaseViewportResources(
     if (!_resources) {
         return;
     }
-    assert(!IsRenderThreadRunning() || IsCurrentlyRenderThread());
+    assert(!IsRenderThreadInitialized() || IsCurrentlyRenderThread());
 
     if (_resources->presentation_surface) {
         _resources->presentation_surface->Release();

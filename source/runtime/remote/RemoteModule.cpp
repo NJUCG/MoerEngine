@@ -37,9 +37,10 @@ private:
 
 RemoteModule::RemoteModule(RemoteConfig config, RemoteSubmitScriptExecutionFn submit_fn) :
     m_config(std::move(config)),
-    m_submit_fn(std::move(submit_fn)) {
-    m_controller_bridge = MakeShared<RemoteModuleControllerBridge>(*this);
-    m_script_service    = MakeUnique<RemoteScriptService>(m_submit_fn, m_registry, m_event_hub);
+    m_controller_bridge(MakeShared<RemoteModuleControllerBridge>(*this)) {
+    if (submit_fn) {
+        m_script_service = MakeUnique<RemoteScriptService>(std::move(submit_fn), m_registry, m_event_hub);
+    }
 }
 
 RemoteModule::~RemoteModule() {
@@ -49,7 +50,7 @@ RemoteModule::~RemoteModule() {
 
 bool RemoteModule::SetEnabled(bool enabled) {
     if (!enabled) {
-        if (!m_config.enable && !m_running) {
+        if (!m_config.enable && !IsRunning()) {
             LOG_INFO("RemoteModule disable request ignored: already disabled.");
             return true;
         }
@@ -60,7 +61,7 @@ bool RemoteModule::SetEnabled(bool enabled) {
         return true;
     }
 
-    if (m_running) {
+    if (IsRunning()) {
         m_config.enable = true;
         LOG_INFO("RemoteModule enable request ignored: already enabled.");
         return true;
@@ -78,50 +79,32 @@ bool RemoteModule::SetEnabled(bool enabled) {
 }
 
 bool RemoteModule::Start() {
-    if (m_running) {
+    if (IsRunning()) {
         return true;
     }
 
-    if (!m_config.enable || !m_submit_fn) {
+    if (!m_config.enable || !m_script_service) {
         return false;
     }
 
-    m_http_server = MakeUnique<RemoteHttpServer>(m_config, *m_script_service, m_registry);
-    if (!m_http_server->Start()) {
-        m_http_server.reset();
-        m_running = false;
+    // Publish only a complete pair. Both destructors stop their transport on failure.
+    auto http = MakeUnique<RemoteHttpServer>(m_config, *m_script_service);
+    if (!http->Start()) {
+        return false;
+    }
+    auto ws = MakeUnique<RemoteWebSocketServer>(m_config, m_event_hub);
+    if (!ws->Start()) {
         return false;
     }
 
-    m_ws_server = MakeUnique<RemoteWebSocketServer>(m_config, m_event_hub);
-    if (!m_ws_server->Start()) {
-        m_ws_server.reset();
-        m_http_server->Stop();
-        m_http_server.reset();
-        m_running = false;
-        return false;
-    }
-
-    m_running = true;
+    m_http_server = std::move(http);
+    m_ws_server   = std::move(ws);
     return true;
 }
 
 void RemoteModule::Stop() {
-    if (!m_running && !m_http_server && !m_ws_server) {
-        return;
-    }
-
-    if (m_ws_server) {
-        m_ws_server->Stop();
-        m_ws_server.reset();
-    }
-
-    if (m_http_server) {
-        m_http_server->Stop();
-        m_http_server.reset();
-    }
-
-    m_running = false;
+    m_ws_server.reset();
+    m_http_server.reset();
 }
 
 bool RemoteModule::IsEnabled() const {
@@ -129,7 +112,7 @@ bool RemoteModule::IsEnabled() const {
 }
 
 bool RemoteModule::IsRunning() const {
-    return m_running;
+    return m_http_server && m_ws_server;
 }
 
 const RemoteConfig& RemoteModule::GetConfig() const {

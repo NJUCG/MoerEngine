@@ -20,19 +20,14 @@ namespace Moer::Render::Raytracing {
     DEFINE_SHADER_BUFFER(light_reservoirs);         \
     DEFINE_SHADER_TEX(rw_diffuse_lighting);         \
     DEFINE_SHADER_TEX(rw_specular_lighting);        \
-    DEFINE_SHADER_TEX(rw_temporal_sample_pos);      \
-    DEFINE_SHADER_TEX(rw_gradients);                \
-    DEFINE_SHADER_TEX(rw_restir_luminance);         \
-    DEFINE_SHADER_TEX(rw_diffuse_lighting_prev);    \
     DEFINE_SHADER_BUFFER(rw_ris_buffer);            \
     DEFINE_SHADER_BUFFER(rw_ris_light_data_buffer); \
     DEFINE_SHADER_BUFFER(neighbor_offset_buf);      \
     DEFINE_SHADER_BINDLESS_ARRAY(bdls)
 
-#define DI_SHADER_ARGS()                                                                                    \
-    tlas, prev_tlas, resample_params, light_reservoirs, rw_diffuse_lighting, rw_specular_lighting,          \
-        rw_temporal_sample_pos, rw_gradients, rw_restir_luminance, rw_diffuse_lighting_prev, rw_ris_buffer, \
-        rw_ris_light_data_buffer, neighbor_offset_buf, bdls
+#define DI_SHADER_ARGS()                                                                          \
+    tlas, prev_tlas, resample_params, light_reservoirs, rw_diffuse_lighting, rw_specular_lighting, \
+        rw_ris_buffer, rw_ris_light_data_buffer, neighbor_offset_buf, bdls
 
 class PresampleLightPipeline : public ComputePipeline {
 public:
@@ -129,10 +124,6 @@ public:
 
         TextureRef diffuse_lighting{};
         TextureRef specular_lighting{};
-        TextureRef temporal_sample_pos{};
-        TextureRef gradients{};
-        TextureRef restir_luminance{};
-        TextureRef prev_diffuse_lighting{};
         TextureRef local_light_pdf{};
         TextureRef env_pdf{};
         TextureRef env_map{};
@@ -142,12 +133,6 @@ public:
 
     LightingPass(class ShaderManager& manager, BindlessArrayRef bindless_array);
 
-    LocalLightSamplingDecision Process(
-        CommandList&                 cmd_list,
-        RTContext&                   rt_ctx,
-        const DI::LightBufferParams& light_buffer_params,
-        bool                         temporal_history_valid
-    );
     bool AddPasses(
         RenderGraph&                 graph,
         const RTGraphFrameResources& graph_resources,

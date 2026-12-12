@@ -127,7 +127,6 @@ bool RenderGraphCompiler::Compile() {
     resource_cells.clear();
     resource_cells.resize(graph.resources.size());
     resource_version_counts.assign(graph.resources.size(), 0);
-    resource_ever_written.assign(graph.resources.size(), false);
 
     if (!ValidateQueueTopology() || !NormalizeDeclarations() || !BuildAtomicCells() ||
         !BuildSemanticDependencies() || !BuildFinalBarriers() || !BuildExecutionOrder()) {
@@ -532,7 +531,7 @@ bool RenderGraphCompiler::BuildAtomicCells() {
                         if (mip_first == mip_end || layer_first == layer_end) {
                             continue;
                         }
-                        AtomicCell cell{&scratch_memory};
+                        AtomicCell cell{&scratch_memory, resource.imported};
                         cell.range       = RenderGraph::TextureRange{
                             .aspects     = aspect,
                             .mip_first   = mip_first,
@@ -540,8 +539,6 @@ bool RenderGraphCompiler::BuildAtomicCells() {
                             .layer_first = layer_first,
                             .layer_count = layer_end - layer_first
                         };
-                        cell.initialized = resource.imported;
-                        cell.version     = resource.imported ? 0 : RenderGraph::InvalidVersion;
                         cell.state       = resource.imported ? RenderGraph::ResourceState{RenderGraph::TextureAccessType::Unspecified} :
                                                                RenderGraph::ResourceState{RenderGraph::TextureBoundary::Undefined};
                         cell.state_known = !resource.imported;
@@ -575,22 +572,18 @@ bool RenderGraphCompiler::BuildAtomicCells() {
                 if (boundaries[index] == boundaries[index + 1]) {
                     continue;
                 }
-                AtomicCell cell{&scratch_memory};
+                AtomicCell cell{&scratch_memory, resource.imported};
                 cell.range       = RenderGraph::BufferRange{
                     .offset = boundaries[index], .size = boundaries[index + 1] - boundaries[index]
                 };
-                cell.initialized = resource.imported;
-                cell.version     = resource.imported ? 0 : RenderGraph::InvalidVersion;
                 cell.state       = resource.imported ? RenderGraph::ResourceState{RenderGraph::BufferAccessType::Unspecified} :
                                                        RenderGraph::ResourceState{RenderGraph::BufferBoundary::Undefined};
                 cell.state_known = !resource.imported;
                 cells.push_back(std::move(cell));
             }
         } else {
-            AtomicCell cell{&scratch_memory};
+            AtomicCell cell{&scratch_memory, resource.imported};
             cell.range       = RenderGraph::WholeResourceRange(resource.kind);
-            cell.initialized = resource.imported;
-            cell.version     = resource.imported ? 0 : RenderGraph::InvalidVersion;
             if (resource.kind == ResourceKind::Buffer) {
                 cell.state = resource.imported ? RenderGraph::ResourceState{RenderGraph::BufferAccessType::Unspecified} :
                                                  RenderGraph::ResourceState{RenderGraph::BufferBoundary::Undefined};
@@ -617,17 +610,16 @@ bool RenderGraphCompiler::BuildAtomicCells() {
                      cell.last_mode != initial.boundary_access)) {
                     return Fail("overlapping initial states conflict on resource '" + resource.name + "'");
                 }
-                cell.state                       = initial.state;
-                cell.state_known                 = true;
-                cell.initialized                 = !RenderGraph::IsUndefined(initial.state);
-                if (!cell.initialized) {
+                cell.state       = initial.state;
+                cell.state_known = true;
+                if (RenderGraph::IsUndefined(initial.state)) {
                     cell.version = RenderGraph::InvalidVersion;
                 }
-                cell.last_domain                 = RenderGraph::ExecutionDomain{
+                cell.last_domain = RenderGraph::ExecutionDomain{
                     initial.queue, RenderGraph::GpuWorkType::None
                 };
-                cell.last_mode                    = initial.boundary_access;
-                cell.has_explicit_initial_state  = true;
+                cell.last_mode                  = initial.boundary_access;
+                cell.has_explicit_initial_state = true;
             }
             if (!matched) {
                 return Fail("initial state did not map to a compiler interval on resource '" +
@@ -728,15 +720,28 @@ bool RenderGraphCompiler::BuildSemanticDependencies() {
                                       src_queue.family_id != dst_queue.family_id;
                 }
 
+                using Reason = RenderGraph::EdgeReasonKind;
+                const auto add_dependency = [&](uint32 source, Reason kind, uint32 result_version) {
+                    AddEdge(source, pass_index, [&] {
+                        return RenderGraph::CompiledEdgeReason{
+                            .kind           = kind,
+                            .resource       = resource_handle,
+                            .range          = cell.range,
+                            .input_version  = input_version,
+                            .output_version = result_version
+                        };
+                    });
+                };
+                const auto last_writer = cell.last_writer_source.pass.pass_id;
                 std::vector<RenderGraph::CompiledBarrierSource> barrier_sources{};
                 // Each pass/cell is merged once. Readers have distinct pass identities,
                 // and the last writer is never also a reader. Tokens need only hazard
                 // edges, so they do not build a physical barrier source frontier.
                 if (physical_resource) {
-                    const size_t source_count = (cell.last_writer != RenderGraph::InvalidIndex ? 1 : 0) +
+                    const size_t source_count = (last_writer != RenderGraph::InvalidIndex ? 1 : 0) +
                         ((usage.write || state_transition || queue_ownership) ? cell.readers.size() : 0);
                     barrier_sources.reserve(source_count);
-                    if (cell.last_writer != RenderGraph::InvalidIndex) {
+                    if (last_writer != RenderGraph::InvalidIndex) {
                         barrier_sources.push_back(cell.last_writer_source);
                     }
                     if (usage.write) {
@@ -776,74 +781,21 @@ bool RenderGraphCompiler::BuildSemanticDependencies() {
                     }
                     for (const auto& source : barrier_sources) {
                         if (state_transition) {
-                            AddEdge(
-                                source.pass.pass_id,
-                                pass_index,
-                                [&] {
-                                    return RenderGraph::CompiledEdgeReason{
-                                        .kind           = RenderGraph::EdgeReasonKind::StateTransition,
-                                        .resource       = resource_handle,
-                                        .range          = cell.range,
-                                        .input_version  = cell.version,
-                                        .output_version = cell.version
-                                    };
-                                }
-                            );
+                            add_dependency(source.pass.pass_id, Reason::StateTransition, input_version);
                         }
                         if (queue_ownership) {
-                            AddEdge(
-                                source.pass.pass_id,
-                                pass_index,
-                                [&] {
-                                    return RenderGraph::CompiledEdgeReason{
-                                        .kind           = RenderGraph::EdgeReasonKind::QueueOwnership,
-                                        .resource       = resource_handle,
-                                        .range          = cell.range,
-                                        .input_version  = cell.version,
-                                        .output_version = cell.version
-                                    };
-                                }
-                            );
+                            add_dependency(source.pass.pass_id, Reason::QueueOwnership, input_version);
                         }
                     }
-                }
-
-                if (physical_resource && !state_transition && !queue_ownership &&
-                    cell.availability_established_pass != RenderGraph::InvalidIndex &&
-                    cell.availability_established_pass != pass_index) {
-                    AddEdge(
-                        cell.availability_established_pass,
-                        pass_index,
-                        [&] {
-                            return RenderGraph::CompiledEdgeReason{
-                                .kind           = RenderGraph::EdgeReasonKind::StateTransition,
-                                .resource       = resource_handle,
-                                .range          = cell.range,
-                                .input_version  = cell.version,
-                                .output_version = cell.version
-                            };
-                        }
-                    );
-                }
-                if (!state_transition && !queue_ownership &&
-                    cell.ownership_established_pass != RenderGraph::InvalidIndex &&
-                    cell.ownership_established_pass != pass_index) {
-                    const auto& established_pass = graph.passes[cell.ownership_established_pass];
-                    if (graph.queue_topology.Resolve(established_pass.domain.queue).native_queue_id !=
-                        graph.queue_topology.Resolve(pass.domain.queue).native_queue_id) {
-                        AddEdge(
-                            cell.ownership_established_pass,
-                            pass_index,
-                            [&] {
-                                return RenderGraph::CompiledEdgeReason{
-                                    .kind           = RenderGraph::EdgeReasonKind::QueueOwnership,
-                                    .resource       = resource_handle,
-                                    .range          = cell.range,
-                                    .input_version  = cell.version,
-                                    .output_version = cell.version
-                                };
-                            }
-                        );
+                } else if (const auto established = cell.availability_established_pass;
+                           established != RenderGraph::InvalidIndex && established != pass_index) {
+                    add_dependency(established, Reason::StateTransition, input_version);
+                    // For exclusive resources the pass that established visibility also
+                    // established ownership. Sibling native queues must wait on it.
+                    if (IsExclusive(resource) &&
+                        graph.queue_topology.Resolve(graph.passes[established].domain.queue).native_queue_id !=
+                            graph.queue_topology.Resolve(pass.domain.queue).native_queue_id) {
+                        add_dependency(established, Reason::QueueOwnership, input_version);
                     }
                 }
 
@@ -873,71 +825,33 @@ bool RenderGraphCompiler::BuildSemanticDependencies() {
                 }
 
                 if (usage.read) {
-                    if (!cell.initialized) {
+                    if (!cell.IsInitialized()) {
                         return Fail(
                             "transient resource '" + graph.resources[resource_index].name +
                             "' is read before its first producer in pass '" + pass.name + "'"
                         );
                     }
-                    if (cell.last_writer != RenderGraph::InvalidIndex) {
-                        AddEdge(
-                            cell.last_writer,
-                            pass_index,
-                            [&] {
-                                return RenderGraph::CompiledEdgeReason{
-                                    .kind           = RenderGraph::EdgeReasonKind::ReadAfterWrite,
-                                    .resource       = resource_handle,
-                                    .range          = cell.range,
-                                    .input_version  = cell.version,
-                                    .output_version = cell.version
-                                };
-                            }
-                        );
+                    if (last_writer != RenderGraph::InvalidIndex) {
+                        add_dependency(last_writer, Reason::ReadAfterWrite, input_version);
                     }
                 }
 
+                const RenderGraph::CompiledBarrierSource current_source{
+                    .pass   = RenderGraph::PassHandle{pass_index, graph.graph_id},
+                    .state  = next_state,
+                    .access = access_mode,
+                    .domain = pass.domain,
+                };
                 if (usage.write) {
-                    if (cell.last_writer != RenderGraph::InvalidIndex) {
-                        AddEdge(
-                            cell.last_writer,
-                            pass_index,
-                            [&] {
-                                return RenderGraph::CompiledEdgeReason{
-                                    .kind           = RenderGraph::EdgeReasonKind::WriteAfterWrite,
-                                    .resource       = resource_handle,
-                                    .range          = cell.range,
-                                    .input_version  = cell.version,
-                                    .output_version = output_version
-                                };
-                            }
-                        );
+                    if (last_writer != RenderGraph::InvalidIndex) {
+                        add_dependency(last_writer, Reason::WriteAfterWrite, output_version);
                     }
                     for (const auto& reader : cell.readers) {
-                        AddEdge(
-                            reader.pass.pass_id,
-                            pass_index,
-                            [&] {
-                                return RenderGraph::CompiledEdgeReason{
-                                    .kind           = RenderGraph::EdgeReasonKind::WriteAfterRead,
-                                    .resource       = resource_handle,
-                                    .range          = cell.range,
-                                    .input_version  = cell.version,
-                                    .output_version = output_version
-                                };
-                            }
-                        );
+                        add_dependency(reader.pass.pass_id, Reason::WriteAfterRead, output_version);
                     }
                     cell.readers.clear();
-                    cell.last_writer                      = pass_index;
-                    cell.last_writer_source               = RenderGraph::CompiledBarrierSource{
-                        .pass   = RenderGraph::PassHandle{pass_index, graph.graph_id},
-                        .state  = next_state,
-                        .access = access_mode,
-                        .domain = pass.domain,
-                    };
-                    cell.version                          = output_version;
-                    cell.initialized                      = true;
-                    resource_ever_written[resource_index] = true;
+                    cell.last_writer_source = current_source;
+                    cell.version            = output_version;
                 } else {
                     if (state_transition || queue_ownership) {
                         // The current read is ordered after the complete old frontier and becomes
@@ -947,16 +861,9 @@ bool RenderGraphCompiler::BuildSemanticDependencies() {
                         // The previous writer's visibility and dependency are now carried
                         // transitively by this read. Preserve the logical version, but drop the
                         // old writer endpoint so queue planning cannot lower a stale direct sync.
-                        cell.last_writer        = RenderGraph::InvalidIndex;
                         cell.last_writer_source = {};
                     }
-                    // Earlier declarations for this pass were merged into usage above.
-                    cell.readers.push_back(RenderGraph::CompiledBarrierSource{
-                        .pass   = RenderGraph::PassHandle{pass_index, graph.graph_id},
-                        .state  = next_state,
-                        .access = access_mode,
-                        .domain = pass.domain,
-                    });
+                    cell.readers.push_back(current_source);
                 }
 
                 graph.compiled_plan.accesses.push_back(RenderGraph::CompiledAccess{
@@ -983,14 +890,6 @@ bool RenderGraphCompiler::BuildSemanticDependencies() {
                     // this dependency even though they make the logical state unknown.
                     cell.availability_established_pass = pass_index;
                 }
-                if (((usage.write || import_availability) && IsExclusive(resource)) ||
-                    queue_ownership ||
-                    (state_transition && IsExclusive(resource))) {
-                    // Writes and import-memory barriers similarly become the authoritative
-                    // frontier inside the current owner family, so sibling native queues never
-                    // bypass external availability or wait on an older acquire.
-                    cell.ownership_established_pass = pass_index;
-                }
             }
             resource_usages.clear();
         }
@@ -998,7 +897,7 @@ bool RenderGraphCompiler::BuildSemanticDependencies() {
 
     for (uint32 resource_index = 0; resource_index < graph.resources.size(); ++resource_index) {
         const auto& resource = graph.resources[resource_index];
-        if (!resource.imported && !resource_ever_written[resource_index]) {
+        if (!resource.imported && resource_version_counts[resource_index] == 0) {
             const auto& cells = resource_cells[resource_index];
             const bool has_gpu_access = std::any_of(cells.begin(), cells.end(), [](const AtomicCell& cell) {
                 return cell.last_access != RenderGraph::InvalidIndex;
@@ -1024,7 +923,7 @@ bool RenderGraphCompiler::BuildSemanticDependencies() {
                     }
                     const bool exported_cell = resource.whole_resource_exported || typed_exported_cell;
                     const bool contents_required = !resource.imported || read_boundary;
-                    return !exported_cell || !contents_required || cell.initialized;
+                    return !exported_cell || !contents_required || cell.IsInitialized();
                 }
             );
             if (!exported_ranges_initialized) {

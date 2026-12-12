@@ -5,6 +5,7 @@
 #include "log/LogSystem.h"
 #include "scripting/PythonRuntime.h"
 #include "scripting/ScriptingModule.h"
+#include "scripting/SessionRegistry.h"
 
 #include <stdexcept>
 #include <string>
@@ -154,18 +155,8 @@ void ScriptHost::Stop() {
     m_condition.notify_all();
     m_worker_thread.join();
 
-    std::deque<std::unique_ptr<PendingExecution>> pending_executions;
-    {
-        std::lock_guard lock(m_mutex);
-        pending_executions.swap(m_pending_executions);
-        m_is_running     = false;
-        m_stop_requested = false;
-    }
-
-    for (auto& pending_execution : pending_executions) {
-        pending_execution->Cancel("ScriptHost stopped before request execution.");
-    }
-
+    // The worker drains accepted requests or resolves their promises on failure.
+    // Start() resets the stop request before the next worker begins.
     LOG_INFO("ScriptHost stopped.");
 }
 
@@ -175,7 +166,7 @@ ScriptExecutionFuture ScriptHost::Submit(ScriptExecutionRequest request) {
 
     {
         std::lock_guard lock(m_mutex);
-        if (!m_worker_thread.joinable() || !m_is_running || m_stop_requested) {
+        if (!m_is_running || m_stop_requested) {
             pending_execution->Cancel("ScriptHost is not running.");
             return execution_future;
         }
@@ -196,14 +187,15 @@ void ScriptHost::CancelPendingSceneCommands(std::string_view reason) {
 }
 
 void ScriptHost::WorkerMain(std::promise<std::string> startup_promise) {
-    PythonRuntime runtime;
-    bool          startup_value_sent = false;
+    PythonRuntime   runtime;
+    SessionRegistry sessions;
+    bool            startup_value_sent = false;
 
     try {
         runtime.Initialize(m_runtime_config);
         SetActiveSceneCommandQueue(&m_main_thread_command_queue);
         BootstrapSceneBindings(runtime);
-        m_session_registry.Reset(runtime.GetSharedGlobals(), runtime.CopySharedGlobals());
+        sessions.Reset(runtime.GetSharedGlobals(), runtime.CopySharedGlobals());
 
         {
             std::lock_guard lock(m_mutex);
@@ -222,17 +214,14 @@ void ScriptHost::WorkerMain(std::promise<std::string> startup_promise) {
                 });
 
                 if (m_pending_executions.empty()) {
-                    if (m_stop_requested) {
-                        break;
-                    }
-                    continue;
+                    break; // The wait predicate guarantees a stop request.
                 }
 
                 pending_execution = std::move(m_pending_executions.front());
                 m_pending_executions.pop_front();
             }
 
-            pending_execution->Execute(runtime, m_session_registry);
+            pending_execution->Execute(runtime, sessions);
         }
     } catch (const std::exception& ex) {
         std::deque<std::unique_ptr<PendingExecution>> pending_executions;
@@ -255,7 +244,7 @@ void ScriptHost::WorkerMain(std::promise<std::string> startup_promise) {
     }
 
     if (runtime.IsInitialized()) {
-        m_session_registry.Clear();
+        sessions.Clear();
     }
 
     ClearActiveSceneCommandQueue();

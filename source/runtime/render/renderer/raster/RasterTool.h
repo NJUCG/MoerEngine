@@ -1,19 +1,14 @@
-// 提供 Raster 共用绘制数据、profiling 标签、限频日志和场景命令提交。
+// 提供 Raster 共用绘制数据、profiling 标签和限频日志。
 #pragma once
 
 #include "RasterCompileTimeConstants.h"
+#include "RenderAPI.h"
 #include "misc/STL.h"
 #include "misc/Types.h"
 #include "rhi/RHICommandDrawData.h"
-#include "scene/GpuScene.h"
 
 #include <source_location>
 #include <string_view>
-
-namespace Moer::Render {
-class CommandQueue;
-class RenderDevice;
-}
 
 namespace Moer::Render::Raster {
 
@@ -44,12 +39,6 @@ public:
     [[nodiscard]] static bool ShouldLogDebugEverySeconds(
         double                seconds,
         std::source_location  location = std::source_location::current()
-    );
-
-    static void ExecuteScenePendingCommands(
-        GpuScene::PendingCommandList&& commands,
-        RenderDevice&                  device,
-        CommandQueue&                  gfx_queue
     );
 };
 

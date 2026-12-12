@@ -92,12 +92,12 @@ void RecordCompiledBindlessUpdate(
     // named by the table. RDG owns target access declarations and publication
     // order (a Write/Read token suffices on Graphics). Protect only this table's
     // ranges, including when several tables share one resource heap.
-    if (command.HasUpdates()) {
+    if (!command.index_table.indices.empty()) {
         auto* indices = table->GetIndexBuffer();
         protect(indices, 0, indices->GetByteSize(), VK_ACCESS_2_SHADER_READ_BIT);
     }
     const auto& heap = device.GetGlobalDescriptorHeap();
-    if (command.HasBufferUpdates()) {
+    if (!command.buffers.indices.empty()) {
         protect(
             table->GetBufferDescriptorBuffer(),
             table->buffer_descriptors_byte_offset,
@@ -105,7 +105,7 @@ void RecordCompiledBindlessUpdate(
             table->GetDescriptorReadAccess()
         );
     }
-    if (command.HasTextureUpdates()) {
+    if (!command.textures.indices.empty()) {
         protect(
             table->GetTextureSamplerDescriptorBuffer(),
             table->texture_offset_in_buffer,
@@ -114,48 +114,8 @@ void RecordCompiledBindlessUpdate(
         );
     }
     before.Record(native);
-    // Keep the existing staging, stale-batch rejection, completion token and
-    // slot retirement protocol. Capture barriers before the visitor moves data.
     visitor.VisitCmd(&command);
     after.Record(native);
-}
-
-void RecordCompiledTlasUpdate(
-    VulkanCommandList&              native,
-    VulkanCommandVisitor&           visitor,
-    const UpdateRaytracingSceneCmd& command
-) {
-    if (command.InstancesToUpdate().empty() && !command.ForceUpdate()) {
-        return;
-    }
-    VulkanBarrierBatch before;
-    const auto         protect = [&](VulkanBuffer* buffer, VkPipelineStageFlags2 stage, VkAccessFlags2 access) {
-        VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-        barrier.srcStageMask        = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        barrier.srcAccessMask       = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        barrier.dstStageMask        = stage;
-        barrier.dstAccessMask       = access;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer              = buffer->GetHandle();
-        barrier.size                = VK_WHOLE_SIZE;
-        before.buffer_barriers.push_back(barrier);
-    };
-    protect(
-        ResourceCast(command.InstanceBuffer().Get()),
-        command.InstancesToUpdate().empty() ? VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR :
-                                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        command.InstancesToUpdate().empty() ? VK_ACCESS_2_SHADER_READ_BIT : VK_ACCESS_2_SHADER_WRITE_BIT
-    );
-    protect(
-        ResourceCast(command.ScratchBuffer().Get()),
-        VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-        VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR
-    );
-    before.Record(native);
-    // The visitor records the private upload -> build dependency. Public BLAS
-    // input and TLAS output dependencies have already been emitted by RDG.
-    visitor.VisitCmd(&command);
 }
 
 // Backend-private allocation and explicit barrier preparation. Each staging
@@ -213,25 +173,6 @@ struct VulkanCommandPreparation {
         ValidateTextureTransferDataSize(*vk_texture, cmd->Size(), cmd->ByteSize());
         auto tmp_buffer      = temporary_buffer_allocator.AllocateReadbackBuffer(cmd->ByteSize(), 16);
         cmd->staging_buffer = tmp_buffer;
-    }
-
-    void Visit(const BuildAccelerationStructuresCmd* cmd) {
-        const Array<AccelerationStructureBuildParam>& params  = cmd->Params();
-        BufferView&                                   scratch = cmd->Scratch();
-        if (!scratch.GetBuffer()) {
-            uint64 scratch_size      = 0;
-            uint64 scratch_alignment = 256u;
-
-            for (const AccelerationStructureBuildParam& param : params) {
-                auto* vk_geo = ResourceCast(param.geometry.Get());
-                scratch_size = Moer::AlignUp(scratch_size, scratch_alignment);
-                scratch_size += param.mode == ERaytracingBuildMode::BUILD ? vk_geo->build_sizes_info.buildScratchSize :
-                                                                            vk_geo->build_sizes_info.updateScratchSize;
-            }
-            scratch_size += scratch_alignment;
-
-            scratch = temporary_buffer_allocator.AllocateScratch(scratch_size);
-        }
     }
 
     void Visit(const BarrierCmd* cmd) {
@@ -373,33 +314,6 @@ void RecordCompiledCommands(
         if (command->Type() == Command::EType::UpdateBindlessArray) {
             RecordCompiledBindlessUpdate(
                 device, context.GetCommandList(), visitor, static_cast<const UpdateBindlessArrayCmd&>(*command)
-            );
-            continue;
-        }
-        if (command->Type() == Command::EType::BuildAccel) {
-            const auto* build = static_cast<const BuildAccelerationStructuresCmd*>(command.get());
-            preparation.Visit(build);
-            // Scratch is backend-private. Vertex/index inputs and BLAS output
-            // are exclusively synchronized by the graph's declared resources.
-            VulkanBarrierBatch     before;
-            VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-            barrier.srcStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-            barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-            barrier.dstStageMask  = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
-            barrier.dstAccessMask =
-                VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.buffer                                            = ResourceCast(build->Scratch().GetBuffer())->GetHandle();
-            barrier.offset                                            = build->Scratch().byte_offset;
-            barrier.size                                              = build->Scratch().GetByteSize();
-            before.buffer_barriers.push_back(barrier);
-            before.Record(context.GetCommandList());
-            visitor.VisitCmd(command.get());
-            continue;
-        }
-        if (command->Type() == Command::EType::BuildTLAS) {
-            RecordCompiledTlasUpdate(
-                context.GetCommandList(), visitor, static_cast<const UpdateRaytracingSceneCmd&>(*command)
             );
             continue;
         }

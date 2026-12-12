@@ -166,7 +166,7 @@ void SceneEditingUI::ShowTestAndDebugSection() {
     if (suite_status.total_case_count > 0) {
         ImGui::TextDisabled(
             "Suite Progress: %u / %u | Passed: %u | Failed: %u",
-            suite_status.completed_case_count,
+            suite_status.CompletedCaseCount(),
             suite_status.total_case_count,
             suite_status.passed_case_count,
             suite_status.failed_case_count

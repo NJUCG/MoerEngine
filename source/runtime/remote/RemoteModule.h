@@ -36,14 +36,12 @@ public:
 
 private:
     RemoteConfig                             m_config;
-    RemoteSubmitScriptExecutionFn            m_submit_fn;
     SharedPtr<IRemoteModuleControllerBridge> m_controller_bridge;
     RemoteRequestRegistry                    m_registry;
     RemoteEventHub                           m_event_hub;
     UniquePtr<RemoteScriptService>           m_script_service;
     UniquePtr<RemoteHttpServer>              m_http_server;
     UniquePtr<RemoteWebSocketServer>         m_ws_server;
-    bool                                     m_running = false;
 };
 
 } // namespace Moer::remote

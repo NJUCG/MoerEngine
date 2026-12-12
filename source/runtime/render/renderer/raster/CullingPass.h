@@ -307,12 +307,6 @@ public:
         }
     }
 
-    void Record(CommandList& cmd_list, const RecordParameters& parameters) {
-        RecordInitialize(cmd_list, parameters);
-        RecordCull(cmd_list, parameters);
-        QueueCounterReadback(cmd_list, parameters.counters);
-    }
-
     RenderGraph::PassHandle AddToGraph(
         RenderGraph&               graph,
         std::string_view           name,
@@ -391,72 +385,6 @@ public:
             RenderGraph::PassRecordPolicy::Serial
         );
         return cull;
-    }
-
-    // Legacy synchronous adapters. New graph passes call Prepare/Record directly.
-    void Process(
-        RasterContext&                    context,
-        const Camera&                     camera,
-        const GpuScene::Res&              gpu_scene_res,
-        GpuCullingBuffers::VisibilitySet& visibility_set,
-        CullStatistics*                   out_stats          = nullptr,
-        std::string_view                  profile_scope_name = {},
-        CullingOptions                    options            = {true, false, 1.0f, -1}
-    ) {
-        const auto parameters = Prepare(
-            context,
-            camera,
-            gpu_scene_res,
-            visibility_set,
-            out_stats,
-            profile_scope_name,
-            options
-        );
-        Record(context.cmd_list, parameters);
-    }
-
-    void Process(
-        RasterContext&                    context,
-        const float4x4&                   view_proj,
-        const GpuScene::Res&              gpu_scene_res,
-        GpuCullingBuffers::VisibilitySet& visibility_set,
-        CullStatistics*                   out_stats          = nullptr,
-        std::string_view                  profile_scope_name = {},
-        CullingOptions                    options            = {true, false, 1.0f, -1}
-    ) {
-        const auto parameters = Prepare(
-            context,
-            view_proj,
-            gpu_scene_res,
-            visibility_set,
-            out_stats,
-            profile_scope_name,
-            options
-        );
-        Record(context.cmd_list, parameters);
-    }
-
-    void ProcessAabb(
-        RasterContext&                    context,
-        const float3&                     bounds_min,
-        const float3&                     bounds_max,
-        const GpuScene::Res&              gpu_scene_res,
-        GpuCullingBuffers::VisibilitySet& visibility_set,
-        CullStatistics*                   out_stats          = nullptr,
-        std::string_view                  profile_scope_name = {},
-        CullingOptions                    options            = {true, false, 1.0f, -1}
-    ) {
-        const auto parameters = PrepareAabb(
-            context,
-            bounds_min,
-            bounds_max,
-            gpu_scene_res,
-            visibility_set,
-            out_stats,
-            profile_scope_name,
-            options
-        );
-        Record(context.cmd_list, parameters);
     }
 
 private:

@@ -19,12 +19,9 @@ struct SceneTestCaseContext {
 };
 
 struct SceneTestCaseRunResult {
-    ESceneTestCaseId test_case_id = ESceneTestCaseId::None;
-    std::string      case_name;
-    uint64           begin_frame = 0;
-    uint64           end_frame   = 0;
-    bool             passed      = false;
-    std::string      failure_summary;
+    std::string case_name;
+    bool        passed = false;
+    std::string failure_summary;
 };
 
 /**

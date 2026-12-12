@@ -11,7 +11,6 @@
 #include "rhi/RHIResource.h"
 #include "shader/ShaderCommon.h"
 #include "shader/ShaderMutation.h"
-#include "shader/ShaderParameterMacros.h"
 #include "shaderheaders/shared/ShaderConstants.h"
 #include <array>
 #include <cassert>

@@ -23,22 +23,6 @@
 
 namespace Moer::Render {
 
-#if defined(_WIN32)
-template<>
-D3D12RHIConfig ResolveConfigAs(const DeviceInitInfo& info) {
-    MOER_ASSERT(
-        info.rhi_type == ERHIType::D3D12,
-        "ResolveConfigAs<D3D12RHIConfig> requires D3D12"
-    );
-
-    D3D12RHIConfig config;
-
-    config.force_sync = false;
-
-    return config;
-}
-#endif
-
 RenderDevice& RenderDevice::Get() {
     static RenderDevice device;
     return device;
@@ -56,15 +40,12 @@ void RenderDevice::Init(DeviceInitInfo&& info) {
                 if (info.rhi_api_version != "1.3") {
                     throw std::invalid_argument("The Vulkan backend only supports API version 1.3");
                 }
-                Get().impl =
-                    std::move(UniquePtr<Impl>(MoerNew(VulkanDevice)()));
+                Get().impl = UniquePtr<Impl>(MoerNew(VulkanDevice)());
                 break;
 #endif
 #if defined(_WIN32)
             case ERHIType::D3D12:
-                Get().impl =
-                    std::move(UniquePtr<Impl>(MoerNew(D3D12Device)(ResolveConfigAs<D3D12RHIConfig>(info))));
-                //LOG_ERROR("D3D12 is not supported yet");
+                Get().impl = UniquePtr<Impl>(MoerNew(D3D12Device)(D3D12RHIConfig{}));
                 break;
 #else
             case ERHIType::D3D12:
