@@ -36,24 +36,28 @@ private:
     };
 
     struct AtomicCell {
-        explicit AtomicCell(std::pmr::memory_resource* memory) : readers(memory) {}
+        AtomicCell(std::pmr::memory_resource* memory, bool imported) :
+            readers(memory), version(imported ? 0 : RenderGraph::InvalidVersion) {}
+
+        // Imported contents start at version zero unless explicitly discarded.
+        // A state transition alone never initializes a transient interval.
+        [[nodiscard]] bool IsInitialized() const {
+            return version != RenderGraph::InvalidVersion;
+        }
 
         RenderGraph::ResourceRange range{};
-        // Mutable compile-time history; never referenced by a compiled barrier.
+        // Mutable compile-time history. Compiled barriers own their sources.
         std::pmr::vector<RenderGraph::CompiledBarrierSource> readers;
-        uint32                                          last_writer = RenderGraph::InvalidIndex;
-        RenderGraph::CompiledBarrierSource last_writer_source{};
-        uint32                                          last_access                   = RenderGraph::InvalidIndex;
-        uint32                                          availability_established_pass = RenderGraph::InvalidIndex;
-        uint32                                          ownership_established_pass    = RenderGraph::InvalidIndex;
-        uint32                                          version                       = RenderGraph::InvalidVersion;
-        RenderGraph::ResourceState state{};
+        RenderGraph::CompiledBarrierSource                  last_writer_source{};
+        uint32 last_access                   = RenderGraph::InvalidIndex;
+        uint32 availability_established_pass = RenderGraph::InvalidIndex;
+        uint32 version;
+        RenderGraph::ResourceState   state{};
         RenderGraph::ExecutionDomain last_domain{
             RenderGraph::QueueRole::None,
             RenderGraph::GpuWorkType::None
         };
         RenderGraph::AccessMode last_mode = RenderGraph::AccessMode::None;
-        bool                       initialized = false;
         bool                       state_known = false;
         bool                       has_explicit_initial_state = false;
     };
@@ -138,7 +142,6 @@ private:
     std::pmr::vector<std::pmr::vector<NormalizedStateDeclaration>> normalized_final_states{&scratch_memory};
     std::pmr::vector<std::pmr::vector<AtomicCell>> resource_cells{&scratch_memory};
     std::pmr::vector<uint32>                                       resource_version_counts{&scratch_memory};
-    std::pmr::vector<bool> resource_ever_written{std::pmr::polymorphic_allocator<bool>{&scratch_memory}};
 };
 
 } // namespace Moer::Render
