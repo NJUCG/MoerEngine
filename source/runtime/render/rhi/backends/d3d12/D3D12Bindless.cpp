@@ -78,9 +78,9 @@ UniquePtr<Command> Bindless::CreateUpdateCommand() {
     std::lock_guard lock(mutex);
     if (updates.empty())
         return {};
-    Array<UpdateCmd> commands;
-    commands.swap(updates);
-    return MakeUnique<UpdateBindlessArrayCmd>(BindlessArrayRef{this}, std::move(commands), Array<byte>{}, Array<std::pair<uint32, uint32>>{}, Array<byte>{}, Array<std::pair<uint32, uint32>>{}, Array<byte>{}, Array<std::pair<uint32, uint32>>{});
+    auto command = MakeUnique<UpdateBindlessArrayCmd>(BindlessArrayRef{this}, std::move(updates));
+    updates.clear();
+    return command;
 }
 void Bindless::DiscardUpdateCommand(const Array<UpdateCmd>& commands) {
     std::lock_guard lock(mutex);

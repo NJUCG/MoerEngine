@@ -28,6 +28,7 @@
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <variant>
 
@@ -85,11 +86,17 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
                     add(element.handle);
                 }
                 break;
-            case Command::EType::UpdateBindlessArray:
-                add(device.GetInternalShaders().sd_component_shuffle.handle, 3);
+            case Command::EType::UpdateBindlessArray: {
+                const auto& update = static_cast<const UpdateBindlessArrayCmd&>(*command);
+                const size_t count = !update.index_table.indices.empty() + !update.textures.indices.empty() +
+                                     !update.buffers.indices.empty();
+                add(device.GetInternalShaders().sd_component_shuffle.handle, count);
                 break;
+            }
             case Command::EType::BuildTLAS:
-                add(device.GetInternalShaders().sd_component_shuffle.handle);
+                if (!static_cast<const UpdateRaytracingSceneCmd&>(*command).InstancesToUpdate().empty()) {
+                    add(device.GetInternalShaders().sd_component_shuffle.handle);
+                }
                 break;
             default:
                 break;
@@ -740,159 +747,54 @@ public:
             throw StaleBindlessUpdateBatch{};
         }
 
-        auto          array_data          = cmd.StealArrayData();
-        auto          array_indices_dat   = cmd.StealArrayIndicesData();
-        auto          texture_data        = cmd.StealTextureData();
-        auto          texture_indices_dat = cmd.StealTextureIndicesData();
-        Array<byte>&& buffer_data         = cmd.StealBufferData();
-        auto          buffer_indices_dat  = cmd.StealBufferIndicesData();
-
-        auto& shuffle_sd = device->GetInternalShaders().sd_component_shuffle;
-
-        bool b_array   = !array_data.empty();
-        bool b_texture = !texture_data.empty();
-        bool b_buffer  = !buffer_data.empty();
-
-        //buffer for all data
-        BufferView staging_buffer{};
-
-        //staging data views
-        BufferView texture_desc_staging{};
-        BufferView buffer_desc_staging{};
-        BufferView array_staging{};
-
-        //indices data views
-        BufferView array_indices_buf{};
-        BufferView texture_indices_buf{};
-        BufferView buffer_indices_buf{};
-
-        //calculate all staging size and allocate buffer
-        if (b_array) {
-            uint32 storage_alignment = 256u;
-
-            //calculate all staging size
-            uint32 current_offset = 0;
-            uint32 staging_size = 0, array_staging_offset = 0, texture_staging_offset = 0, buffer_staging_offset = 0;
-            uint32 array_staging_size = 0, texture_staging_size = 0, buffer_staging_size = 0;
-            uint32 array_indices_offset = 0, texture_indices_offset = 0, buffer_indices_offset = 0;
-            uint32 array_indices_size = 0, texture_indices_size = 0, buffer_indices_size = 0;
-
-            if (b_array) {
-                array_staging_size   = array_data.size();
-                staging_size         = array_staging_size;
-                array_indices_offset = Moer::AlignUp(array_staging_size, storage_alignment);
-
-                array_indices_size = sizeof(uint32) * (array_indices_dat.size()) * 2;
-
-                current_offset = Moer::AlignUp(array_indices_size + array_indices_offset, storage_alignment);
-            }
-
-            if (b_texture) {
-                texture_staging_size   = texture_data.size();
-                texture_staging_offset = current_offset;
-
-                texture_indices_offset =
-                    Moer::AlignUp(texture_staging_size + texture_staging_offset, storage_alignment);
-                texture_indices_size = sizeof(uint32) * texture_indices_dat.size() * 2;
-                current_offset       = Moer::AlignUp(texture_indices_size + texture_indices_offset, storage_alignment);
-            }
-
-            if (b_buffer) {
-                buffer_staging_size   = buffer_data.size();
-                buffer_staging_offset = current_offset;
-                buffer_indices_offset = Moer::AlignUp(buffer_staging_size + buffer_staging_offset, storage_alignment);
-                buffer_indices_size   = sizeof(uint32) * buffer_indices_dat.size() * 2;
-
-                current_offset = Moer::AlignUp(buffer_indices_size + buffer_indices_offset, storage_alignment);
-            }
-
-            staging_size = current_offset;
-
-            staging_buffer = command_context.GetTemporaryBufferAllocator().AllocateShaderBuffer(staging_size);
-
-            //copy cpu data to staging buffer
-            if (b_array) {
-                array_staging     = staging_buffer.buffer->GetView(array_staging_offset, array_staging_size);
-                array_indices_buf = staging_buffer.buffer->GetView(array_indices_offset, array_indices_size);
-                device->CopyData(array_staging, array_data.data(), array_staging_size);
-                device->CopyData(array_indices_buf, array_indices_dat.data(), array_indices_size);
-            }
-
-            if (b_texture) {
-                texture_desc_staging = staging_buffer.buffer->GetView(texture_staging_offset, texture_staging_size);
-                texture_indices_buf  = staging_buffer.buffer->GetView(texture_indices_offset, texture_indices_size);
-                device->CopyData(texture_desc_staging, texture_data.data(), texture_staging_size);
-                device->CopyData(texture_indices_buf, texture_indices_dat.data(), texture_indices_size);
-            }
-
-            if (b_buffer) {
-                buffer_desc_staging = staging_buffer.buffer->GetView(buffer_staging_offset, buffer_staging_size);
-                buffer_indices_buf  = staging_buffer.buffer->GetView(buffer_indices_offset, buffer_indices_size);
-                device->CopyData(buffer_desc_staging, buffer_data.data(), buffer_staging_size);
-                device->CopyData(buffer_indices_buf, buffer_indices_dat.data(), buffer_indices_size);
-            }
+        if (cmd.index_table.indices.empty()) {
+            return; // Release-only batches still need the completion callback above.
         }
 
-        //recording bindless array updates
-        if (b_array) {
-            cmd_list.BeginLabel("UpdateBindlessArray", {0.0f, 1.0f, 0.0f, 1.0f});
-            cmd_list.BindPipeline(shuffle_sd.handle);
-            ComponentShuffleShader::Arg arg;
+        using TableUpload = UpdateBindlessArrayCmd::TableUpload;
+        constexpr uint64 alignment = 256;
+        const auto staging_size = [](const TableUpload& table) {
+            return Moer::AlignUp(table.data.size(), alignment) +
+                   Moer::AlignUp(std::span{table.indices}.size_bytes(), alignment);
+        };
+        const uint64 total = staging_size(cmd.index_table) + staging_size(cmd.textures) + staging_size(cmd.buffers);
+        const auto staging = command_context.GetTemporaryBufferAllocator().AllocateShaderBuffer(total);
 
-            {
-                //bindless array update
-                arg.component_cnt = array_indices_dat.size();
-                arg.stride        = sizeof(uint32) >> 2;
+        // Copy from the immutable command into one context-owned staging allocation.
+        uint64 offset = staging.GetByteOffset();
+        const auto stage = [&](std::span<const byte> bytes) {
+            auto view = staging.GetBuffer()->GetView(offset, bytes.size());
+            device->CopyData(view, bytes.data(), bytes.size());
+            offset += Moer::AlignUp(bytes.size(), alignment);
+            return view;
+        };
 
-                cmd_list.BindShaderArguments(
-                    shuffle_sd.handle,
-                    shuffle_sd.SetArgs(
-                        arg, array_indices_buf, array_staging, bindless_array->GetIndexBuffer()->GetView()
-                    )
-                );
-                cmd_list.Dispatch((array_indices_dat.size() + 63) / 64, 1, 1);
-            }
+        auto& shuffle = device->GetInternalShaders().sd_component_shuffle;
+        const auto dispatch = [&](const TableUpload& table, BufferView destination) {
+            const auto data    = stage(table.data);
+            const auto indices = stage(std::as_bytes(std::span{table.indices}));
+            ComponentShuffleShader::Arg arg{
+                .stride        = static_cast<uint32>(table.data.size() / table.indices.size() / sizeof(uint32)),
+                .component_cnt = static_cast<uint32>(table.indices.size())
+            };
+            cmd_list.BindShaderArguments(shuffle.handle, shuffle.SetArgs(arg, indices, data, destination));
+            cmd_list.Dispatch((arg.component_cnt + 63) / 64, 1, 1);
+        };
 
-            if (b_texture) {
-                arg.component_cnt = texture_indices_dat.size();
-                arg.stride =
-                    device->GetGlobalDescriptorHeap().GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) >> 2;
-
-                cmd_list.BindShaderArguments(
-                    shuffle_sd.handle,
-                    shuffle_sd.SetArgs(
-                        arg,
-                        texture_indices_buf,
-                        texture_desc_staging,
-                        bindless_array->GetTextureSamplerDescriptorBuffer()->GetView(
-                            bindless_array->texture_offset_in_buffer
-                        )
-                    )
-                );
-                cmd_list.Dispatch((texture_indices_dat.size() + 63) / 64, 1, 1);
-            }
-
-            if (b_buffer) {
-                arg.component_cnt = buffer_indices_dat.size();
-                arg.stride =
-                    device->GetGlobalDescriptorHeap().GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) >> 2;
-
-                cmd_list.BindShaderArguments(
-                    shuffle_sd.handle,
-                    shuffle_sd.SetArgs(
-                        arg,
-                        buffer_indices_buf,
-                        buffer_desc_staging,
-                        bindless_array->GetBufferDescriptorBuffer()->GetView(
-                            bindless_array->buffer_descriptors_byte_offset
-                        )
-                    )
-                );
-                cmd_list.Dispatch((buffer_indices_dat.size() + 63) / 64, 1, 1);
-            }
-
-            cmd_list.EndLabel();
+        cmd_list.BeginLabel("UpdateBindlessArray", {0.0f, 1.0f, 0.0f, 1.0f});
+        cmd_list.BindPipeline(shuffle.handle);
+        dispatch(cmd.index_table, bindless_array->GetIndexBuffer()->GetView());
+        if (!cmd.textures.indices.empty()) {
+            dispatch(cmd.textures, bindless_array->GetTextureSamplerDescriptorBuffer()->GetView(
+                bindless_array->texture_offset_in_buffer
+            ));
         }
+        if (!cmd.buffers.indices.empty()) {
+            dispatch(cmd.buffers, bindless_array->GetBufferDescriptorBuffer()->GetView(
+                bindless_array->buffer_descriptors_byte_offset
+            ));
+        }
+        cmd_list.EndLabel();
     }
 
     void Visit(const ScopeCmd& cmd) {
@@ -915,26 +817,50 @@ public:
         command_context.RecordQuery(cmd_list, cmd);
     }
 
+    // RDG synchronizes public geometry inputs and AS outputs. Only private
+    // scratch and the optional TLAS instance buffer need native barriers here.
+    void PrepareBuildBuffers(const BufferView& scratch, const UpdateRaytracingSceneCmd* scene = nullptr) {
+        VulkanBarrierBatch before;
+        const auto protect = [&](const BufferView& view, VkPipelineStageFlags2 stage, VkAccessFlags2 access) {
+            VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+            barrier.srcStageMask        = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            barrier.srcAccessMask       = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            barrier.dstStageMask        = stage;
+            barrier.dstAccessMask       = access;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.buffer              = ResourceCast(view.GetBuffer())->GetHandle();
+            barrier.offset              = view.GetByteOffset();
+            barrier.size                = view.GetByteSize();
+            before.buffer_barriers.push_back(barrier);
+        };
+        if (scene) {
+            const bool upload = !scene->InstancesToUpdate().empty();
+            protect(
+                scene->InstanceBuffer()->GetView(),
+                upload ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                upload ? VK_ACCESS_2_SHADER_WRITE_BIT : VK_ACCESS_2_SHADER_READ_BIT
+            );
+        }
+        protect(
+            scratch,
+            VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+            VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR
+        );
+        before.Record(cmd_list);
+    }
+
     void Visit(const BuildAccelerationStructuresCmd& cmd) {
-        const Array<AccelerationStructureBuildParam>& build_params = cmd.Params();
+        const auto& build_params = cmd.Params();
+        const uint64 alignment =
+            device->GetOptionalProperties().acceleration_structure_properties.minAccelerationStructureScratchOffsetAlignment;
 
         Array<VkAccelerationStructureBuildGeometryInfoKHR> build_infos;
         Array<VkAccelerationStructureBuildRangeInfoKHR*>   build_ranges;
-
-        uint64 scratch_alignment =
-            device->GetOptionalProperties()
-                .acceleration_structure_properties.minAccelerationStructureScratchOffsetAlignment;
-
-        BufferView    scratch_view    = cmd.Scratch();
-        VulkanBuffer* scratch_buf     = ResourceCast(scratch_view.GetBuffer());
-        uint64        scratch_address = scratch_buf->DeviceAddress();
-        //align scratch address
-        scratch_address = Moer::AlignUp(scratch_address, scratch_alignment);
-
         build_infos.reserve(build_params.size());
         build_ranges.reserve(build_params.size());
 
-        uint64 scratch_offset = 0;
+        uint64 scratch_size = 0;
 
         for (const auto& build_param : build_params) {
             VulkanRaytracingGeometry* geometry = ResourceCast(build_param.geometry.Get());
@@ -954,14 +880,23 @@ public:
             build_info.mode          = VulkanEnumTranslator::METoVKBuildAccelerationStructureMode(build_param.mode);
             build_info.flags =
                 VulkanEnumTranslator::METoVKAccelerationStructureBuildType(geometry->GetInfo().build_flags);
-            build_info.scratchData.deviceAddress = scratch_address + scratch_offset;
+            scratch_size = Moer::AlignUp(scratch_size, alignment);
+            build_info.scratchData.deviceAddress = scratch_size;
             build_infos.emplace_back(build_info);
-
-            scratch_offset = Moer::AlignUp(scratch_offset, scratch_alignment);
-            scratch_offset += build_param.mode == ERaytracingBuildMode::BUILD ?
-                                  geometry->build_sizes_info.buildScratchSize :
-                                  geometry->build_sizes_info.updateScratchSize;
+            scratch_size += build_param.mode == ERaytracingBuildMode::BUILD ?
+                                geometry->build_sizes_info.buildScratchSize :
+                                geometry->build_sizes_info.updateScratchSize;
         }
+
+        // The recording context owns this allocation until GPU completion.
+        // Resolve the aligned offsets only once the base address is known.
+        const auto scratch = command_context.GetTemporaryBufferAllocator().AllocateScratch(scratch_size + alignment);
+        const auto address = ResourceCast(scratch.GetBuffer())->DeviceAddress() + scratch.GetByteOffset();
+        const auto base    = Moer::AlignUp(address, alignment);
+        for (auto& info : build_infos) {
+            info.scratchData.deviceAddress += base;
+        }
+        PrepareBuildBuffers(scratch);
         cmd_list.BeginLabel(std::format("BuildBLAS {}", build_infos.size()), {});
         cmd_list.BuildAccelerationStructures(build_infos, build_ranges);
         cmd_list.EndLabel();
@@ -969,14 +904,14 @@ public:
 
     void Visit(const UpdateRaytracingSceneCmd& cmd) {
         const auto& to_update = cmd.InstancesToUpdate();
-
-        VulkanBuffer*                instance_buffer = reinterpret_cast<VulkanBuffer*>(cmd.InstanceBufferHandle());
-        VulkanBuffer*                scratch_buffer  = reinterpret_cast<VulkanBuffer*>(cmd.ScratchBufferHandle());
-        VulkanAccelerationStructure* tlas            = reinterpret_cast<VulkanAccelerationStructure*>(cmd.TlasHandle());
-
-        if (to_update.size() == 0 && !cmd.ForceUpdate()) {
+        if (to_update.empty() && !cmd.ForceUpdate()) {
             return;
         }
+
+        auto* instance_buffer = ResourceCast(cmd.InstanceBuffer().Get());
+        auto* scratch_buffer  = ResourceCast(cmd.ScratchBuffer().Get());
+        auto* tlas            = ResourceCast(cmd.Tlas().Get());
+        PrepareBuildBuffers(scratch_buffer->GetView(), &cmd);
 
         // Calculate 16-byte aligned offset for TLAS instance data (Vulkan spec requirement)
         constexpr uint64 kInstanceDataAlignment = 256; // 256-byte for AMD GPU compatibility
@@ -984,7 +919,7 @@ public:
         uint64           aligned_device_address = Moer::AlignUp(raw_device_address, kInstanceDataAlignment);
         uint64           alignment_offset       = aligned_device_address - raw_device_address;
 
-        if (to_update.size() != 0) {
+        if (!to_update.empty()) {
             BufferView staging = command_context.GetTemporaryBufferAllocator().AllocateShaderBuffer(
                 to_update.size() * sizeof(VkAccelerationStructureInstanceKHR)
             );

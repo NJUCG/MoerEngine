@@ -83,10 +83,8 @@ private:
     VulkanAccelRef prev_tlas;
     VulkanBufferRef scratch_buffer;
     VulkanBufferRef instance_buffer;
-    RaytracingSizeInfos size_infos{};
-    RaytracingSizeInfos prev_size_infos{};
-    uint32              instance_capacity      = 1000;
-    uint32              prev_instance_capacity = 1000;
+    uint32          instance_capacity      = 1000;
+    uint32          prev_instance_capacity = 1000;
 };
 
 inline VulkanRaytracingGeometry* ResourceCast(RaytracingGeometry* resource) {

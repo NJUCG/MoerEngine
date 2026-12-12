@@ -8,7 +8,7 @@
 #include "rhi/RHIResource.h"
 #include "rhi/RHISubmissionPipelinePolicy.h"
 #include "rhi/plugin/RHICooperative.h"
-#include "taskgraph/ThreadManager.h"
+#include <concepts>
 #include <filesystem>
 #include <memory>
 #include <span>
@@ -23,11 +23,6 @@ class RenderDevice;
 
 #include "rhi/RHICommand.h"
 
-struct RHIInitInfo {
-    Moer::uint32 max_frame_in_flight = 3;
-    bool         ray_tracing         = false;
-};
-
 struct DeviceInitInfo {
     ERHIType         rhi_type;
     std::string_view name;
@@ -37,42 +32,15 @@ struct DeviceInitInfo {
 };
 namespace Moer::Render {
 
+// User-defined math copy constructors need an explicit opt-in for raw GPU storage.
 template<typename T>
-static T ResolveConfigAs(const DeviceInitInfo& info);
-
-template<typename T>
-struct user_trivial_type {
-    //has user defined const expr user_flag
-    template<typename U>
-    static auto Test(U* p) -> decltype(U::user_trival_type, std::true_type{});
-    static auto Test(...) -> std::false_type;
-
-    static constexpr bool value = decltype(Test(static_cast<T*>(nullptr)))::value;
-};
-
-#define USER_TRIVIAL_TYPE(T)                \
-    template<>                              \
-    struct user_trivial_type<T> {           \
-        static constexpr bool value = true; \
-    }
-
-USER_TRIVIAL_TYPE(uint2);
-USER_TRIVIAL_TYPE(uint3);
-USER_TRIVIAL_TYPE(uint4);
-USER_TRIVIAL_TYPE(int2);
-USER_TRIVIAL_TYPE(int3);
-USER_TRIVIAL_TYPE(int4);
-USER_TRIVIAL_TYPE(float2);
-USER_TRIVIAL_TYPE(float3);
-USER_TRIVIAL_TYPE(float4);
-USER_TRIVIAL_TYPE(float2x2);
-USER_TRIVIAL_TYPE(float3x3);
-USER_TRIVIAL_TYPE(float4x4);
-
-#undef USER_TRIVIAL_TYPE
-
-template<typename T>
-static constexpr bool user_trivial_type_v = user_trivial_type<T>::value;
+concept BufferElement =
+    (std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>) ||
+    requires { T::user_trival_type; } ||
+    std::same_as<T, uint2> || std::same_as<T, uint3> || std::same_as<T, uint4> ||
+    std::same_as<T, int2> || std::same_as<T, int3> || std::same_as<T, int4> ||
+    std::same_as<T, float2> || std::same_as<T, float3> || std::same_as<T, float4> ||
+    std::same_as<T, float2x2> || std::same_as<T, float3x3> || std::same_as<T, float4x4>;
 
 // RuntimePlugin用于承载运行时可选插件
 // 旧名字为DeviceExtension，重命名是为了避免和Vulkan API扩展概念混淆
@@ -93,11 +61,7 @@ public:
     RENDER_API static bool          IsInitialized();
 
 public:
-    template<typename TElement>
-        requires(
-            std::is_trivially_copyable_v<TElement> && std::is_standard_layout_v<TElement> ||
-            NumericType<TElement> || user_trivial_type_v<TElement>
-        )
+    template<BufferElement TElement>
     BufferRef CreateBuffer(
         std::string_view  name,
         uint32            element_cnt,
@@ -235,56 +199,4 @@ RENDER_API UniquePtr<GPUCapturer> CreatePIXCapturer(); // call this before creat
 #endif
 }; // namespace Moer::Render
 
-class RenderThreadTask {
-public:
-    // All render commands run on the render thread
-    static EThread::Type GetPreferredThread() {
-        assert(EThread::ERenderThread != EThread::EMainThread);
-        return EThread::ERenderThread;
-    }
-};
-
-template<typename TaskNameType, typename Funtion>
-class RenderThreadTaskType : public RenderThreadTask {
-public:
-    RenderThreadTaskType(Funtion&& func) : funtion(std::forward<Funtion>(func)) {}
-    static EThread::Type GetPreferredThread() {
-        return EThread::ERenderThread;
-    }
-    void Fire(EThread::Type thread, const GraphEventRef& my_completion_graph_event) {
-        //TODO: profiler here
-        funtion();
-    }
-
-protected:
-    Funtion funtion;
-};
-
-struct UndefinedRenderTaskName {
-    static const char* Name() {
-        return "UndefinedRenderTask";
-    }
-};
-/**
- * @brief Enqueue a render task to render thread,
- *        if current thread is render thread, execute immediately
- *
- * @tparam TaskNameType task name type for statistic profiling
- * @tparam Funtion lambda type
- * @param _func lambda function
- * @return FORCEINLINE
- */
-template<typename Funtion, typename TaskNameType = UndefinedRenderTaskName>
-FORCEINLINE void EnqueueRenderTask(Funtion&& func) {
-    using StoredFunction  = std::decay_t<Funtion>;
-    using TRenderTaskType = RenderThreadTaskType<TaskNameType, StoredFunction>;
-    if (Moer::IsCurrentlyRenderThread()) {
-        TRenderTaskType task(StoredFunction(std::forward<Funtion>(func)));
-        task.Fire(EThread::EMainThread, nullptr);
-        return;
-    }
-
-    GraphTask<TRenderTaskType>::Create(StoredFunction(std::forward<Funtion>(func)))
-        .Dispatch(EThread::ERenderThread);
-}
 #endif

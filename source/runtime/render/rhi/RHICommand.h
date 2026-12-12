@@ -142,16 +142,6 @@ struct DrawBatchElement {
     std::variant<Array<MeshDrawData>, Array<DispatchMeshData>> mesh_dispatch_data;
     TShaderArgArray                                            args;
 
-    DrawBatchElement()                                       = default;
-    DrawBatchElement(DrawBatchElement&&) noexcept            = default;
-    DrawBatchElement& operator=(DrawBatchElement&&) noexcept = default;
-    DrawBatchElement(const DrawBatchElement&)                = default;
-    DrawBatchElement& operator=(const DrawBatchElement&)     = default;
-
-    void RegisterDrawDatas(Array<MeshDrawData>&& mesh_data) {
-        mesh_dispatch_data = std::move(mesh_data);
-    }
-
     void RegisterDrawData(MeshDrawData&& mesh_data) {
         if (std::holds_alternative<Array<DispatchMeshData>>(mesh_dispatch_data)) {
             mesh_dispatch_data = Array<MeshDrawData>{};
@@ -170,7 +160,8 @@ struct DrawBatchElement {
         std::get<Array<DispatchMeshData>>(mesh_dispatch_data).emplace_back(std::move(dispatch_data));
     }
 };
-//Contains Array of DrawCmdData with Same RenderTargets and depth
+
+// All elements share the render targets and depth attachment.
 struct DrawBatch {
     Array<DrawBatchElement> draw_cmds;
 

@@ -243,10 +243,7 @@ void MetalBindlessArray::UseComputeResources(id<MTLComputeCommandEncoder> encode
 
 UniquePtr<Command> MetalBindlessArray::CreateUpdateCommand() {
     std::lock_guard lock(mutex_);
-    Array<UpdateCmd> snapshot = pending_;
-    auto             command  = MakeUnique<UpdateBindlessArrayCmd>(
-        this, std::move(snapshot), Array<byte>{}, Array<std::pair<uint32, uint32>>{}, Array<byte>{}, Array<std::pair<uint32, uint32>>{}, Array<byte>{}, Array<std::pair<uint32, uint32>>{}
-    );
+    auto command = MakeUnique<UpdateBindlessArrayCmd>(this, std::move(pending_));
     pending_.clear();
     return command;
 }

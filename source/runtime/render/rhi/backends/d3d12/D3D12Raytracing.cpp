@@ -87,7 +87,7 @@ void Scene::MarkModified(uint32 index) {
 UniquePtr<Command> Scene::UpdateScene() {
     Array<byte>                  bytes(instances.size() * sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
     Array<RaytracingGeometryRef> geometries;
-    UnorderedMap<uint64, uint32> related;
+    UnorderedSet<RaytracingGeometry*> seen;
     Array<uint32>                indices;
     for (uint32 i = 0; i < instances.size(); ++i) {
         const auto&                    instance = instances[i];
@@ -97,8 +97,8 @@ UniquePtr<Command> Scene::UpdateScene() {
         native.InstanceMask                        = instance.visible_mask;
         native.InstanceContributionToHitGroupIndex = uint32(instance.material_ref.sbt_offset);
         if (instance.geom) {
-            auto*      geometry = static_cast<Geometry*>(instance.geom);
-            const auto info     = geometry->GetInfo();
+            auto*       geometry = static_cast<Geometry*>(instance.geom);
+            const auto& info     = geometry->GetInfo();
             if (instance.segment_idx >= info.segments.size())
                 throw std::out_of_range("D3D12 ray tracing segment index");
             const auto& segment = info.segments[instance.segment_idx];
@@ -109,7 +109,7 @@ UniquePtr<Command> Scene::UpdateScene() {
             if (segment.b_force_opaque)
                 native.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE;
             native.AccelerationStructure = static_cast<GpuBuffer*>(geometry->storage.Get())->Address();
-            if (related.emplace(uint64(geometry), 1).second)
+            if (seen.insert(geometry).second)
                 geometries.emplace_back(geometry);
         } else if (instance.visible_mask != RTVM_NONE) {
             throw std::invalid_argument("Visible D3D12 scene instance has no geometry");
@@ -130,7 +130,10 @@ UniquePtr<Command> Scene::UpdateScene() {
     static_cast<Tlas*>(current.Get())->storage = context.Buffer(std::max<uint64>(256, sizes.ResultDataMaxSizeInBytes), EBufferUsageFlags::ACCELERATION_STRUCTURE);
     auto instance_buffer                       = context.Buffer(std::max<size_t>(sizeof(D3D12_RAYTRACING_INSTANCE_DESC), bytes.size()), EBufferUsageFlags::NONE, D3D12_HEAP_TYPE_UPLOAD);
     auto scratch                               = context.Buffer(std::max<uint64>(256, sizes.ScratchDataSizeInBytes), EBufferUsageFlags::UNORDERED_ACCESS);
-    return MakeUnique<UpdateRaytracingSceneCmd>(std::move(related), RaytracingSceneRef{this}, instance_buffer, scratch, current, std::move(geometries), std::move(indices), std::move(bytes), uint32(instances.size()), true);
+    return MakeUnique<UpdateRaytracingSceneCmd>(
+        RaytracingSceneRef{this}, instance_buffer, scratch, current, std::move(geometries),
+        std::move(indices), std::move(bytes), uint32(instances.size()), true
+    );
 }
 void Scene::AdvanceFrame() {
     previous = current;
