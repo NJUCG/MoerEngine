@@ -23,12 +23,8 @@
 [[vk::binding(3, DI_BINDING_SLOT)]] RWStructuredBuffer<Moer::DI::PackedReservoir> light_reservoirs;
 [[vk::binding(4, DI_BINDING_SLOT)]] RWTexture2D<float4>                           rw_diffuse_lighting;
 [[vk::binding(5, DI_BINDING_SLOT)]] RWTexture2D<float4>                           rw_specular_lighting;
-[[vk::binding(6, DI_BINDING_SLOT)]] RWTexture2D<int2>                             rw_temporal_sample_pos;
-[[vk::binding(7, DI_BINDING_SLOT)]] RWTexture2DArray<float4>                      rw_gradients;
-[[vk::binding(8, DI_BINDING_SLOT)]] RWTexture2D<float2>                           rw_restir_luminance;
 
-[[vk::binding(9, DI_BINDING_SLOT)]] RWTexture2D<float4> rw_diffuse_lighting_prev;
-
+// Keep the RIS bindings stable for existing compiled variants.
 [[vk::binding(10, DI_BINDING_SLOT)]] RWBuffer<uint2> rw_ris_buffer;
 [[vk::binding(11, DI_BINDING_SLOT)]] RWBuffer<uint4> rw_ris_light_data_buffer;
 [[vk::binding(12, DI_BINDING_SLOT)]] Buffer<float2>  neighbor_offset_buf;
@@ -214,13 +210,7 @@ struct Surface {
 
         float  d = DiffuseTerm(v, n, l, roughness);
         float3 fresnel;
-        float3 s;
-
-        s = SpecularTerm(v, l, n, roughness, specular_f0, fresnel);
-        if (roughness == 0.f) {
-            // perfect reflection, diffuse term is 0
-            // d = 0.f;
-        }
+        float3 s = SpecularTerm(v, l, n, roughness, specular_f0, fresnel);
         float3 reflect_radiance = ((1.f - fresnel) * d * diffuse_albedo + s) * _sample.radiance;
         return STL::Color::Luminance(reflect_radiance) / _sample.solid_angle_pdf;
     }

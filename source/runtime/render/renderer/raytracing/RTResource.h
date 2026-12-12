@@ -5,7 +5,6 @@
 #include "ShaderUtils.h"
 #include "misc/STL.h"
 #include "misc/Types.h"
-#include "renderer/common/RuntimeAssets.h"
 #include "rhi/RHIResource.h"
 #include "scene/Scene.h"
 #include "scene/camera/Camera.h"
@@ -48,13 +47,7 @@ struct FrameResources {
 
     TextureRef normal_roughness; // for denoising
     TextureRef diffuse_lighting;
-    TextureRef prev_diffuse_lighting;
     TextureRef specular_lighting;
-    TextureRef prev_specular_lighting;
-    TextureRef temporal_sample_pos;
-    TextureRef gradients;
-    TextureRef restir_luminance;
-    TextureRef prev_luminance;
     TextureRef denoised_diffuse_lighting;
     TextureRef denoised_specular_lighting;
 
@@ -64,11 +57,6 @@ struct FrameResources {
     TextureRef feedback_color_ping;
     TextureRef feedback_color_pong;
     TextureRef resolved_color;
-};
-
-struct DefaultResources {
-    TextureRef black_tex;
-    TextureRef white_tex;
 };
 
 struct RaytracingBindlessResources {
@@ -92,7 +80,6 @@ struct RTContext {
     struct Config {
         float4      reblur_diffuse_hit_dist_params;
         float4      reblur_specular_hit_dist_params;
-        EFinalColor final_color;
         uint32      denoiser_mode;
         bool        enable_adaptive_local_light_sampling = true;
         uint32      grid_min_local_light_count           = 64;
@@ -103,8 +90,6 @@ public:
 
     void SetBindlessHandles(const GpuScene::Res& gpu_scene_res);
 
-    void FillFrameResources(uint2 _resolution);
-
     void SetResolution(uint2 _resolution);
 
     void SetRaytracingScene(RaytracingSceneRef _rt_scene) {
@@ -113,7 +98,7 @@ public:
 
     void FillLowDiscrepancySequence(CommandList& _cmd_list);
 
-    void CreateEnvMapResources(TextureWithHandle _env_map, CommandList& _cmd_list);
+    void CreateEnvMapResources(const TextureRef& source, CommandList& commands);
 
     // Create light sampling buffers
     void CreateBuffersIfNeeded(
@@ -126,8 +111,6 @@ public:
     void Tick(Camera& _camera, float2 _jitter);
     void AdvanceFrame();
 
-    void SetEnvMapInfos(float _scale, float _rotation);
-
     const RaytracingBindlessHandles& GetBindlessHandles() const {
         return bindless_handles;
     }
@@ -135,8 +118,6 @@ public:
     const RaytracingBindlessResources& GetBindlessResources() const {
         return bindless_resources;
     }
-
-    void LoadDefaultResources(RuntimeAssets& _rt_res);
 
     const UnorderedSet<uint32>& GetAllocatedBdlsBuf() {
         return allocated_bdls_buf;
@@ -170,28 +151,19 @@ public:
     BufferRef ris_light_data_buf;
 
     BufferRef neighbor_offset_buf; // for spatial resampling
-    bool      b_has_neighbor_offset = false;
 
     BufferRef light_reservoir_buf;
 
     TextureRef env_map = nullptr;
 
     TextureRef         env_pdf_tex;
-    Array<TextureView> env_pdf_mips;
     TextureRef         local_light_pdf_tex;
     Array<TextureView> local_light_pdf_mips;
 
-    uint32 max_emissive_meshes;
-    uint32 max_emissive_triangles;
-    uint32 max_prim_lights;
-
-    FrameResources   frame_rt;
-    DefaultResources default_res;
+    FrameResources frame_rt;
 
     ImportanceSamplingContext& is_ctx;
     ShaderUtils&               sd_utils;
-    bool                       b_parallel_process_light = false;
-    uint32                     num_threads              = 4;
 
     RaytracingSceneRef rt_scene;
     bool               b_current_frame = true;

@@ -118,10 +118,6 @@ struct ExportConfig {
     bool           b_export       = false;
 };
 
-struct RTProcessLightConfig {
-    bool parallel_mode = 0;
-    int  num_threads   = 4;
-};
 struct RaytracingConfig {
     float3 sun_direction               = float3(0.f, 0.5f, 0.16f);
     float  directional_light_intensity = 6.f;
@@ -134,7 +130,6 @@ struct RaytracingConfig {
     ToneMappingConfig    tone_mapping_cfg{};
     AntiAliasConfig      aa_cfg{};
     ExportConfig         export_cfg{};
-    RTProcessLightConfig process_light_cfg{};
     Render::EFinalColor  final_color = Render::EFinalColor::EFC_SceneColor;
 };
 

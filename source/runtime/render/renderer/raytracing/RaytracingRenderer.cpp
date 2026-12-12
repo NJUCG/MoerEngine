@@ -39,7 +39,6 @@
 #include <array>
 #include <cstdlib>
 #include <limits>
-#include <new>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -199,16 +198,9 @@ nrd::Denoiser ResolveNrdDenoiser(int denoiser_mode) {
 struct RaytracingRenderer::RuntimeState {
     static constexpr uint64 invalid_tlas_revision = std::numeric_limits<uint64>::max();
 
-    bool b_new_env_map = false;
-
-    TextureRef         env_map{};
-    Array<TextureView> env_mips;
-    TextureWithHandle  env_tex_with_hdl;
-
     RaytracingSceneRef rt_scene{};
 
     ShaderUtils               shader_utils;
-    ImportanceSamplingParams  importance_sampling_params;
     ImportanceSamplingContext importance_sampling_context;
 
     bool first_load = true;
@@ -217,10 +209,7 @@ struct RaytracingRenderer::RuntimeState {
 
     TextureRef output;
 
-    Timer timer;
-
     bool b_feedback_valid = false;
-    bool b_export         = false;
 
     bool                         render_graph_debug_dump                = false;
     bool                         render_graph_parallel_recording        = false;
@@ -249,9 +238,7 @@ struct RaytracingRenderer::RuntimeState {
     UniquePtr<ShowTexturePass>  show_texture_pass;
     UniquePtr<RTContext>        rt_ctx;
     UniquePtr<ToneMappingPass>  tone_mapping_pass;
-
-    AntialiasPass::CreateInfo antialias_pass_info{};
-    UniquePtr<AntialiasPass>  antialias_pass;
+    UniquePtr<AntialiasPass>    antialias_pass;
 
 #if WITH_NRD
     uint64                        nrd_time       = 0ull;
@@ -265,8 +252,7 @@ struct RaytracingRenderer::RuntimeState {
 
     explicit RuntimeState(RaytracingRenderer& renderer, uint2 scene_extent) :
         shader_utils(renderer.manager),
-        importance_sampling_params(CreateImportanceSamplingParams(scene_extent)),
-        importance_sampling_context(importance_sampling_params),
+        importance_sampling_context(CreateImportanceSamplingParams(scene_extent)),
         output(renderer.device.CreateTexture(
             Extent2D(renderer.resolution.x, renderer.resolution.y),
             renderer.GetMainPresentationSurface().GetFormat(),
@@ -291,12 +277,7 @@ struct RaytracingRenderer::RuntimeState {
 
         InitializeGraphicsTexture(output, RenderGraph::TextureAccessType::TransferSource);
         rt_ctx->SetResolution(scene_extent);
-        antialias_pass_info = AntialiasPass::CreateInfo{
-            .motion              = rt_ctx->frame_rt.motion,
-            .feedback_color_ping = rt_ctx->frame_rt.feedback_color_ping,
-            .feedback_color_pong = rt_ctx->frame_rt.feedback_color_pong
-        };
-        antialias_pass = MakeUnique<AntialiasPass>(renderer.device, renderer.manager, antialias_pass_info);
+        antialias_pass = MakeUnique<AntialiasPass>(renderer.device, renderer.manager);
 
 #if WITH_NRD
         nrd_plugin    = renderer.device.LoadPlugin<Ext::NRDPlugin>();
@@ -308,8 +289,6 @@ struct RaytracingRenderer::RuntimeState {
         visualize_config.b_split        = false;
         visualize_config.split_ratio    = 0.5f;
         visualize_config.visualize_mode = EFC_DI;
-
-        timer.Start();
     }
 };
 
@@ -664,16 +643,8 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
 
     bool  skip_present                    = false;
     bool  split_graph_profiling_frame     = false;
-    bool  frame_setup_graph_recorded      = false;
-    bool  graph_primary_recorded          = false;
-    bool  graph_nrd_recorded              = false;
-    bool  graph_antialias_recorded        = false;
-    bool  graph_tone_mapping_recorded     = false;
-    bool  graph_visualize_recorded        = false;
-    bool  graph_ui_recorded               = false;
-    bool  graph_recording_failed          = state.render_graph_recording_failure_latched;
-    bool  tail_ui_recorded              = false;
-    bool  nrd_recorded                    = false;
+    bool  main_graph_recorded             = false;
+    bool  tail_ui_recorded                = false;
     bool  lighting_temporal_history_valid = false;
     bool  scene_resources_recreated       = false;
     bool  output_resources_recreated      = false;
@@ -769,18 +740,14 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         allocated_scene_extent_3d.y
     );
 
-    state.timer.Stop();
-    [[maybe_unused]] const auto frame_time = state.timer.ElapsedMilliseconds();
-    state.timer.Start();
-
     RaytracingFrameFeedback feedback{};
     feedback.frame_id                = frame_packet.frame_id;
     feedback.export_request_finished = ui_config.export_cfg.b_export;
 
     if (frame_packet.scene_updates.scene_ready && frame_packet.runtime_assets_ready &&
-        !graph_recording_failed) {
+        !state.render_graph_recording_failure_latched) {
         bool render_graph_boundary_frame =
-            state.first_load || state.b_new_env_map || scene_resources_recreated ||
+            state.first_load || scene_resources_recreated ||
             output_resources_recreated || ui_config.export_cfg.b_export;
         const bool nrd_active_this_frame = IsNrdDenoiserActive(ui_config.denoiser_cfg.denoiser_type);
         const bool rt_scene_replaced = SubmitSceneUpdates(frame_packet.scene_updates, [&](CommandList& commands) {
@@ -812,9 +779,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
             render_graph_boundary_frame || rt_scene_replaced;
 
         if (state.first_load) {
-            state.first_load    = false;
-            state.b_new_env_map = true;
-
             if (frame_packet.scene_updates.geometry) {
                 Box3D scene_bounds{};
                 scene_bounds.min = float3(0.f);
@@ -877,51 +841,24 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         };
 
         cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-        if (state.b_new_env_map) {
+        if (state.first_load) {
             ScopedGpuMarker environment_marker(
                 cmd_list,
                 "Pass: Environment Setup",
                 GpuMarkerPalette::Pass(),
                 marker_mode_for(cmd_list)
             );
-            auto            src_env_map = runtime_assets.GetDefaultEnvMap();
-            state.env_map               = device.CreateTexture(
-                src_env_map->GetName(),
-                Extent3D(src_env_map->GetExtent()),
-                PF_R16G16B16A16_SFLOAT,
-                ETextureUsageFlags::SAMPLED | ETextureUsageFlags::UNORDERED_ACCESS,
-                src_env_map->GetNumMips()
-            );
-            InitializeGraphicsTexture(state.env_map);
-            state.shader_utils.SampleTextureCS(
-                cmd_list, src_env_map->GetView(0, 1), state.env_map->GetView(0, 1)
-            );
-
-            Sampler sampler{SF_CUBIC, SAM_REPEAT};
-            state.env_tex_with_hdl.tex = state.env_map;
-            state.env_tex_with_hdl.hdl = bindless_array->AllocateTexture(
-                state.env_map->GetView(0, state.env_map->GetNumMips()), sampler
-            );
-
-            for (int i = 0; i < state.env_map->GetNumMips(); ++i) {
-                state.env_mips.push_back(state.env_map->GetView(i));
-            }
-            state.shader_utils.GenerateMips(cmd_list, state.env_mips);
-            state.b_new_env_map = false;
-
-            state.rt_ctx->LoadDefaultResources(runtime_assets);
-            state.rt_ctx->CreateEnvMapResources(state.env_tex_with_hdl, cmd_list);
+            state.rt_ctx->CreateEnvMapResources(runtime_assets.GetDefaultEnvMap(), cmd_list);
+            state.first_load = false;
         }
 
         if (!state.tone_mapping_pass) {
             ToneMappingPass::CreateInfo info{};
-            info.color_lut          = state.rt_ctx->default_res.black_tex;
+            info.color_lut          = runtime_assets.GetTexture("black.png");
             state.tone_mapping_pass = MakeUnique<ToneMappingPass>(device, manager, info);
         }
 
         Camera& camera = frame_packet.scene_updates.main_camera;
-        state.rt_ctx->FillLowDiscrepancySequence(cmd_list);
-        state.b_export = ui_config.export_cfg.b_export;
 
         ToneMappingPass::Params tone_params{};
         AntialiasPass::Params   aa_params{};
@@ -956,8 +893,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
             state.rt_ctx->config.grid_min_local_light_count = static_cast<uint32>(
                 std::max(ui_config.restir_di_cfg.initial_sample_config.grid_min_local_light_count, 1)
             );
-            di_initial_sample_config.env_map_is =
-                state.importance_sampling_context.GetLightBufferParams().env_light.light_cnt;
             di_temporal_resampling_config.bias_correction_mode =
                 ui_config.restir_di_cfg.temporal_resample_config.bias_correction;
             di_temporal_resampling_config.depth_threshold =
@@ -998,8 +933,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
             aa_params.enable_history_clamp = aa_cfg.enable_history_clamping;
 
             state.antialias_pass->SetJitter(aa_cfg.jitter_mode);
-            state.rt_ctx->b_parallel_process_light = ui_config.process_light_cfg.parallel_mode;
-            state.rt_ctx->num_threads              = ui_config.process_light_cfg.num_threads;
         }
 
         state.importance_sampling_context.TickFrame(time);
@@ -1057,7 +990,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         prepared_lights.emplace(
             state.prepare_light_pass->Prepare(*state.rt_ctx, scene_snapshot, state.rt_instance_revision)
         );
-        if (!graph_recording_failed && state.rt_scene) {
+        if (state.rt_scene) {
             const bool needs_tlas_build =
                 IsLegacyTlasUpdateEnabled() ||
                 state.current_tlas_revision != state.rt_instance_revision;
@@ -1066,7 +999,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
             ));
         }
 #if WITH_NRD
-        if (!graph_recording_failed && nrd_active_this_frame) {
+        if (nrd_active_this_frame) {
             auto command = NrdDenoisePass::Prepare(
                 state.nrd_interface,
                 static_cast<uint32>(state.nrd_time),
@@ -1085,12 +1018,10 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         }
 #endif
 
-        if (!prepared_frame_setup && !graph_recording_failed) {
+        if (!prepared_frame_setup) {
             throw std::runtime_error("Raytracing frame setup is unavailable");
         }
-        const bool unified_graph_eligible = prepared_frame_setup.has_value() && !graph_recording_failed;
-
-        if (unified_graph_eligible) {
+        {
             RenderGraph graph(
                 "Raytracing.Frame",
                 RenderGraph::QueueTopology::FromRHI()
@@ -1135,7 +1066,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                             NrdDenoisePass::AddPasses(graph, graph_resources, *prepared_nrd);
             }
 #endif
-            const bool composition_in_graph = true;
             const bool composition_added =
                 lighting_added && nrd_added &&
                 state.composition_pass->AddPasses(
@@ -1143,28 +1073,12 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                     graph_resources,
                     *state.rt_ctx
                 );
-            const bool antialias_in_graph = true;
-            const bool antialias_added =
-                composition_added && state.antialias_pass->AddPasses(
-                                                                 graph,
-                                                                 graph_resources,
-                                                                 *state.rt_ctx,
-                                                                 aa_params,
-                                                                 state.b_feedback_valid,
-                                                                 state.rt_ctx->frame_rt.hdr_color,
-                                                                 state.rt_ctx->frame_rt.resolved_color
-                                                             );
-            const bool tone_mapping_in_graph = true;
-            const bool tone_mapping_added =
-                antialias_added && state.tone_mapping_pass->AddPasses(
-                                                                  graph,
-                                                                  graph_resources,
-                                                                  *state.rt_ctx,
-                                                                  tone_params,
-                                                                  state.rt_ctx->frame_rt.resolved_color,
-                                                                  state.rt_ctx->frame_rt.ldr_color
-                                                              );
-            const bool visualize_in_graph = true;
+            const auto& frame = state.rt_ctx->frame_rt;
+            const bool antialias_added = composition_added && state.antialias_pass->AddPasses(
+                graph, graph_resources, frame, aa_params, state.b_feedback_valid
+            );
+            const bool tone_mapping_added = antialias_added &&
+                state.tone_mapping_pass->AddPasses(graph, graph_resources, frame, tone_params);
             const bool visualize_added =
                 tone_mapping_added && state.visualize_pass->AddPasses(
                     graph,
@@ -1172,14 +1086,13 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                     *state.rt_ctx,
                     state.visualize_config
                 );
-            const bool show_texture_in_graph = show_texture_requested;
             RenderGraph::TextureHandle selected_graph_texture{};
-            if (show_texture_in_graph) {
+            if (show_texture_requested) {
                 selected_graph_texture =
                     ImportRTGraphTexture(graph, "RT.selected_material_texture", selected_debug_texture);
             }
             const bool show_texture_added =
-                !show_texture_in_graph || (visualize_added && state.show_texture_pass->AddPass(
+                !show_texture_requested || (visualize_added && state.show_texture_pass->AddPass(
                                                                   graph,
                                                                   selected_graph_texture,
                                                                   graph_resources.ldr_color,
@@ -1343,16 +1256,8 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                         gpu_profiling
                     )) {
                     split_graph_profiling_frame = graph_recording_profiling_started;
-                    frame_setup_graph_recorded  = true;
-                    graph_primary_recorded      = true;
-#if WITH_NRD
-                    graph_nrd_recorded          =
-                        nrd_active_this_frame && nrd_added;
-#endif
-                    graph_antialias_recorded    = antialias_in_graph;
-                    graph_tone_mapping_recorded = tone_mapping_in_graph;
-                    graph_visualize_recorded    = visualize_in_graph;
-                    graph_ui_recorded           = ui_added;
+                    // The compiled graph always contains setup, lighting, TAA, tone mapping and UI.
+                    main_graph_recorded = true;
                 } else {
                     if (gpu_profile_frame.Valid() &&
                         (cmd_list.HasGpuScopeRecorder() ||
@@ -1374,24 +1279,14 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                 }
             }
         }
-        if (!graph_recording_failed) {
-            // The final tail after the compiled graph belongs to one fresh
-            // persistent-list generation. Repeated calls below reuse this
-            // recorder until export or the final tail seals the generation.
-            static_cast<void>(ensure_next_profile_source(
-                cmd_list, graphics_profile_binding
-            ));
-        }
+        // Begin a fresh command list for the export or final tail.
+        static_cast<void>(ensure_next_profile_source(cmd_list, graphics_profile_binding));
         feedback.configured_local_light_sample_mode    = local_light_sampling.configured_mode;
         feedback.effective_local_light_sample_mode     = local_light_sampling.effective_mode;
         feedback.adaptive_local_light_fallback_applied = local_light_sampling.adaptive_fallback_applied;
         feedback.local_light_count                     = local_light_sampling.local_light_count;
 
-#if WITH_NRD
-        nrd_recorded = graph_nrd_recorded;
-#endif
-
-        if (state.b_export) {
+        if (ui_config.export_cfg.b_export) {
             close_renderer_marker();
             static_cast<void>(ensure_next_profile_source(
                 cmd_list, graphics_profile_binding
@@ -1508,7 +1403,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         GpuMarkerPalette::Ui(),
         marker_mode_for(cmd_list)
     );
-    if (!graph_ui_recorded &&
+    if (!main_graph_recorded &&
         prepared_ui->GetRecordingState() ==
             UiFrameGraphPass::ERecordingState::Prepared) {
         try {
@@ -1537,7 +1432,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                 marker_mode_for(cmd_list)
             );
             prepared_ui->Abandon();
-            graph_recording_failed                       = true;
             state.render_graph_recording_failure_latched = true;
             LOG_CRITICAL(
                 "[RenderGraph][UI] Compiled copied-frame recording failed: {}. "
@@ -1559,7 +1453,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                 marker_mode_for(cmd_list)
             );
             prepared_ui->Abandon();
-            graph_recording_failed                       = true;
             state.render_graph_recording_failure_latched = true;
             LOG_CRITICAL(
                 "[RenderGraph][UI] Compiled copied-frame recording failed. "
@@ -1677,7 +1570,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
     }
 
     bool ui_source_accepted = false;
-    if (graph_ui_recorded && ui_graph_submission_fence) {
+    if (main_graph_recorded && ui_graph_submission_fence) {
         ui_source_accepted =
             ui_graph_submission_fence->WaitSubmitted(1);
         independent_submission_source_failed =
@@ -1713,7 +1606,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
     frame_native_accepted =
         frame_native_accepted && ui_recording_committed;
 #if WITH_NRD
-    if (nrd_recorded && prepared_nrd) {
+    if (main_graph_recorded && prepared_nrd) {
         const bool upstream_sources_accepted =
             frame_native_accepted;
         const bool nrd_submission_accepted =
@@ -1774,9 +1667,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
     frame_native_accepted = export_frame_decision.frame_accepted;
     feedback.export_consumed =
         export_frame_decision.export_consumed;
-    if (feedback.export_consumed) {
-        state.b_export = false;
-    }
     if (!frame_native_accepted) {
         if (export_frame_decision.latch_renderer) {
             state.render_graph_recording_failure_latched = true;
@@ -1802,37 +1692,23 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
             );
         }
     }
-    const bool frame_setup_accepted =
-        frame_native_accepted &&
-        frame_setup_graph_recorded;
-    if (frame_setup_accepted && prepared_frame_setup) {
+    if (frame_native_accepted && main_graph_recorded) {
+        assert(prepared_frame_setup && prepared_lights);
         if (prepared_frame_setup->BuildsTlas()) {
             state.current_tlas_revision = state.rt_instance_revision;
             ++state.renderer_tlas_build_count;
         } else {
             ++state.renderer_tlas_skip_count;
         }
-    }
-    if (frame_native_accepted && prepared_lights &&
-        graph_primary_recorded) {
+
         state.prepare_light_pass->CommitAcceptedFrame(*state.rt_ctx, std::move(*prepared_lights));
-    }
-    if (frame_native_accepted &&
-        graph_antialias_recorded) {
         state.antialias_pass->CommitAcceptedFrame();
         state.b_feedback_valid = true;
-    }
-    if (frame_native_accepted &&
-        graph_tone_mapping_recorded) {
         state.tone_mapping_pass->CommitAcceptedFrame(
             tone_mapping_elapsed_for_commit, tone_mapping_enabled_for_commit
         );
-    }
-    if (frame_native_accepted &&
-        graph_primary_recorded) {
+
         state.gbuffer_initialized_history_mask |= gbuffer_history_bit;
-    }
-    if (frame_native_accepted && graph_primary_recorded) {
         const auto& buffer_indices          = state.rt_ctx->is_ctx.GetReSTIRDIBufferIndices();
         for (const uint32 reservoir_slice : {
                  buffer_indices.initial_sample_output_buff_idx,
@@ -1843,11 +1719,8 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                 state.lighting_initialized_reservoir_mask |= uint8(1u << reservoir_slice);
             }
         }
-    }
-    if (frame_setup_accepted) {
         state.rt_ctx->AdvanceFrame();
-    }
-    if (frame_setup_accepted && state.rt_scene) {
+        assert(state.rt_scene);
         // RaytracingScene is a ping-pong builder: the TLAS consumed by this
         // accepted frame becomes GetPrevTlas(), while GetTlas() rotates to the
         // slot that may need rebuilding next frame. Mirror that slot rotation
@@ -2009,9 +1882,7 @@ bool RaytracingRenderer::RecreateSceneResources(uint2 new_extent) {
 
     state.rt_ctx->SetResolution(new_extent);
 
-    state.importance_sampling_context.~ImportanceSamplingContext();
-    state.importance_sampling_params.render_size = new_extent;
-    new (&state.importance_sampling_context) ImportanceSamplingContext(state.importance_sampling_params);
+    state.importance_sampling_context = ImportanceSamplingContext(CreateImportanceSamplingParams(new_extent));
 
 #if WITH_NRD
     state.nrd_interface =
@@ -2021,12 +1892,9 @@ bool RaytracingRenderer::RecreateSceneResources(uint2 new_extent) {
     state.nrd_was_active = false;
 #endif
 
-    state.antialias_pass_info.motion              = state.rt_ctx->frame_rt.motion;
-    state.antialias_pass_info.feedback_color_ping = state.rt_ctx->frame_rt.feedback_color_ping;
-    state.antialias_pass_info.feedback_color_pong = state.rt_ctx->frame_rt.feedback_color_pong;
     // The TAA pipeline is resolution-independent. Keep the pass alive so an
     // in-flight frame cannot observe its Vulkan pipeline being destroyed.
-    state.antialias_pass->RebindResources(state.antialias_pass_info);
+    state.antialias_pass->ResetHistory();
     state.b_feedback_valid = false;
     state.gbuffer_initialized_history_mask     = 0;
     state.lighting_working_set                 = {};

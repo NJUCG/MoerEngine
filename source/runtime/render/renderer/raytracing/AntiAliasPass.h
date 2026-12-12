@@ -37,12 +37,6 @@ public:
         float enable_history_clamp = true;
     };
 
-    struct CreateInfo {
-        TextureRef motion;
-        TextureRef feedback_color_ping;
-        TextureRef feedback_color_pong;
-    };
-
     struct PreparedCommand {
         TAAParams params{};
         uint3     dispatch_groups{};
@@ -56,17 +50,15 @@ public:
         TextureRef feedback_write{};
     };
 
-    AntialiasPass(RenderDevice& device, class ShaderManager& manager, CreateInfo info);
+    AntialiasPass(RenderDevice& device, class ShaderManager& manager);
 
-    void RebindResources(const CreateInfo& info);
+    void ResetHistory();
     bool AddPasses(
         RenderGraph&                 graph,
         const RTGraphFrameResources& graph_resources,
-        const RTContext&             rt_ctx,
+        const FrameResources&        frame,
         Params                       params,
-        bool                         prev_view_valid,
-        TextureRef                   input,
-        TextureRef                   output
+        bool                         prev_view_valid
     );
     void   CommitAcceptedFrame();
     void   SetJitter(EJitter _jitter_mode);
@@ -150,10 +142,6 @@ private:
         const TextureRef& output
     ) const;
     static PreparedCommand Prepare(const SetupInput& input);
-    RecordResources CaptureResources(
-        TextureRef input,
-        TextureRef output
-    ) const;
     static void RecordConstantsUpload(
         CommandList&           cmd_list,
         const RecordingOwner&  owner,
@@ -169,10 +157,6 @@ private:
     uint32  frame_idx   = 0;
     float2  jitter      = float2(0.f);
     EJitter jitter_mode = EJitter::MSAA;
-
-    TextureRef motion;
-    TextureRef feedback_color_ping;
-    TextureRef feedback_color_pong;
 
     SharedPtr<RecordingOwner> recording_owner;
 };

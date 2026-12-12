@@ -88,19 +88,11 @@ public:
 
 public:
     ToneMappingPass(RenderDevice& device, ShaderManager& manager, CreateInfo info);
-    void Process(
-        CommandList& cmd_list,
-        Params       params,
-        TextureRef   source_texture,
-        TextureRef   target_texture
-    );
     bool AddPasses(
         RenderGraph&                 graph,
         const RTGraphFrameResources& graph_resources,
-        const RTContext&             rt_ctx,
-        Params                       params,
-        TextureRef                   source_texture,
-        TextureRef                   target_texture
+        const FrameResources&        frame,
+        Params                       params
     );
     void CommitAcceptedFrame(float elapsed_time, bool enabled);
 
@@ -117,10 +109,6 @@ private:
     PreparedCommand Prepare(
         Params            params,
         const TextureRef& source_texture
-    ) const;
-    RecordResources CaptureResources(
-        TextureRef source_texture,
-        TextureRef target_texture
     ) const;
     static void RecordConstantsUpload(
         CommandList&           cmd_list,

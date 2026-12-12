@@ -132,16 +132,6 @@ void GBufferPass::RecordPostProcessGBuffer(
         .Dispatch(command.dispatch_groups, "PostProcessGBuffer");
 }
 
-void GBufferPass::Process(CommandList& cmd_list, RTContext& rt_ctx) {
-    const PreparedCommand command   = Prepare(rt_ctx);
-    const RecordResources resources = CaptureResources(rt_ctx);
-    cmd_list.PushScopeWithTimeScope("GBufferPass");
-    RecordConstantsUpload(cmd_list, command);
-    RecordTraceGBuffer(cmd_list, command, resources);
-    RecordPostProcessGBuffer(cmd_list, command, resources);
-    cmd_list.PopScopeWithTimeScope();
-}
-
 bool GBufferPass::AddPasses(
     RenderGraph&                 graph,
     const RTGraphFrameResources& graph_resources,

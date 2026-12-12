@@ -34,12 +34,6 @@ public:
 
     ShowTexturePass(ShaderManager& manager, BindlessArrayRef bindless_array);
 
-    void Process(
-        CommandList&             cmd_list,
-        ShowTextureParams        params,
-        const TextureRef&        source,
-        const TextureRef&        target
-    );
     bool AddPass(
         RenderGraph&               graph,
         RenderGraph::TextureHandle source_handle,
