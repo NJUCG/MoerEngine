@@ -184,6 +184,15 @@ private:
     size_t                          max_pending_frames  = 0;
 };
 
+std::filesystem::path WorkspaceFromExecutable(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    if (path.filename().string().find(".exe") == std::string::npos) {
+        return path;
+    }
+#endif
+    return path.parent_path();
+}
+
 std::optional<std::filesystem::path> ParseConfigOverride(int argc, const char** argv) {
     constexpr std::string_view config_prefix = "--config=";
 
@@ -273,84 +282,6 @@ void ValidateFaultInjectionArguments(int argc, const char** argv) {
 #endif
 }
 
-bool ParseThreadingRendererSwitchValidation(int argc, const char** argv) {
-    constexpr std::string_view argument_name = "--threading-renderer-switch-validation";
-    constexpr std::string_view value_prefix  = "--threading-renderer-switch-validation=";
-
-    bool enabled = false;
-    for (int index = 1; index < argc; ++index) {
-        const std::string_view argument = argv[index];
-        if (argument.starts_with(value_prefix)) {
-            throw std::invalid_argument(
-                "--threading-renderer-switch-validation is a flag and does not accept a value"
-            );
-        }
-        if (argument != argument_name) {
-            continue;
-        }
-        if (enabled) {
-            throw std::invalid_argument(
-                "--threading-renderer-switch-validation may be specified only once"
-            );
-        }
-        enabled = true;
-    }
-    return enabled;
-}
-
-bool ParseThreadingRasterLifecycleValidation(int argc, const char** argv) {
-    constexpr std::string_view argument_name = "--threading-raster-lifecycle-validation";
-    constexpr std::string_view value_prefix  = "--threading-raster-lifecycle-validation=";
-
-    bool enabled = false;
-    for (int index = 1; index < argc; ++index) {
-        const std::string_view argument = argv[index];
-        if (argument.starts_with(value_prefix)) {
-            throw std::invalid_argument(
-                "--threading-raster-lifecycle-validation is a flag and does not accept a value"
-            );
-        }
-        if (argument != argument_name) {
-            continue;
-        }
-        if (enabled) {
-            throw std::invalid_argument(
-                "--threading-raster-lifecycle-validation may be specified only once"
-            );
-        }
-        enabled = true;
-    }
-    return enabled;
-}
-
-bool ParseProfileCaptureLifecycleValidation(int argc, const char** argv) {
-    constexpr std::string_view argument_name =
-        "--profile-capture-lifecycle-validation";
-    constexpr std::string_view value_prefix =
-        "--profile-capture-lifecycle-validation=";
-
-    bool enabled = false;
-    for (int index = 1; index < argc; ++index) {
-        const std::string_view argument = argv[index];
-        if (argument.starts_with(value_prefix)) {
-            throw std::invalid_argument(
-                "--profile-capture-lifecycle-validation is a flag and does not "
-                "accept a value"
-            );
-        }
-        if (argument != argument_name) {
-            continue;
-        }
-        if (enabled) {
-            throw std::invalid_argument(
-                "--profile-capture-lifecycle-validation may be specified only once"
-            );
-        }
-        enabled = true;
-    }
-    return enabled;
-}
-
 std::optional<std::string>
 ParseThreadingRasterFramebufferValidation(int argc, const char** argv) {
     constexpr std::string_view argument_name = "--threading-raster-framebuffer-validation";
@@ -393,6 +324,71 @@ ParseThreadingRasterFramebufferValidation(int argc, const char** argv) {
         selection = *candidate;
     }
     return selection.has_value() ? std::optional<std::string>(std::string(*selection)) : std::nullopt;
+}
+
+struct ValidationOptions {
+    bool                       renderer_switch;
+    bool                       raster_lifecycle;
+    std::optional<std::string> raster_framebuffer;
+    bool                       profile_capture_lifecycle;
+
+    bool RequiresRaster() const {
+        return renderer_switch || raster_lifecycle || raster_framebuffer.has_value();
+    }
+
+    void CheckConfig(const Config::GlobalConfig& config) const {
+        if (RequiresRaster() && config.engine.render.default_render_method != "Raster") {
+            throw std::invalid_argument(
+                "threading Raster validation requires engine.render.default_render_method = \"Raster\""
+            );
+        }
+        if (profile_capture_lifecycle && !config.engine.profile_dump.enabled) {
+            throw std::invalid_argument(
+                "--profile-capture-lifecycle-validation requires engine.profile_dump.enabled = true"
+            );
+        }
+    }
+};
+
+ValidationOptions ParseValidationOptions(int argc, const char** argv) {
+    const auto flag = [argc, argv](std::string_view name) {
+        bool enabled = false;
+        for (int index = 1; index < argc; ++index) {
+            const std::string_view argument = argv[index];
+            if (!argument.starts_with(name)) {
+                continue;
+            }
+            const auto suffix = argument.substr(name.size());
+            if (suffix.starts_with('=')) {
+                throw std::invalid_argument(std::string(name) + " is a flag and does not accept a value");
+            }
+            if (suffix.empty()) {
+                if (enabled) {
+                    throw std::invalid_argument(std::string(name) + " may be specified only once");
+                }
+                enabled = true;
+            }
+        }
+        return enabled;
+    };
+
+    ValidationOptions options{
+        .renderer_switch           = flag("--threading-renderer-switch-validation"),
+        .raster_lifecycle          = flag("--threading-raster-lifecycle-validation"),
+        .raster_framebuffer        = ParseThreadingRasterFramebufferValidation(argc, argv),
+        .profile_capture_lifecycle = flag("--profile-capture-lifecycle-validation")
+    };
+    if (options.renderer_switch && options.raster_lifecycle) {
+        throw std::invalid_argument(
+            "renderer-switch and Raster lifecycle validation modes are mutually exclusive"
+        );
+    }
+    if (options.profile_capture_lifecycle && options.RequiresRaster()) {
+        throw std::invalid_argument(
+            "profile-capture lifecycle validation is mutually exclusive with threading Raster validation modes"
+        );
+    }
+    return options;
 }
 
 ERenderMethod ParseDefaultRenderMethod(std::string_view render_method_name) {
@@ -508,41 +504,12 @@ Engine::Engine() {}
 void Engine::ValidateCommandLine(int argc, const char** argv) {
     (void)ParseStartupCVarOverrides(argc, argv);
     ValidateFaultInjectionArguments(argc, argv);
-    const bool renderer_switch_validation =
-        ParseThreadingRendererSwitchValidation(argc, argv);
-    const bool raster_lifecycle_validation =
-        ParseThreadingRasterLifecycleValidation(argc, argv);
-    const auto raster_framebuffer_validation =
-        ParseThreadingRasterFramebufferValidation(argc, argv);
-    const bool profile_capture_lifecycle_validation =
-        ParseProfileCaptureLifecycleValidation(argc, argv);
-    if (renderer_switch_validation && raster_lifecycle_validation) {
-        throw std::invalid_argument(
-            "renderer-switch and Raster lifecycle validation modes are mutually exclusive"
-        );
-    }
-    if (profile_capture_lifecycle_validation &&
-        (renderer_switch_validation || raster_lifecycle_validation ||
-         raster_framebuffer_validation.has_value())) {
-        throw std::invalid_argument(
-            "profile-capture lifecycle validation is mutually exclusive with "
-            "threading Raster validation modes"
-        );
-    }
-    if (!renderer_switch_validation && !raster_lifecycle_validation &&
-        !raster_framebuffer_validation.has_value() &&
-        !profile_capture_lifecycle_validation) {
+    const auto validation = ParseValidationOptions(argc, argv);
+    if (!validation.RequiresRaster() && !validation.profile_capture_lifecycle) {
         return;
     }
 
-    std::filesystem::path workspace_path = argv[0];
-#if defined(_WIN32)
-    workspace_path = workspace_path.filename().string().find(".exe") != std::string::npos ?
-                         workspace_path.parent_path() :
-                         workspace_path;
-#else
-    workspace_path = workspace_path.parent_path();
-#endif
+    const auto workspace_path = WorkspaceFromExecutable(argv[0]);
     const std::filesystem::path config_path =
         ParseConfigOverride(argc, argv).value_or(workspace_path / "MoerEngine.toml");
     if (!std::filesystem::is_regular_file(config_path)) {
@@ -553,23 +520,8 @@ void Engine::ValidateCommandLine(int argc, const char** argv) {
     }
     const auto validation_config =
         Config::GlobalConfig::LoadConfigFromTomlFile(config_path.generic_string());
-    if ((renderer_switch_validation || raster_lifecycle_validation ||
-         raster_framebuffer_validation.has_value()) &&
-        validation_config.engine.render.default_render_method != "Raster") {
-        throw std::invalid_argument(
-            "threading Raster validation requires "
-            "engine.render.default_render_method = \"Raster\""
-        );
-    }
-    if (profile_capture_lifecycle_validation &&
-        !validation_config.engine.profile_dump.enabled) {
-        throw std::invalid_argument(
-            "--profile-capture-lifecycle-validation requires "
-            "engine.profile_dump.enabled = true"
-        );
-    }
-    if (profile_capture_lifecycle_validation &&
-        validation_config.engine.profile_dump.output_path.empty()) {
+    validation.CheckConfig(validation_config);
+    if (validation.profile_capture_lifecycle && validation_config.engine.profile_dump.output_path.empty()) {
         throw std::invalid_argument(
             "--profile-capture-lifecycle-validation requires a non-empty "
             "engine.profile_dump.output_path"
@@ -1162,12 +1114,7 @@ void Engine::Init(
 
     report_startup("Starting engine core", "Initializing logging and configuration");
 
-    std::filesystem::path path = argv[0];
-#if defined(_WIN32)
-    path = path.filename().string().find(".exe") != std::string::npos ? path.parent_path() : path;
-#else
-    path = path.parent_path();
-#endif
+    const auto path = WorkspaceFromExecutable(argv[0]);
     const std::string log_directory = (path / "logs").generic_string();
 
     // Init LogSystem
@@ -1233,43 +1180,9 @@ void Engine::Init(
 #else
     ValidateFaultInjectionArguments(argc, argv);
 #endif
-    const bool renderer_switch_validation_enabled =
-        ParseThreadingRendererSwitchValidation(argc, argv);
-    const bool raster_lifecycle_validation_enabled =
-        ParseThreadingRasterLifecycleValidation(argc, argv);
-    const auto raster_framebuffer_validation =
-        ParseThreadingRasterFramebufferValidation(argc, argv);
-    m_profile_capture_lifecycle_validation_enabled =
-        ParseProfileCaptureLifecycleValidation(argc, argv);
-    if (renderer_switch_validation_enabled && raster_lifecycle_validation_enabled) {
-        throw std::invalid_argument(
-            "renderer-switch and Raster lifecycle validation modes are mutually exclusive"
-        );
-    }
-    if (m_profile_capture_lifecycle_validation_enabled &&
-        (renderer_switch_validation_enabled ||
-         raster_lifecycle_validation_enabled ||
-         raster_framebuffer_validation.has_value())) {
-        throw std::invalid_argument(
-            "profile-capture lifecycle validation is mutually exclusive with "
-            "threading Raster validation modes"
-        );
-    }
-    if ((renderer_switch_validation_enabled || raster_lifecycle_validation_enabled ||
-         raster_framebuffer_validation.has_value()) &&
-        config.engine.render.default_render_method != "Raster") {
-        throw std::invalid_argument(
-            "threading Raster validation requires "
-            "engine.render.default_render_method = \"Raster\""
-        );
-    }
-    if (m_profile_capture_lifecycle_validation_enabled &&
-        !config.engine.profile_dump.enabled) {
-        throw std::invalid_argument(
-            "--profile-capture-lifecycle-validation requires "
-            "engine.profile_dump.enabled = true"
-        );
-    }
+    const auto validation = ParseValidationOptions(argc, argv);
+    validation.CheckConfig(config);
+    m_profile_capture_lifecycle_validation_enabled = validation.profile_capture_lifecycle;
 
     m_console_control->PublishPolicyClampedSubmissionBatchWindow(submission_batch_window);
     CVar::SealStartupOnlyCVars();
@@ -1386,11 +1299,10 @@ void Engine::Init(
         ParseDefaultRenderMethod(config.engine.render.default_render_method);
     m_editor_config->scene_path = config.engine.scene.scene_path;
     m_console_control->BindEditorConfig(*m_editor_config);
-    if (raster_framebuffer_validation.has_value()) {
-        m_editor_config->validation_selected_frame_buffer_name =
-            *raster_framebuffer_validation;
+    if (validation.raster_framebuffer) {
+        m_editor_config->validation_selected_frame_buffer_name = *validation.raster_framebuffer;
     }
-    if (renderer_switch_validation_enabled) {
+    if (validation.renderer_switch) {
         m_renderer_switch_validation_stage = ERendererSwitchValidationStage::InitialRaster;
         LOG_INFO(
             "[ThreadingValidation][RendererSwitch] Enabled; sequence=Raster reload, "
@@ -1398,7 +1310,7 @@ void Engine::Init(
             "stable_ready_gt_frames=12."
         );
     }
-    if (raster_lifecycle_validation_enabled) {
+    if (validation.raster_lifecycle) {
         m_raster_lifecycle_validation_enabled = true;
         LOG_INFO(
             "[ThreadingValidation][RasterLifecycle] Enabled; stable_ready_gt_frames=12."

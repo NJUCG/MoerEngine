@@ -6,7 +6,6 @@
 #include <imgui_internal.h>
 
 #include <string_view>
-#include <utility>
 
 namespace Moer {
 
@@ -16,17 +15,28 @@ constexpr const char*      k_editor_window_visibility_type    = "EditorWindowVis
 constexpr const char*      k_editor_window_visibility_name    = "Main";
 constexpr std::string_view k_editor_window_visibility_section = "[EditorWindowVisibility][Main]";
 
-constexpr std::pair<const char*, bool EditorWindowVisibilitySettings::*> k_window_visibility_fields[] = {
-    {"SceneColor", &EditorWindowVisibilitySettings::scene_color},
-    {"SceneView", &EditorWindowVisibilitySettings::scene_view},
-    {"Hierarchy", &EditorWindowVisibilitySettings::hierarchy},
-    {"Inspector", &EditorWindowVisibilitySettings::inspector},
-    {"Configs", &EditorWindowVisibilitySettings::config},
-    {"SceneEditing", &EditorWindowVisibilitySettings::scene_editing},
-    {"Console", &EditorWindowVisibilitySettings::console},
-    {"ProfileCapture", &EditorWindowVisibilitySettings::profile_capture},
-    {"ProfileViewer", &EditorWindowVisibilitySettings::profile_viewer},
-    {"MemoryProfiler", &EditorWindowVisibilitySettings::memory_profiler},
+struct WindowField {
+    const char* ini_key;
+    const char* title;
+    bool EditorWindowVisibilitySettings::*visible;
+};
+
+constexpr WindowField k_window_visibility_fields[] = {
+    {"SceneColor", "Game", &EditorWindowVisibilitySettings::scene_color},
+    {"SceneView", "Scene", &EditorWindowVisibilitySettings::scene_view},
+    {"Hierarchy", "Hierarchy", &EditorWindowVisibilitySettings::hierarchy},
+    {"Inspector", "Inspector", &EditorWindowVisibilitySettings::inspector},
+    {"Configs", "Configs", &EditorWindowVisibilitySettings::config},
+    {"SceneEditing", "Scene Editing", &EditorWindowVisibilitySettings::scene_editing},
+    {"Console", "Console", &EditorWindowVisibilitySettings::console},
+    {"ProfileCapture", "Profile Capture", &EditorWindowVisibilitySettings::profile_capture},
+    {"ProfileViewer", "Profile Viewer", &EditorWindowVisibilitySettings::profile_viewer},
+#if WITH_PROFILE
+    {"MemoryProfiler", "Memory Profiler", &EditorWindowVisibilitySettings::memory_profiler},
+#else
+    // Keep the saved preference when the profiler is unavailable in this build.
+    {"MemoryProfiler", nullptr, &EditorWindowVisibilitySettings::memory_profiler},
+#endif
 };
 
 EditorWindowVisibilitySettings g_editor_window_visibility_settings;
@@ -58,8 +68,8 @@ void ParseEditorWindowVisibilityLine(EditorWindowVisibilitySettings& settings, s
         return;
     }
 
-    for (const auto& [key, member] : k_window_visibility_fields) {
-        if (TryParseBoolSetting(line, key, settings.*member)) {
+    for (const auto& field : k_window_visibility_fields) {
+        if (TryParseBoolSetting(line, field.ini_key, settings.*field.visible)) {
             settings.loaded = true;
             return;
         }
@@ -92,8 +102,8 @@ void EditorWindowVisibilitySettingsWriteAll(ImGuiContext*, ImGuiSettingsHandler*
     }
 
     out_buf->appendf("[%s][%s]\n", k_editor_window_visibility_type, k_editor_window_visibility_name);
-    for (const auto& [key, member] : k_window_visibility_fields) {
-        out_buf->appendf("%s=%d\n", key, settings.*member ? 1 : 0);
+    for (const auto& field : k_window_visibility_fields) {
+        out_buf->appendf("%s=%d\n", field.ini_key, settings.*field.visible ? 1 : 0);
     }
     out_buf->append("\n");
 }
@@ -160,11 +170,25 @@ namespace EditorUISettings {
 const EditorWindowVisibilitySettings& LoadWindowVisibilitySettings() {
     RegisterEditorWindowVisibilitySettingsHandler();
     LoadEditorWindowVisibilitySettingsFromLoadedIni();
-    return g_editor_window_visibility_settings;
+    auto& settings = g_editor_window_visibility_settings;
+    if (!settings.loaded) {
+        // Older ini files only have ImGui's per-window layout entries.
+        for (const auto& field : k_window_visibility_fields) {
+            if (field.title) {
+                settings.*field.visible = ImGui::FindWindowSettingsByID(ImHashStr(field.title)) != nullptr;
+            }
+        }
+        settings.scene_color |= ImGui::FindWindowSettingsByID(ImHashStr("Scene Color")) != nullptr;
+    }
+    return settings;
 }
 
-const EditorWindowVisibilitySettings& GetWindowVisibilitySettings() {
-    return g_editor_window_visibility_settings;
+void ShowWindowMenuItems(EditorWindowVisibilitySettings& settings) {
+    for (const auto& field : k_window_visibility_fields) {
+        if (field.title) {
+            ImGui::MenuItem(field.title, nullptr, &(settings.*field.visible));
+        }
+    }
 }
 
 void StoreWindowVisibilitySettings(const EditorWindowVisibilitySettings& settings) {

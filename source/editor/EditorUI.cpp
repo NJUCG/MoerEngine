@@ -10,7 +10,6 @@
 #include "window/WindowInput.h"
 
 // Editor
-#include "EditorUISettings.h"
 #include "EditorUIStyle.h"
 #include "scene/Scene.h"
 #include "scene/loader/GaussianPlyLoader.h"
@@ -84,43 +83,7 @@ EditorUI::EditorUI(
     m_remote_controller(remote_controller),
     m_ui_renderer(std::move(renderer)) {
 
-    const EditorWindowVisibilitySettings& window_visibility_settings =
-        EditorUISettings::LoadWindowVisibilitySettings();
-
-    const auto has_saved_window_settings = [](const char* window_name) {
-        return ImGui::FindWindowSettingsByID(ImHashStr(window_name)) != nullptr;
-    };
-
-    if (window_visibility_settings.loaded) {
-        m_b_show_scene_color   = window_visibility_settings.scene_color;
-        m_b_show_scene_view    = window_visibility_settings.scene_view;
-        m_b_show_hierarchy     = window_visibility_settings.hierarchy;
-        m_b_show_inspector     = window_visibility_settings.inspector;
-        m_b_show_config        = window_visibility_settings.config;
-        m_b_show_scene_editing = window_visibility_settings.scene_editing;
-        m_b_show_console       = window_visibility_settings.console;
-        m_b_show_profile_capture =
-            window_visibility_settings.profile_capture;
-        m_b_show_profile_viewer = window_visibility_settings.profile_viewer;
-#if WITH_PROFILE
-        m_b_show_memory_profiler = window_visibility_settings.memory_profiler;
-#endif
-    } else {
-        m_b_show_scene_color   = has_saved_window_settings("Game") || has_saved_window_settings("Scene Color");
-        m_b_show_scene_view    = has_saved_window_settings("Scene");
-        m_b_show_hierarchy     = has_saved_window_settings("Hierarchy");
-        m_b_show_inspector     = has_saved_window_settings("Inspector");
-        m_b_show_config        = has_saved_window_settings("Configs");
-        m_b_show_scene_editing = has_saved_window_settings("Scene Editing");
-        m_b_show_console       = has_saved_window_settings("Console");
-        m_b_show_profile_capture =
-            has_saved_window_settings("Profile Capture");
-        m_b_show_profile_viewer = has_saved_window_settings("Profile Viewer");
-#if WITH_PROFILE
-        m_b_show_memory_profiler = has_saved_window_settings("Memory Profiler");
-#endif
-    }
-
+    m_visibility = EditorUISettings::LoadWindowVisibilitySettings();
     // Init Style
     EditorUIStyle::ApplyDefaultStyle();
 }
@@ -299,60 +262,32 @@ void EditorUI::ShowMemoryProfiler(bool* p_open) {
 void EditorUI::TickUI(Scene& scene) {
     PollGaussianImport(scene);
 
-    ResetFrameState();
+    m_b_need_reload = false;
 
     m_ui_renderer->BeginGUIFrame();
     const bool input_frame_accepted =
         m_window_input_tracker.BeginFrame(m_ui_renderer->GetInputSnapshot());
     assert(input_frame_accepted && "Each UI frame must publish one fresh input snapshot.");
 
-    static bool               opt_fullscreen  = true;
-    static bool               opt_padding     = false;
-    static ImGuiDockNodeFlags dockspace_flags = ImGuiDockNodeFlags_None;
-    // ImGui::DockSpaceOverViewport(ImGui::GetMainViewport());
-    // We are using the ImGuiWindowFlags_NoDocking flag to make the parent window not dockable into,
-    // because it would be confusing to have two docking targets within each others.
-    ImGuiWindowFlags window_flags = ImGuiWindowFlags_MenuBar;
-    if (opt_fullscreen) {
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(viewport->WorkPos);
-        ImGui::SetNextWindowSize(viewport->WorkSize);
-        ImGui::SetNextWindowViewport(viewport->ID);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        window_flags |= ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
-                        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove;
-        window_flags |= ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus;
-        window_flags |= ImGuiWindowFlags_NoBackground;
-    } else {
-        dockspace_flags &= ~ImGuiDockNodeFlags_PassthruCentralNode;
-    }
+    // Keep the dockspace active even when the host window is collapsed.
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::SetNextWindowViewport(viewport->ID);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    constexpr ImGuiWindowFlags window_flags =
+        ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus |
+        ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBackground;
+    ImGui::Begin("Editor Menu", nullptr, window_flags);
+    ImGui::PopStyleVar(3);
 
-    // When using ImGuiDockNodeFlags_PassthruCentralNode, DockSpace() will render our background
-    // and handle the pass-thru hole, so we ask Begin() to not render a background.
-    if (dockspace_flags & ImGuiDockNodeFlags_PassthruCentralNode)
-        window_flags |= ImGuiWindowFlags_NoBackground;
-
-    // Important: note that we proceed even if Begin() returns false (aka window is collapsed).
-    // This is because we want to keep our DockSpace() active. If a DockSpace() is inactive,
-    // all active windows docked into it will lose their parent and become undocked.
-    // We cannot preserve the docking relationship between an active window and an inactive docking, otherwise
-    // any change of dockspace/settings would lead to windows being stuck in limbo and never being visible.
-    if (!opt_padding)
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::Begin("Editor Menu", &m_b_show, window_flags);
-    if (!opt_padding)
-        ImGui::PopStyleVar();
-
-    if (opt_fullscreen)
-        ImGui::PopStyleVar(2);
-
-    // Submit the DockSpace
     ImGuiIO&   io               = ImGui::GetIO();
     const bool is_scene_loading = !scene.IsReady() && scene.IsStartLoading();
     if (io.ConfigFlags & ImGuiConfigFlags_DockingEnable) {
-        ImGuiID dockspace_id = ImGui::GetID("Docking Main");
-        ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), dockspace_flags);
+        ImGui::DockSpace(ImGui::GetID("Docking Main"));
     }
     if (ImGui::BeginMenuBar()) {
         ShowFileMenu(scene, is_scene_loading);
@@ -380,41 +315,24 @@ void EditorUI::TickUI(Scene& scene) {
         }
 
         if (ImGui::BeginMenu("Window")) {
-
-            ImGui::MenuItem("Game", nullptr, &m_b_show_scene_color);
-            ImGui::MenuItem("Scene", nullptr, &m_b_show_scene_view);
-            ImGui::MenuItem("Hierarchy", nullptr, &m_b_show_hierarchy);
-            ImGui::MenuItem("Inspector", nullptr, &m_b_show_inspector);
-            ImGui::MenuItem("Configs", nullptr, &m_b_show_config);
-            ImGui::MenuItem("Scene Editing", nullptr, &m_b_show_scene_editing);
-            ImGui::MenuItem("Console", nullptr, &m_b_show_console);
-            ImGui::MenuItem(
-                "Profile Capture",
-                nullptr,
-                &m_b_show_profile_capture
-            );
-            ImGui::MenuItem("Profile Viewer", nullptr, &m_b_show_profile_viewer);
-            // ImGui::MenuItem("Demo", nullptr, &m_b_show_demo);
-#if WITH_PROFILE
-            ImGui::MenuItem("Memory Profiler", nullptr, &m_b_show_memory_profiler);
-#endif
+            EditorUISettings::ShowWindowMenuItems(m_visibility);
             ImGui::EndMenu();
         }
         ImGui::EndMenuBar();
     }
     ImGui::End();
-    if (m_b_show_console) {
-        m_console_panel.ShowWindow(&m_b_show_console);
+    if (m_visibility.console) {
+        m_console_panel.ShowWindow(&m_visibility.console);
     }
-    if (m_b_show_profile_capture) {
-        m_profile_capture_ui.ShowWindow(&m_b_show_profile_capture);
+    if (m_visibility.profile_capture) {
+        m_profile_capture_ui.ShowWindow(&m_visibility.profile_capture);
     }
-    if (m_b_show_profile_viewer) {
-        m_profile_viewer_ui.ShowWindow(&m_b_show_profile_viewer);
+    if (m_visibility.profile_viewer) {
+        m_profile_viewer_ui.ShowWindow(&m_visibility.profile_viewer);
     }
 #if WITH_PROFILE
-    if (m_b_show_memory_profiler) {
-        ShowMemoryProfiler(&m_b_show_memory_profiler);
+    if (m_visibility.memory_profiler) {
+        ShowMemoryProfiler(&m_visibility.memory_profiler);
     }
 #endif
     m_b_active_viewport_window_seen = false;
@@ -424,9 +342,9 @@ void EditorUI::TickUI(Scene& scene) {
     m_scene_color_pos               = {0.f, 0.f};
     if (m_config->active_viewport_mode == EEditorViewportMode::Game) {
         ShowGameView();
-        ShowSceneView(scene);
+        ShowSceneView();
     } else {
-        ShowSceneView(scene);
+        ShowSceneView();
         ShowGameView();
     }
     if (!m_b_active_viewport_window_seen) {
@@ -438,7 +356,7 @@ void EditorUI::TickUI(Scene& scene) {
     m_remote_examples_ui.ShowWindow(m_remote_controller);
     ShowSceneEditing(scene);
 
-    SyncWindowVisibilitySettings();
+    EditorUISettings::StoreWindowVisibilitySettings(m_visibility);
 
     const auto to_extent_component = [](float value) {
         return value > 0.f ? static_cast<uint32>(value) : 0u;
@@ -446,7 +364,7 @@ void EditorUI::TickUI(Scene& scene) {
     const WindowInputSourceSnapshot& pending_input_source =
         m_window_input_tracker.GetPendingSource();
     const bool console_input_active =
-        m_b_show_console && m_console_panel.IsInputActive();
+        m_visibility.console && m_console_panel.IsInputActive();
     const bool any_mouse_button_down =
         pending_input_source.mouse_button_down[MouseButtons::Left] ||
         pending_input_source.mouse_button_down[MouseButtons::Middle] ||
@@ -554,7 +472,7 @@ void EditorUI::TickUI(Scene& scene) {
 }
 
 void EditorUI::ShowSceneEditing(Scene& scene) {
-    m_scene_editing_ui.ShowWindow(&m_b_show_scene_editing, scene);
+    m_scene_editing_ui.ShowWindow(&m_visibility.scene_editing, scene);
 }
 
 void EditorUI::PollGaussianImport(Scene& scene) {
@@ -716,11 +634,11 @@ void EditorUI::ShowFileMenu(Scene& scene, bool is_scene_loading) {
 }
 
 void EditorUI::ShowHierarchy(Scene& scene) {
-    if (!m_b_show_hierarchy) {
+    if (!m_visibility.hierarchy) {
         return;
     }
 
-    if (!ImGui::Begin("Hierarchy", &m_b_show_hierarchy)) {
+    if (!ImGui::Begin("Hierarchy", &m_visibility.hierarchy)) {
         ImGui::End();
         return;
     }
@@ -797,27 +715,26 @@ void EditorUI::ShowHierarchy(Scene& scene) {
 }
 
 void EditorUI::ShowInspector(Scene& scene) {
-    m_inspector_ui.ShowWindow(&m_b_show_inspector, &scene, m_selected_node);
+    m_inspector_ui.ShowWindow(&m_visibility.inspector, &scene, m_selected_node);
 }
 
 Render::UiDrawFramePacket EditorUI::CaptureDrawFrame() {
     return m_ui_renderer->CaptureDrawFrame();
 }
 
-bool EditorUI::IsSeparateWindow() const {
-    auto* current_window = ImGui::FindWindowByName(GetActiveViewportWindowName());
-    if (!current_window) {
-        return false;
-    }
-    return current_window->ParentWindow == nullptr;
-}
-
-TextureRef EditorUI::GetWindowFrameBuffer() {
-    auto* current_window = ImGui::FindWindowByName(GetActiveViewportWindowName());
-    if (current_window && current_window->ParentWindow == nullptr && current_window->Viewport) {
-        return m_ui_renderer->GetWindowFrameBuffer(current_window->Viewport);
-    }
-    return TextureRef();
+UiCompositionFrameData EditorUI::CaptureUiComposition() const {
+    auto*      window   = ImGui::FindWindowByName(GetActiveViewportWindowName());
+    const bool separate = window && !window->ParentWindow;
+    return {
+        .enabled                = true,
+        .separate_window        = separate,
+        .output_resolution      = m_config->GetResolution(),
+        .scene_color_position   = m_scene_color_pos,
+        .scene_color_resolution = m_scene_color_resolution,
+        .window_frame_buffer    = separate && window->Viewport ?
+                                      m_ui_renderer->GetWindowFrameBuffer(window->Viewport) :
+                                      TextureRef{}
+    };
 }
 
 const char* EditorUI::GetActiveViewportWindowName() const {
@@ -825,11 +742,11 @@ const char* EditorUI::GetActiveViewportWindowName() const {
 }
 
 void EditorUI::ShowGameView() {
-    ShowViewportWindow("Game", &m_b_show_scene_color, EEditorViewportMode::Game);
+    ShowViewportWindow("Game", &m_visibility.scene_color, EEditorViewportMode::Game);
 }
 
-void EditorUI::ShowSceneView(Scene&) {
-    ShowViewportWindow("Scene", &m_b_show_scene_view, EEditorViewportMode::Scene);
+void EditorUI::ShowSceneView() {
+    ShowViewportWindow("Scene", &m_visibility.scene_view, EEditorViewportMode::Scene);
 }
 
 void EditorUI::ShowViewportWindow(
@@ -1125,10 +1042,10 @@ void EditorUI::ShowConfig(Scene& scene) {
     ImGuiIO&         io           = ImGui::GetIO();
     ImGuiWindowFlags window_flags = ImGuiWindowFlags_None;
 
-    if (!m_b_show_config) {
+    if (!m_visibility.config) {
         return;
     }
-    if (!ImGui::Begin("Configs", &m_b_show_config, window_flags)) {
+    if (!ImGui::Begin("Configs", &m_visibility.config, window_flags)) {
         ImGui::End();
         return;
     }
@@ -1229,32 +1146,6 @@ void EditorUI::ShowConfig(Scene& scene) {
     ImGui::PopItemWidth(); // 和PushItemWidt相对应
 
     ImGui::End();
-}
-
-void EditorUI::ResetFrameState() {
-    m_b_need_reload = false;
-}
-
-// 新增顶层 Sub UI 时，需要同步更新 EditorUISettings.h 中记录的持久化路径
-void EditorUI::SyncWindowVisibilitySettings() {
-    EditorWindowVisibilitySettings settings;
-    settings.loaded        = true;
-    settings.scene_color   = m_b_show_scene_color;
-    settings.scene_view    = m_b_show_scene_view;
-    settings.hierarchy     = m_b_show_hierarchy;
-    settings.inspector     = m_b_show_inspector;
-    settings.config        = m_b_show_config;
-    settings.scene_editing = m_b_show_scene_editing;
-    settings.console       = m_b_show_console;
-    settings.profile_capture = m_b_show_profile_capture;
-    settings.profile_viewer = m_b_show_profile_viewer;
-#if WITH_PROFILE
-    settings.memory_profiler = m_b_show_memory_profiler;
-#else
-    settings.memory_profiler = EditorUISettings::GetWindowVisibilitySettings().memory_profiler;
-#endif
-
-    EditorUISettings::StoreWindowVisibilitySettings(settings);
 }
 
 } // namespace Moer
