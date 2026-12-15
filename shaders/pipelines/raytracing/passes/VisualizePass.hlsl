@@ -1,3 +1,4 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include <shared/ShaderParameters.h>
 
 #include <pipelines/raytracing/lighting/lib/restir/GridCommon.hlsli>
@@ -15,7 +16,7 @@ Texture2D<uint> normal;
 Texture2D<uint> specular_roughness;
 Texture2D<float4> motion;
 Texture2D<float4> normal_roughness;
-[[vk::image_format("rgba8")]] RWTexture2D<float4> output;
+MOER_IMAGE_FORMAT("rgba8") RWTexture2D<float4> output;
 
 static const float s_fp16_max = 65504.0f;
 

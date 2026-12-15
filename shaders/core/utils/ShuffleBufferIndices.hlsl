@@ -1,3 +1,4 @@
+#include "core/common/ShaderAttributes.hlsli"
 struct Args {
   uint stride;
   uint component_cnt;
@@ -8,7 +9,7 @@ struct IndicePair {
   uint dst;
 };
 
-[[vk::push_constant]] ConstantBuffer<Args> args;
+MOER_PUSH_CONSTANT ConstantBuffer<Args> args;
 
 StructuredBuffer<IndicePair> indices;
 ByteAddressBuffer src;

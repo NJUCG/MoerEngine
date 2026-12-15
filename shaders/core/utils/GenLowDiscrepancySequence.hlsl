@@ -1,7 +1,8 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include <core/math/STL.hlsli>
 #include <shared/utils/ShaderParameters.h>
 
-[[vk::push_constant]] ConstantBuffer<Moer::GenLowDiscrepancySequenceParam> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GenLowDiscrepancySequenceParam> param;
 
 RWBuffer<float2> output;
 

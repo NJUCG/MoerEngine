@@ -1,5 +1,6 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "features/gaussian/GaussianMath.hlsli"
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianDispatchParams> param;
 StructuredBuffer<uint> parent_prefix;
 RWStructuredBuffer<uint> prefix;
 [numthreads(256,1,1)]

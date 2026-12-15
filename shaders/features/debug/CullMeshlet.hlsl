@@ -1,3 +1,4 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "features/debug/Cull.hlsl"
 struct MeshletCullInput {
   uint counter_buffer_offset;
@@ -36,7 +37,7 @@ RWStructuredBuffer<DrawCommandData> command_buffer;
 Texture2D<float> hiz_depth;
 SamplerState depth_sampler;
 
-[[vk::push_constant]] ConstantBuffer<MeshletCullInput> input;
+MOER_PUSH_CONSTANT ConstantBuffer<MeshletCullInput> input;
 
 [numthreads(64, 1, 1)] void prepass(uint3 dtid
                                     : SV_DispatchThreadID) {

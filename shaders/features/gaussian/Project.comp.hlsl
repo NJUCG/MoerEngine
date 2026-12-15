@@ -1,7 +1,8 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "features/gaussian/GaussianMath.hlsli"
 #include "features/gaussian/GaussianTileCull.hlsli"
 
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianDispatchParams> param;
 ConstantBuffer<Moer::GGaussianCamera>        camera;
 StructuredBuffer<Moer::GGaussian>            gaussians;
 StructuredBuffer<Moer::GGaussianInstance>    instances;

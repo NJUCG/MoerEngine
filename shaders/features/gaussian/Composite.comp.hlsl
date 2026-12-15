@@ -1,5 +1,6 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "shared/gaussian/GaussianRasterParameters.h"
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianCompositeParams> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianCompositeParams> param;
 Texture2D<float4>                             scene_color;
 Texture2D<float4>                             gaussian_color;
 Texture2D<float>                              transmittance;

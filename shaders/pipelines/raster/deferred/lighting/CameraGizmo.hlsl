@@ -1,6 +1,8 @@
+#include "core/common/ShaderAttributes.hlsli"
+#include "core/common/DrawIndices.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-[[vk::push_constant]] ConstantBuffer<Moer::CameraGizmoParam> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::CameraGizmoParam> param;
 
 struct CameraGizmoVSOutput {
     float4                     position : SV_POSITION;
@@ -282,14 +284,8 @@ CameraGizmoVSOutput CameraGizmoIconVS(uint icon_vertex_id) {
     return output;
 }
 
-CameraGizmoVSOutput CameraGizmoVS(uint vertex_id : SV_VertexID
-#if DXIL
-    , int base_vertex : SV_StartVertexLocation
-#endif
-) {
-#if DXIL
-    vertex_id = uint(int(vertex_id) + base_vertex);
-#endif
+CameraGizmoVSOutput CameraGizmoVS(Moer::DrawIndices indices) {
+    const uint vertex_id = indices.VertexIndex();
     if (vertex_id < CAMERA_GIZMO_FRUSTUM_VERTEX_COUNT) {
         return CameraGizmoLineVS(vertex_id);
     }

@@ -1,3 +1,4 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include <core/math/Math.hlsli>
 #include <shared/ShaderParameters.h>
 #include <shared/utils/Packing.h>
@@ -11,7 +12,7 @@
 #endif
 
 RWTexture2D<uint> rw_specular_roughness;
-[[vk::image_format("rgba8")]] RWTexture2D<float4> rw_normal_roughness;
+MOER_IMAGE_FORMAT("rgba8") RWTexture2D<float4> rw_normal_roughness;
 Texture2D<uint> r_normal;
 Texture2D<float> r_view_depth;
 

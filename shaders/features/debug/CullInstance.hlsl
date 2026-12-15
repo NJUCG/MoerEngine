@@ -1,4 +1,4 @@
-// #include "core/common/Common.hlsl"
+#include "core/common/ShaderAttributes.hlsli"
 #include "features/debug/Cull.hlsl"
 #define MAX_MESHLET_COUNT uint(1024 * 1024 * 8)
 
@@ -20,7 +20,7 @@ struct CameraCullData {
   float aspect_ratio;
 };
 
-[[vk::push_constant]] ConstantBuffer<TaskInput> input;
+MOER_PUSH_CONSTANT ConstantBuffer<TaskInput> input;
 
 ConstantBuffer<VirtualView> views;
 

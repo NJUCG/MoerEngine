@@ -1,8 +1,9 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "core/math/STL.hlsli"
 #include "core/math/Math.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-[[vk::push_constant]] ConstantBuffer<Moer::TonemappingPipelineBindlessParam> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::TonemappingPipelineBindlessParam> param;
 
 StructuredBuffer<uint> histogram;
 RWBuffer<uint> exposure;

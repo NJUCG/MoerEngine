@@ -1,3 +1,4 @@
+#include "core/common/ShaderAttributes.hlsli"
 #ifndef HIZ_BATCH_CNT
 #define HIZ_BATCH_CNT 1
 #endif
@@ -14,7 +15,7 @@ RWTexture2D<float> target1;
 RWTexture2D<float> target2;
 RWTexture2D<float> target3;
 
-[[vk::push_constant]] ConstantBuffer<HiZConfig> config;
+MOER_PUSH_CONSTANT ConstantBuffer<HiZConfig> config;
 
 SamplerState depth_sampler;
 Texture2D<float> depth_buffer;

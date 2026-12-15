@@ -1,3 +1,4 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include <core/math/STL.hlsli>
 #include <shared/ShaderParameters.h>
 #include <shared/utils/MoerMath.hlsli>
@@ -5,8 +6,7 @@ static const float PI = 3.1415926535f;
 
 RWTexture2D<float> integrated_mips[];
 
-[[vk::push_constant]] ConstantBuffer<Moer::PreprocessEnvironmentMapParams>
-    param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::PreprocessEnvironmentMapParams> param;
 
 Texture2D<float4> env_map;
 

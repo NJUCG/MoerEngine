@@ -1,5 +1,6 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "shared/gaussian/GaussianRasterParameters.h"
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianDispatchParams> param;
 StructuredBuffer<uint4> pairs;
 StructuredBuffer<uint4> status;
 RWStructuredBuffer<uint> ranges;

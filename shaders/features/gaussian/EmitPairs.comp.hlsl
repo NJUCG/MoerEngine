@@ -1,6 +1,7 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "shared/gaussian/GaussianRasterParameters.h"
 #include "features/gaussian/GaussianTileCull.hlsli"
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianDispatchParams> param;
 StructuredBuffer<Moer::GProjectedGaussian> projected;
 StructuredBuffer<uint> prefix;
 StructuredBuffer<uint4> status;

@@ -1,4 +1,4 @@
-// #include <core/math/STL.hlsli>
+#include "core/common/ShaderAttributes.hlsli"
 #include <shared/postprocess/ShaderParameters.h>
 
 ConstantBuffer<Moer::TAAParams> params;
@@ -18,8 +18,8 @@ Texture2DMS<float2> motion;
 Texture2D<float4> feedback_rt;
 SamplerState s_sampler;
 
-[[vk::image_format("rgba16f")]] RWTexture2D<float4> output_rt;
-[[vk::image_format("rgba16_snorm")]] RWTexture2D<float4> rw_feedback_rt;
+MOER_IMAGE_FORMAT("rgba16f") RWTexture2D<float4> output_rt;
+MOER_IMAGE_FORMAT("rgba16_snorm") RWTexture2D<float4> rw_feedback_rt;
 
 #define GROUP_X 16
 #define GROUP_Y 16
