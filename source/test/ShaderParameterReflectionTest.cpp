@@ -246,9 +246,44 @@ void CheckSerialization() {
     });
 }
 
+void CheckStageBindings() {
+    // All four entries use the same C++ argument, but each is compiled independently.
+    constexpr struct {
+        EShaderType stage;
+        const char* entry;
+        uint32      set;
+    } stages[] = {
+        {ST_VERTEX, "SurfaceVS", 1},
+        {ST_HULL, "SurfaceHS", 2},
+        {ST_DOMAIN, "SurfaceDS", 3},
+        {ST_FRAGMENT, "SurfacePS", 0},
+    };
+    for (const auto& [stage, entry, set] : stages) {
+        ShaderCompilerInput input{};
+        input.target_info               = {stage, SP_VULKAN_SM6};
+        input.entry_point               = entry;
+        input.relative_source_file_path = "pipelines/raster/deferred/geometry/TessellatedSurface.hlsl";
+        input.shader_name               = entry;
+        const auto spirv = ShaderCompiler::Compile(ShaderCompilerInput(input));
+        Require(spirv.b_succeeded, "Failed to compile the Vulkan tessellation shader");
+        const auto* resource =
+            spirv.parameter_map.reflect_map.at("surface_data").GetSpirvReflection().TryGetResource();
+        Require(resource && resource->set == set && resource->binding == 0 && resource->custom_flag.active,
+                "Shared constant buffer did not get its stage-local Vulkan binding");
+#if defined(_WIN32)
+        input.target_info.shader_platform = SP_WIN_D3D_SM6;
+        const auto dxil = ShaderCompiler::Compile(std::move(input));
+        Require(dxil.b_succeeded, "Failed to compile the D3D12 tessellation shader");
+        const auto& cb = dxil.parameter_map.reflect_map.at("surface_data").GetDxilReflection();
+        Require(cb.space == 0 && cb.slot == 0, "Vulkan stage numbering leaked into DXIL");
+#endif
+    }
+}
+
 void CheckCompilerReflection() {
     ConfigManager::GetInstance().Init(std::filesystem::path(MOER_TEST_WORKSPACE));
     ShaderCompiler::Init();
+    CheckStageBindings();
     ShaderCompilerInput input{};
     input.target_info.shader_type     = ST_COMPUTE;
     input.target_info.shader_platform = SP_VULKAN_SM6;

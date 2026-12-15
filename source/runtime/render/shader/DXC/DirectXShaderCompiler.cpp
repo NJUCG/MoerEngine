@@ -53,8 +53,26 @@ using ShaderCompilerEnvironment = Moer::Render::ShaderCompilerEnvironment;
 using ShaderFileDependency      = Moer::Render::ShaderFileDependency;
 using ReflectParamInfo          = Moer::Render::ReflectParamInfo;
 
-#if defined(__APPLE__)
 namespace {
+// ValidateGraphicsShaderStages excludes mesh + vertex and geometry + tessellation.
+// These mutually exclusive stages can reuse the same descriptor set.
+constexpr Moer::uint32 VulkanStageSet(EShaderType stage) {
+    switch (stage) {
+        case ST_VERTEX:
+        case ST_MESH:
+            return 1;
+        case ST_HULL:
+        case ST_GEOMETRY:
+        case ST_AMPLIFICATION:
+            return 2;
+        case ST_DOMAIN:
+            return 3;
+        default:
+            return 0; // Pixel and compute, and the default space for library profiles.
+    }
+}
+
+#if defined(__APPLE__)
 struct MetalShaderSource {
     std::string code;
     std::string entry_point;
@@ -140,8 +158,8 @@ MetalShaderSource TranslateToMetal(
     );
     return source;
 }
-} // namespace
 #endif
+} // namespace
 
 // 包装默认 IDxcIncludeHandler，在每次 LoadSource 时记录被 include 文件的路径和时间戳。
 // 用于构建 shader cache 的依赖列表，以便后续判断缓存是否因源文件变更而过期。
@@ -261,12 +279,13 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
         arguments.push_back(L"-Qembed_debug");
     };
 
-    auto add_vk_arg = [](Moer::Array<std::wstring>& arguments) {
+    auto add_vk_arg = [](Moer::Array<std::wstring>& arguments, EShaderType stage) {
         arguments.push_back(L"-spirv");
         arguments.push_back(L"-fspv-target-env=vulkan1.3");
         arguments.push_back(L"-fvk-use-dx-position-w");
         arguments.push_back(L"-fvk-use-dx-layout");
-        arguments.push_back(L"-fvk-auto-shift-bindings");
+        arguments.push_back(L"-auto-binding-space");
+        arguments.push_back(std::to_wstring(VulkanStageSet(stage)));
         arguments.push_back(L"-fspv-preserve-interface");
         arguments.push_back(L"-DVULKAN=1");
         // 新版 DXC 的 SPIR-V ResourceDescriptorHeap 仍受上游问题 #7181 影响；
@@ -310,7 +329,7 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
         if (_platform == SP_WIN_D3D_SM6)
             add_dx_arg(arguments);
         else if (_platform == SP_VULKAN_SM6)
-            add_vk_arg(arguments);
+            add_vk_arg(arguments, _type);
         else if (_platform == SP_METAL_MSL)
             add_metal_arg(arguments);
     };

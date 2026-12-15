@@ -20,8 +20,10 @@ ERHIPipelineStageFlags ToPipelineStageFlag(spv::ExecutionModel _stage) {
         case spv::ExecutionModelTessellationEvaluation:
             return ERHIPipelineStageFlags::PS_TESSELLATION_EVALUATION_SHADER;
         case spv::ExecutionModelTaskNV:
+        case spv::ExecutionModelTaskEXT:
             return ERHIPipelineStageFlags::PS_TASK_SHADER;
         case spv::ExecutionModelMeshNV:
+        case spv::ExecutionModelMeshEXT:
             return ERHIPipelineStageFlags::PS_MESH_SHADER;
         case spv::ExecutionModelRayGenerationKHR:
         case spv::ExecutionModelIntersectionKHR:
@@ -30,7 +32,7 @@ ERHIPipelineStageFlags ToPipelineStageFlag(spv::ExecutionModel _stage) {
         case spv::ExecutionModelMissKHR:
         case spv::ExecutionModelCallableKHR:
             return ERHIPipelineStageFlags::PS_RAY_TRACING_SHADER;
-        defualt:
+        default:
             break;
     }
     return ERHIPipelineStageFlags::PS_NONE;

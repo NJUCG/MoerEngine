@@ -1,7 +1,7 @@
 #include "core/common/Common.hlsl"
 #include "shared/raster/ShaderParameters.h"
 
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::TessellatedSurfaceData> surface_data;
+ConstantBuffer<Moer::TessellatedSurfaceData> surface_data;
 
 uint HashCell(int2 cell) {
     uint hash = asuint(cell.x) * 0x8da6b343u;

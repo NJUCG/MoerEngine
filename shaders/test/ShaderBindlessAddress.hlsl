@@ -16,7 +16,7 @@ DEFINE_SHADER_CONSTANTS(TEST_CONSTANTS)
 #define TEST_SCALE moer_constants.scale
 #endif
 
-[[vk::binding(0, 0)]] RWStructuredBuffer<float> result;
+RWStructuredBuffer<float> result;
 
 float ReadBindless(uint index) {
     return float(ArrayBuffer(index).Load<uint>(0)) +

@@ -307,6 +307,8 @@ void CheckBindlessAddress(EShaderPlatform platform) {
         Require(bindings->buffer->binding == (vulkan ? 0 : 1), "Wrong buffer descriptor binding");
         Require(bindings->buffer->set == 4 && bindings->image->set == 5 && bindings->sampler->set == 6,
                 "Bindless resources must stay above the stage descriptor sets");
+        const auto* result = output.parameter_map.reflect_map.at("result").GetSpirvReflection().TryGetResource();
+        Require(result && result->set == 0, "Compute output must use the default set");
         Require(bindings->array.has_value() == !vulkan, "Vulkan retained the index-table descriptor");
         Require(bindings->index_table_address.has_value() == vulkan, "Wrong index-table access mechanism");
         const uint32       user_size  = metadata.GetConstantByteSize();
