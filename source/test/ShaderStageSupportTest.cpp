@@ -91,6 +91,8 @@ int main() {
 
     assert(GetPlatform(ST_HULL, SP_VULKAN_SM6) == L"hs_6_7");
     assert(GetPlatform(ST_DOMAIN, SP_VULKAN_SM6) == L"ds_6_7");
+    assert(ToPipelineStageFlag(spv::ExecutionModelTaskEXT) == ERHIPipelineStageFlags::PS_TASK_SHADER);
+    assert(ToPipelineStageFlag(spv::ExecutionModelMeshEXT) == ERHIPipelineStageFlags::PS_MESH_SHADER);
     assert(
         ToPipelineStageFlag(spv::ExecutionModelTessellationControl) ==
         ERHIPipelineStageFlags::PS_TESSELLATION_CONTROL_SHADER

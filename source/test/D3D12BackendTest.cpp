@@ -100,6 +100,12 @@ public:
     DEFINE_RASTER_PIPELINE_CLASS(Triangle);
     DEFINE_SHADER_ARGS();
 };
+class SharedColorTriangle : public RasterPipeline {
+public:
+    DEFINE_RASTER_PIPELINE_CLASS(SharedColorTriangle);
+    DEFINE_SHADER_BUFFER(draw_color);
+    DEFINE_SHADER_ARGS(draw_color);
+};
 class DrawOffsets : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(DrawOffsets);
@@ -311,14 +317,21 @@ void SubresourcesAndClears() {
 void Raster() {
     auto&               device = RenderDevice::Get();
     GfxPsoCreateInfo    info(RHIRasterizeInfo::Preset<Rast::CULL_NONE>(), VertexStream{}, {RHIColorAttachmentInfo::Preset<>(PF_R8G8B8A8_UNORM)});
-    auto                pipeline = ShaderManager::Get().Raster().Vertex("test/D3D12Backend.hlsl", "VertexMain").Pixel("test/D3D12Backend.hlsl", "PixelMain").Build<Triangle>(std::move(info));
+    auto pipeline = ShaderManager::Get().Raster()
+                        .Vertex("test/D3D12Backend.hlsl", "SharedColorVS")
+                        .Pixel("test/D3D12Backend.hlsl", "SharedColorPS")
+                        .Build<SharedColorTriangle>(std::move(info));
+    auto color = device.CreateBuffer<float4>("shared draw color", 1, EBufferUsageFlags::NONE);
+    std::array<float4, 1> data{float4(0.25f, 0.5f, 0.75f, 1.f)};
     auto                texture  = device.CreateTexture(Extent2D(7, 5), PF_R8G8B8A8_UNORM, ETextureUsageFlags::COLOR_ATTACHMENT | ETextureUsageFlags::TRANSFER_SRC);
     CommandList         commands;
+    commands.CopyFrom(Bytes(data), color->GetView());
     const auto          timestamp = commands.BeginTimestampQuery("draw timestamp");
     const auto          occlusion = commands.BeginOcclusionQuery("draw occlusion");
     Array<MeshDrawData> meshes;
     meshes.emplace_back().EmplaceDraw(3, 0, 0);
-    commands.Gfx(pipeline).Draw(Rect2D(0, 0, 7, 5), std::move(meshes), ColorAttachment{.target = texture.Get()});
+    commands.Gfx(pipeline, color->GetView())
+        .Draw(Rect2D(0, 0, 7, 5), std::move(meshes), ColorAttachment{.target = texture.Get()});
     commands.EndOcclusionQuery(occlusion);
     commands.EndTimestampQuery(timestamp);
     auto read = commands.Readback(texture->GetView());

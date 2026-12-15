@@ -1,13 +1,13 @@
 #include "core/common/Bindless.hlsl"
-BINDLESS_BINDINGS(4, 5, 6, 7)
+DECLARE_BINDLESS_RESOURCES()
 #include "features/gaussian/ShadowSampling.hlsli"
 struct QueryParameters {
     uint4 info;
 };
 DEFINE_SHADER_CONSTANT(QueryParameters, param)
-[[vk::binding(0, 0)]] StructuredBuffer<Moer::GaussianShadowData> typed_views;
-[[vk::binding(1, 0)]] RWStructuredBuffer<float4>                 output;
-[[vk::binding(2, 0)]] StructuredBuffer<float4>                   queries;
+StructuredBuffer<Moer::GaussianShadowData> typed_views;
+RWStructuredBuffer<float4>                 output;
+StructuredBuffer<float4>                   queries;
 [numthreads(1, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= moer_constants.param.info.y)

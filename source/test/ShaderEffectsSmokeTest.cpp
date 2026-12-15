@@ -41,6 +41,8 @@ int main(int argc, const char** argv) {
         config->selected_render_method = ERenderMethod::Raster;
         config->active_viewport_mode = EEditorViewportMode::Game;
         auto& raster = config->raster_config;
+        // Exercise one C++ buffer bound through four different stage sets on supported devices.
+        raster.tessellated_surface_enabled = true;
         raster.probe_gi_enabled = false;
         raster.ssr_is_ssr_enabled = true;
         raster.shadow_pcss_enabled = true;

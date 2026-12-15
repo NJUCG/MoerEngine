@@ -65,6 +65,24 @@ float4 PixelMain() : SV_Target {
     return float4(0.25, 0.5, 0.75, 1);
 }
 
+// Both stages must receive the same C++ argument for the readback to match.
+StructuredBuffer<float4> draw_color;
+struct SharedColorVertex {
+    float4 position : SV_Position;
+    float red : COLOR0;
+};
+
+SharedColorVertex SharedColorVS(uint vertex : SV_VertexID) {
+    SharedColorVertex value;
+    value.position = VertexMain(vertex);
+    value.red = draw_color[0].r;
+    return value;
+}
+
+float4 SharedColorPS(SharedColorVertex input) : SV_Target {
+    return float4(input.red, draw_color[0].gba);
+}
+
 struct PrimitiveVertex {
     float4 position : SV_Position;
 };

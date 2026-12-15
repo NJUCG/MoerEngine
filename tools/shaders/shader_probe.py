@@ -38,7 +38,8 @@ def compile_shader(source: Path, target: Path, profile: str, *flags: str) -> Non
 def compile_pair(source: Path, dxil: Path, spirv: Path, stage: str = "ps") -> None:
     flags = ["-all-resources-bound", "-I", str(DXC_DIR / "inc"), "-I", str(DXC_DIR / "inc/hlsl")]
     compile_shader(source, dxil, f"{stage}_6_8", *flags, "-Qstrip_debug", "-Qstrip_reflect")
-    compile_shader(source, spirv, f"{stage}_6_7", *flags, "-fvk-auto-shift-bindings", "-fspv-preserve-interface")
+    # Pixel and compute probes use the compiler's default descriptor set (0).
+    compile_shader(source, spirv, f"{stage}_6_7", *flags, "-fspv-preserve-interface")
 
 
 def output_constants(dxil: Path, dump: Path) -> list[float]:
