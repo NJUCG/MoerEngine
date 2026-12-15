@@ -1,14 +1,12 @@
 // Copyright 2020 Google LLC
 
+#include "pipelines/raytracing/basic/Payload.hlsli"
+
 struct Attributes
 {
   float2 bary;
 };
 
-struct [raypayload] Payload
-{
-[[vk::location(0)]] float3 hitValue;
-};
 [shader("closesthit")]
 void main(inout Payload p, in Attributes attribs)
 {

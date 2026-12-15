@@ -60,10 +60,12 @@ constexpr Moer::uint32 VulkanStageSet(EShaderType stage) {
     switch (stage) {
         case ST_VERTEX:
         case ST_MESH:
+        case ST_RAY_MISS:
             return 1;
         case ST_HULL:
         case ST_GEOMETRY:
         case ST_AMPLIFICATION:
+        case ST_RAY_CLOSESTHIT:
             return 2;
         case ST_DOMAIN:
             return 3;
