@@ -1,14 +1,14 @@
 #include "shared/gaussian/GaussianRasterParameters.h"
 [[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::GGaussianCamera>        camera;
-[[vk::binding(1, 0)]] StructuredBuffer<Moer::GProjectedGaussian>   projected;
-[[vk::binding(2, 0)]] StructuredBuffer<uint4>                      pairs;
-[[vk::binding(3, 0)]] StructuredBuffer<uint>                       ranges;
-[[vk::binding(4, 0)]] StructuredBuffer<uint4>                      status;
-[[vk::binding(5, 0)]] RWTexture2D<float4>                          color_output;
-[[vk::binding(6, 0)]] RWTexture2D<float>                           transmittance_output;
-[[vk::binding(7, 0)]] Texture2D<float>                             opaque_depth;
-[[vk::binding(8, 0)]] RWTexture2D<float4>                          reference_output;
+ConstantBuffer<Moer::GGaussianCamera>        camera;
+StructuredBuffer<Moer::GProjectedGaussian>   projected;
+StructuredBuffer<uint4>                      pairs;
+StructuredBuffer<uint>                       ranges;
+StructuredBuffer<uint4>                      status;
+RWTexture2D<float4>                          color_output;
+RWTexture2D<float>                           transmittance_output;
+Texture2D<float>                             opaque_depth;
+RWTexture2D<float4>                          reference_output;
 
 // One tile cooperatively fetches a batch, then reuses it for all 256 pixels.
 // Keep the original per-pixel order and arithmetic; no subgroup-width assumption.

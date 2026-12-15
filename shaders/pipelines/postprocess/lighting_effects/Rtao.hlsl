@@ -8,10 +8,10 @@ DECLARE_BINDLESS_RESOURCES()
 
 DEFINE_SHADER_CONSTANT(Moer::RtaoPipelineBindlessParam, param)
 
-[[vk::binding(0, 0)]] RWTexture2D<float>              rw_ao_only;
-[[vk::binding(1, 0)]] RWTexture2D<float2>             rw_camera_mv;
-[[vk::binding(2, 0)]] RaytracingAccelerationStructure tlas;
-[[vk::binding(3, 0)]] RWTexture2D<uint4>             rw_geometry;
+RWTexture2D<float>              rw_ao_only;
+RWTexture2D<float2>             rw_camera_mv;
+RaytracingAccelerationStructure tlas;
+RWTexture2D<uint4>             rw_geometry;
 
 // 定义了AoOutput、CameraMotionVector等函数
 #include "pipelines/postprocess/lighting_effects/AoCommon.hlsl"

@@ -3,10 +3,10 @@ DECLARE_BINDLESS_RESOURCES()
 #include "shared/gaussian/GaussianRasterParameters.h"
 #include "features/gaussian/ShadowSampling.hlsli"
 DEFINE_SHADER_CONSTANT(Moer::GaussianDispatchParams, param)
-[[vk::binding(0, 0)]] RWStructuredBuffer<Moer::GProjectedGaussian> projected;
-[[vk::binding(1, 0)]] StructuredBuffer<Moer::GGaussian>            gaussians;
-[[vk::binding(2, 0)]] StructuredBuffer<Moer::GGaussianInstance>    instances;
-[[vk::binding(3, 0)]] StructuredBuffer<Moer::GaussianShadowData>   shadow_views;
+RWStructuredBuffer<Moer::GProjectedGaussian> projected;
+StructuredBuffer<Moer::GGaussian>            gaussians;
+StructuredBuffer<Moer::GGaussianInstance>    instances;
+StructuredBuffer<Moer::GaussianShadowData>   shadow_views;
 [numthreads(256, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= moer_constants.param.job.w)

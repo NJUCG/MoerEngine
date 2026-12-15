@@ -172,9 +172,8 @@ struct MaterialData {
   int padding;
 };
 
-#define RTCONFIG_BINDING(t, s)                                                 \
-  [[vk::binding(t, s)]] ConstantBuffer<RTConfigParam> rt_config                \
-      : register(b##t, space##s)
+// Compatibility with the archived inline ray tracing shaders.
+#define RTCONFIG_BINDING(...) ConstantBuffer<RTConfigParam> rt_config
 
 static uint cull_thread_size = 64;
 static uint cull_thread_bits = 6;

@@ -1,7 +1,7 @@
 // Copyright 2020 Google LLC
 
 struct VSOutput {
-    [[vk::location(0)]] float2 UV : TEXCOORD0;
+    float2 UV : TEXCOORD0;
     float4                     Pos : SV_POSITION;
 };
 

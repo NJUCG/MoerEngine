@@ -1,11 +1,11 @@
 #include "shared/gaussian/GaussianRasterParameters.h"
 [[vk::push_constant]] ConstantBuffer<Moer::GaussianCompositeParams> param;
-[[vk::binding(0, 0)]] Texture2D<float4>                             scene_color;
-[[vk::binding(1, 0)]] Texture2D<float4>                             gaussian_color;
-[[vk::binding(2, 0)]] Texture2D<float>                              transmittance;
-[[vk::binding(3, 0)]] StructuredBuffer<uint4>                       status;
-[[vk::binding(4, 0)]] StructuredBuffer<uint>                        ranges;
-[[vk::binding(5, 0)]] RWTexture2D<float4>                           output_color;
+Texture2D<float4>                             scene_color;
+Texture2D<float4>                             gaussian_color;
+Texture2D<float>                              transmittance;
+StructuredBuffer<uint4>                       status;
+StructuredBuffer<uint>                        ranges;
+RWTexture2D<float4>                           output_color;
 float3                                                              SRGBToLinear(float3 color) {
     color = max(color, 0);
     return select(color <= 0.04045, color / 12.92, pow((color + 0.055) / 1.055, 2.4));

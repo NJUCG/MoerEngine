@@ -17,19 +17,19 @@ DECLARE_BINDLESS_RESOURCES()
 
 DEFINE_SHADER_CONSTANT(Moer::ProbeUpdateParam, param)
 
-[[vk::binding(0, 0)]] RWStructuredBuffer<Moer::ProbeGridProbeData> rw_probe_data;
-[[vk::binding(1, 0)]] RWStructuredBuffer<Moer::ProbeGridVisibilityTexel> rw_visibility_atlas;
-[[vk::binding(2, 0)]] RWStructuredBuffer<Moer::ProbeGridIrradianceTexel> rw_irradiance_atlas;
-[[vk::binding(3, 0)]] StructuredBuffer<Moer::GBufferPassParams> probe_scene_data;
-[[vk::binding(4, 0)]] RWTexture2D<float4> rw_visibility_atlas_texture;
-[[vk::binding(5, 0)]] RWTexture2D<float4> rw_irradiance_atlas_texture;
+RWStructuredBuffer<Moer::ProbeGridProbeData> rw_probe_data;
+RWStructuredBuffer<Moer::ProbeGridVisibilityTexel> rw_visibility_atlas;
+RWStructuredBuffer<Moer::ProbeGridIrradianceTexel> rw_irradiance_atlas;
+StructuredBuffer<Moer::GBufferPassParams> probe_scene_data;
+RWTexture2D<float4> rw_visibility_atlas_texture;
+RWTexture2D<float4> rw_irradiance_atlas_texture;
 
 #if PROBE_GI_USE_RAY_QUERY
-[[vk::binding(6, 0)]] RaytracingAccelerationStructure tlas;
+RaytracingAccelerationStructure tlas;
 #endif
 
-[[vk::binding(7, 0)]] StructuredBuffer<Moer::ProbeVolumeGpuDesc> probe_volume_data;
-[[vk::binding(8, 0)]] StructuredBuffer<Moer::ProbeBrickGpuDesc> probe_brick_data;
+StructuredBuffer<Moer::ProbeVolumeGpuDesc> probe_volume_data;
+StructuredBuffer<Moer::ProbeBrickGpuDesc> probe_brick_data;
 
 float3 ProbeSafeNormalize(float3 value, float3 fallback) {
     const float len_sq = dot(value, value);

@@ -7,7 +7,7 @@ DEFINE_SHADER_CONSTANT(Moer::ProbeGizmoParam, param)
 
 struct ProbeGizmoVSOutput {
     float4                     position : SV_POSITION;
-    [[vk::location(0)]] float4 color : COLOR0;
+    float4 color : COLOR0;
 };
 
 float3 ProbeGizmoGetAxis(uint axis_index) {

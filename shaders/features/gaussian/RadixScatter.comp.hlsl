@@ -1,9 +1,9 @@
 #include "shared/gaussian/GaussianRasterParameters.h"
 [[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
-[[vk::binding(0, 0)]] StructuredBuffer<uint4> pairs;
-[[vk::binding(1, 0)]] StructuredBuffer<uint4> status;
-[[vk::binding(2, 0)]] StructuredBuffer<uint> offsets;
-[[vk::binding(3, 0)]] RWStructuredBuffer<uint4> sorted_pairs;
+StructuredBuffer<uint4> pairs;
+StructuredBuffer<uint4> status;
+StructuredBuffer<uint> offsets;
+RWStructuredBuffer<uint4> sorted_pairs;
 // Portable stable rank within a 256-element block. No subgroup width or 64-bit atomics required.
 groupshared uint bin_masks[256 * 8];
 [numthreads(256,1,1)]

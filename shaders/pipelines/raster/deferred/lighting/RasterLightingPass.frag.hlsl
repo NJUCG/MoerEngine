@@ -11,7 +11,7 @@ DECLARE_BINDLESS_RESOURCES()
 #include "shared/raster/ShaderParameters.h"
 #include "features/gaussian/ShadowSampling.hlsli"
 
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::LightingData> lighting_data;
+ConstantBuffer<Moer::LightingData> lighting_data;
 #include "shared/raster/lighting_pass/Constants.h"
 DEFINE_SHADER_CONSTANTS(LIGHTING_PASS_CONSTANTS)
 

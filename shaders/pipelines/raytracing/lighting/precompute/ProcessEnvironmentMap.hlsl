@@ -3,12 +3,12 @@
 #include <shared/utils/MoerMath.hlsli>
 static const float PI = 3.1415926535f;
 
-[[vk::binding(0, 1)]] RWTexture2D<float> integrated_mips[] : register(u0);
+RWTexture2D<float> integrated_mips[];
 
 [[vk::push_constant]] ConstantBuffer<Moer::PreprocessEnvironmentMapParams>
     param;
 
-[[vk::binding(0, 0)]] Texture2D<float4> env_map : register(t0);
+Texture2D<float4> env_map;
 
 float GetPixelWeight(uint2 pos) {
   float3 color = env_map[pos].rgb;

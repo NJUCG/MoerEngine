@@ -5,7 +5,7 @@ DECLARE_BINDLESS_RESOURCES()
 #include "pipelines/raster/deferred/lighting/shadows/Shadows.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::LightingData> lighting_data;
+ConstantBuffer<Moer::LightingData> lighting_data;
 DEFINE_SHADER_CONSTANT(Moer::DirectionalShadowMaskPassBindlessParam, param)
 
 float main(float2 in_uv : TEXCOORD0) : SV_TARGET {

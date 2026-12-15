@@ -2,12 +2,12 @@
 #include "features/gaussian/GaussianTileCull.hlsli"
 
 [[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::GGaussianCamera>        camera;
-[[vk::binding(1, 0)]] StructuredBuffer<Moer::GGaussian>            gaussians;
-[[vk::binding(2, 0)]] StructuredBuffer<Moer::GGaussianInstance>    instances;
-[[vk::binding(3, 0)]] RWStructuredBuffer<Moer::GProjectedGaussian> projected;
-[[vk::binding(4, 0)]] RWStructuredBuffer<uint>                     tile_counts;
-[[vk::binding(5, 0)]] RWStructuredBuffer<uint4>                    status;
+ConstantBuffer<Moer::GGaussianCamera>        camera;
+StructuredBuffer<Moer::GGaussian>            gaussians;
+StructuredBuffer<Moer::GGaussianInstance>    instances;
+RWStructuredBuffer<Moer::GProjectedGaussian> projected;
+RWStructuredBuffer<uint>                     tile_counts;
+RWStructuredBuffer<uint4>                    status;
 
 [numthreads(256, 1, 1)]
 void main(uint3 thread_id : SV_DispatchThreadID) {

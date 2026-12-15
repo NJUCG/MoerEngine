@@ -4,7 +4,7 @@
 
 struct CameraGizmoVSOutput {
     float4                     position : SV_POSITION;
-    [[vk::location(0)]] float4 color : COLOR0;
+    float4 color : COLOR0;
 };
 
 static const uint CAMERA_GIZMO_FRUSTUM_EDGE_COUNT = 16u;

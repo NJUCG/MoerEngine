@@ -23,28 +23,21 @@ DEFINE_SHADER_BINDLESS_CONSTANTS()
 #include <external/nrd/NRD.hlsli>
 #endif
 
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::CompositingConstants> params
-    : register(b0);
+ConstantBuffer<Moer::CompositingConstants> params;
 
-[[vk::binding(1, 0)]] RWTexture2D<float4> out_color : register(u0, space0);
-[[vk::binding(2, 0)]] RWTexture2D<float4> out_motion : register(u1, space0);
+RWTexture2D<float4> out_color;
+RWTexture2D<float4> out_motion;
 
-[[vk::binding(3, 0)]] Texture2D<float> gbuffer_view_depth
-    : register(t0, space0);
-[[vk::binding(4, 0)]] Texture2D<uint> gbuffer_diffuse_albedo
-    : register(t1, space0);
-[[vk::binding(5, 0)]] Texture2D<uint> gbuffer_specular_roughness
-    : register(t2, space0);
-[[vk::binding(6, 0)]] Texture2D<uint> gbuffer_normal : register(t3, space0);
-[[vk::binding(7, 0)]] Texture2D<float4> gbuffer_emissive : register(t4, space0);
+Texture2D<float> gbuffer_view_depth;
+Texture2D<uint> gbuffer_diffuse_albedo;
+Texture2D<uint> gbuffer_specular_roughness;
+Texture2D<uint> gbuffer_normal;
+Texture2D<float4> gbuffer_emissive;
 
-[[vk::binding(8, 0)]] Texture2D<float4> diffuse_lighting : register(t5, space0);
-[[vk::binding(9, 0)]] Texture2D<float4> specular_lighting
-    : register(t6, space0);
-[[vk::binding(10, 0)]] Texture2D<float4> denoised_diffuse_lighting
-    : register(t7, space0);
-[[vk::binding(11, 0)]] Texture2D<float4> denoised_specular_lighting
-    : register(t8, space0);
+Texture2D<float4> diffuse_lighting;
+Texture2D<float4> specular_lighting;
+Texture2D<float4> denoised_diffuse_lighting;
+Texture2D<float4> denoised_specular_lighting;
 
 [numthreads(8, 8, 1)] void main(uint2 gtid
                                 : SV_DISPATCHTHREADID) {

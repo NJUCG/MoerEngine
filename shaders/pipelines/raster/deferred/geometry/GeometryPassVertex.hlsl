@@ -20,7 +20,7 @@ DECLARE_BINDLESS_RESOURCES()
 DEFINE_SHADER_CONSTANT(Moer::GeometryPassBindlessParam, param)
 
 #if POINT_SHADOW_MULTIVIEW
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::PointShadowViewMatrices> point_shadow_view_matrices;
+ConstantBuffer<Moer::PointShadowViewMatrices> point_shadow_view_matrices;
 #endif
 
 struct VsContext {

@@ -8,11 +8,11 @@ struct IndicePair {
   uint dst;
 };
 
-[[vk::push_constant]] ConstantBuffer<Args> args : register(b0);
+[[vk::push_constant]] ConstantBuffer<Args> args;
 
-[[vk::binding(0, 0)]] StructuredBuffer<IndicePair> indices : register(t0);
-[[vk::binding(1, 0)]] ByteAddressBuffer src : register(t0, space1);
-[[vk::binding(2, 0)]] RWByteAddressBuffer dst : register(u0);
+StructuredBuffer<IndicePair> indices;
+ByteAddressBuffer src;
+RWByteAddressBuffer dst;
 
 [numthreads(64, 1, 1)] void main(uint gid
                                  : SV_DispatchThreadID) {

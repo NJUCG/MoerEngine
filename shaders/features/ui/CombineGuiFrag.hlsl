@@ -3,8 +3,8 @@ struct PSInput {
   float2 uv : TEXCOORD0;
 };
 
-[[vk::binding(0, 0)]] Texture2D<float4> scene_color : register(t0);
-[[vk::binding(0, 1)]] SamplerState linear_sampler : register(s0);
+Texture2D<float4> scene_color;
+SamplerState linear_sampler;
 
 struct SceneRect {
   float2 min_xy;

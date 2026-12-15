@@ -21,20 +21,20 @@ DECLARE_BINDLESS_RESOURCES()
 
 DEFINE_SHADER_CONSTANT(Moer::GBufferPassParams, param)
 
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::GBufferConstants> gbuffer_constants;
+ConstantBuffer<Moer::GBufferConstants> gbuffer_constants;
 
-[[vk::binding(1, 0)]] RWTexture2D<float> gbuffer_view_depth;
-[[vk::binding(2, 0)]] RWTexture2D<uint>  gbuffer_diffuse_albedo;
+RWTexture2D<float> gbuffer_view_depth;
+RWTexture2D<uint>  gbuffer_diffuse_albedo;
 
-[[vk::binding(3, 0)]] RWTexture2D<uint> gbuffer_specular_roughness;
-[[vk::binding(4, 0)]] RWTexture2D<uint> gbuffer_normal;
+RWTexture2D<uint> gbuffer_specular_roughness;
+RWTexture2D<uint> gbuffer_normal;
 
-[[vk::binding(5, 0)]] RWTexture2D<float4> gbuffer_emissive;
-[[vk::binding(6, 0)]] RWTexture2D<float4> gbuffer_motion;
+RWTexture2D<float4> gbuffer_emissive;
+RWTexture2D<float4> gbuffer_motion;
 
-[[vk::binding(7, 0)]] RWTexture2D<float> gbuffer_clip_depth;
+RWTexture2D<float> gbuffer_clip_depth;
 
-[[vk::binding(8, 0)]] RaytracingAccelerationStructure tlas;
+RaytracingAccelerationStructure tlas;
 
 struct RayPayload {
     float  min_glass_ray_t;

@@ -20,5 +20,5 @@ struct Constant {
 };
 DECLARE_BINDLESS_RESOURCES()
 
-StructuredBuffer<DrawParam> arg_buffer : register(t0, space0);
+StructuredBuffer<DrawParam> arg_buffer;
 DEFINE_SHADER_CONSTANT(Constant, param)

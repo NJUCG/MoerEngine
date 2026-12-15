@@ -4,7 +4,7 @@
 #include <shared/utils/ShaderParameters.h>
 
 DEFINE_SHADER_CONSTANT(Moer::ShowTextureParams, param)
-[[vk::binding(0, 0)]] Texture2D src_tex : register(t0);
+Texture2D src_tex;
 
 DECLARE_BINDLESS_RESOURCES()
 

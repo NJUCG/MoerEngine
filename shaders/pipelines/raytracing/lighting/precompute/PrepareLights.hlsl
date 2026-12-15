@@ -12,13 +12,13 @@ DECLARE_BINDLESS_RESOURCES()
 
 DEFINE_SHADER_CONSTANT(Moer::PrepareLightsParams, param)
 
-[[vk::binding(0, 0)]] RWStructuredBuffer<Moer::PolymorphicLightInfo> light_data : register(u0);
-[[vk::binding(1, 0)]] RWBuffer<uint>                                 light_index_mapping : register(u1);
+RWStructuredBuffer<Moer::PolymorphicLightInfo> light_data;
+RWBuffer<uint>                                 light_index_mapping;
 
-[[vk::binding(2, 0)]] RWTexture2D<float> local_light_pdf;
+RWTexture2D<float> local_light_pdf;
 
-[[vk::binding(3, 0)]] StructuredBuffer<Moer::PolymorphicLightInfo> prim_lights;
-[[vk::binding(4, 0)]] StructuredBuffer<Moer::PrepareLightsTask>    tasks;
+StructuredBuffer<Moer::PolymorphicLightInfo> prim_lights;
+StructuredBuffer<Moer::PrepareLightsTask>    tasks;
 
 float BuildTriangleLightInfo(
     float3 p0, float3 p1, float3 p2, float3 radiance, out Moer::PolymorphicLightInfo light_info

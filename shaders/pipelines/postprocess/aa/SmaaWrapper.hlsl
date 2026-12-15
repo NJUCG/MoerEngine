@@ -70,8 +70,8 @@ void GenerateSmaaFullscreenVertex(uint vertex_index, out float4 clip_position, o
 
 struct SMAAEdgeDetectionVS_Output {
     float4 Pos : SV_POSITION;
-    [[vk::location(0)]] float2 UV : TEXCOORD0;
-    [[vk::location(1)]] float4 offset[3] : TEXCOORD1;
+    float2 UV : TEXCOORD0;
+    float4 offset[3] : TEXCOORD1;
 };
 
 SMAAEdgeDetectionVS_Output SMAAEdgeDetectionVS_Wrapper(uint VertexIndex : SV_VertexID) {
@@ -85,9 +85,9 @@ SMAAEdgeDetectionVS_Output SMAAEdgeDetectionVS_Wrapper(uint VertexIndex : SV_Ver
 
 struct SMAABlendingWeightCalculationVS_Output {
     float4 Pos : SV_POSITION;
-    [[vk::location(0)]] float2 UV : TEXCOORD0;
-    [[vk::location(1)]] float2 pixcoord : TEXCOORD1;
-    [[vk::location(2)]] float4 offset[3] : TEXCOORD2;
+    float2 UV : TEXCOORD0;
+    float2 pixcoord : TEXCOORD1;
+    float4 offset[3] : TEXCOORD2;
 };
 
 SMAABlendingWeightCalculationVS_Output SMAABlendingWeightCalculationVS_Wrapper(uint VertexIndex : SV_VertexID) {
@@ -101,8 +101,8 @@ SMAABlendingWeightCalculationVS_Output SMAABlendingWeightCalculationVS_Wrapper(u
 
 struct SMAANeighborhoodBlendingVS_Output {
     float4 Pos : SV_POSITION;
-    [[vk::location(0)]] float2 UV : TEXCOORD0;
-    [[vk::location(1)]] float4 offset : TEXCOORD1;
+    float2 UV : TEXCOORD0;
+    float4 offset : TEXCOORD1;
 };
 
 SMAANeighborhoodBlendingVS_Output SMAANeighborhoodBlendingVS_Wrapper(uint VertexIndex : SV_VertexID) {
@@ -116,7 +116,7 @@ SMAANeighborhoodBlendingVS_Output SMAANeighborhoodBlendingVS_Wrapper(uint Vertex
 
 struct SMAAResolveVS_Output {
     float4 Pos : SV_POSITION;
-    [[vk::location(0)]] float2 UV : TEXCOORD0;
+    float2 UV : TEXCOORD0;
 };
 
 SMAAResolveVS_Output SMAAResolveVS_Wrapper(uint VertexIndex : SV_VertexID) {

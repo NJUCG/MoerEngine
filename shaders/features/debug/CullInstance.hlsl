@@ -22,26 +22,18 @@ struct CameraCullData {
 
 [[vk::push_constant]] ConstantBuffer<TaskInput> input;
 
-// [[vk::binding(0, 0)]] ConstantBuffer<CameraCullData> cull_data :
-// register(b0);
+ConstantBuffer<VirtualView> views;
 
-[[vk::binding(0, 0)]] ConstantBuffer<VirtualView> views : register(b0, space0);
+StructuredBuffer<InstanceMeshletInfo> instance_meshlet_info;
 
-[[vk::binding(0, 1)]] StructuredBuffer<InstanceMeshletInfo>
-    instance_meshlet_info : register(t1, space0);
-
-[[vk::binding(0, 2)]] RWStructuredBuffer<InstanceMeshletCullInfo>
-    instance_meshlet_cull_info : register(u0, space0);
-[[vk::binding(1, 2)]] RWStructuredBuffer<uint> recheck_instance_id
-    : register(u1, space0);
-[[vk::binding(1, 2)]] StructuredBuffer<uint> recheck_instances
-    : register(t1, space0);
+RWStructuredBuffer<InstanceMeshletCullInfo> instance_meshlet_cull_info;
+RWStructuredBuffer<uint> recheck_instance_id;
+StructuredBuffer<uint> recheck_instances;
 // 0 for processed instance, 1 for processed meshlet
-[[vk::binding(0, 3)]] RWByteAddressBuffer counters_buffer
-    : register(u1, space1);
+RWByteAddressBuffer counters_buffer;
 
-[[vk::binding(0, 4)]] Texture2D<float> hiz_depth : register(t2, space1);
-[[vk::binding(1, 4)]] SamplerState depth_sampler : register(s0, space1);
+Texture2D<float> hiz_depth;
+SamplerState depth_sampler;
 
 [numthreads(64, 1, 1)] void prepass(uint3 dtid
                                     : SV_DispatchThreadID) {
@@ -81,7 +73,7 @@ struct CameraCullData {
 
   if (visible) {
     for (uint i = 0; i < culled_meshlet_count; i++) {
-      InstanceMeshletCullInfo cull_info;
+      InstanceMeshletCullInfo cull_info = (InstanceMeshletCullInfo)0;
       uint meshlet_id = instance_mesh_info.meshlet_offset + i;
       InstanceMeshletInfo instance_mesh_info =
           instance_meshlet_info[instance_start_offset];
@@ -144,7 +136,7 @@ struct CameraCullData {
 
   if (visible) {
     for (uint i = 0; i < culled_meshlet_count; i++) {
-      InstanceMeshletCullInfo cull_info;
+      InstanceMeshletCullInfo cull_info = (InstanceMeshletCullInfo)0;
       uint meshlet_id = instance_mesh_info.meshlet_offset + i;
       InstanceMeshletInfo instance_mesh_info =
           instance_meshlet_info[instance_start_offset];

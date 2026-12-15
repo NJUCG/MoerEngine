@@ -3,8 +3,8 @@ struct PSInput {
   float2 uv : TEXCOORD0;
 };
 
-[[vk::binding(0, 0)]] Texture2D<float4> src_color : register(t0);
-[[vk::binding(2, 0)]] SamplerState spl : register(s0);
+Texture2D<float4> src_color;
+SamplerState spl;
 
 float4 main(PSInput input) : SV_TARGET {
   return src_color.Sample(spl, input.uv);

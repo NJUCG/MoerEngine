@@ -2,7 +2,7 @@
 #include <shared/utils/MoerMath.hlsli>
 #include <shared/utils/ShaderParameters.h>
 
-[[vk::binding(0, 0)]] RWTexture2D<float4> mips[] : register(u0);
+RWTexture2D<float4> mips[];
 
 [[vk::push_constant]] ConstantBuffer<Moer::BuildMipsParam> param;
 

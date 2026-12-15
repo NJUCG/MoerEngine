@@ -2,13 +2,12 @@
 
 #include <core/math/STL.hlsli>
 #include <shared/postprocess/ShaderParameters.h>
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::ToneMappingParams> params
-    : register(b0);
-[[vk::binding(1, 0)]] Texture2D source_tex : register(t0);
-[[vk::binding(2, 0)]] Buffer<uint> exposure : register(t1);
+ConstantBuffer<Moer::ToneMappingParams> params;
+Texture2D source_tex;
+Buffer<uint> exposure;
 
-[[vk::binding(3, 0)]] Texture2D color_lut : register(t2);
-[[vk::binding(4, 0)]] SamplerState color_lut_sampler : register(s0);
+Texture2D color_lut;
+SamplerState color_lut_sampler;
 
 float3 ConvertToLDR(float3 hdr_color) {
   float src_luminance = STL::Color::Luminance(hdr_color);

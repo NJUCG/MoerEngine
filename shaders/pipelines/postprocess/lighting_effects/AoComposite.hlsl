@@ -6,7 +6,7 @@ DECLARE_BINDLESS_RESOURCES()
 #include "pipelines/postprocess/lighting_effects/AoGeometry.hlsli"
 
 DEFINE_SHADER_CONSTANT(Moer::AoCompositeParam, param)
-[[vk::binding(0, 0)]] RWTexture2D<float4>                    rw_output;
+RWTexture2D<float4>                    rw_output;
 
 // Joint Bilateral Upsample：用全分辨率深度+法线引导，对半分辨率AO进行边缘保持上采样
 float4 SampleAoLighting(float2 uv, bool include_indirect) {

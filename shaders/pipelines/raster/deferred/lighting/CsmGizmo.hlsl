@@ -7,7 +7,7 @@ DEFINE_SHADER_CONSTANT(Moer::CsmGizmoParam, param)
 
 struct CsmGizmoVSOutput {
     float4                     position : SV_POSITION;
-    [[vk::location(0)]] float4 color : COLOR0;
+    float4 color : COLOR0;
 };
 
 static const uint CSM_GIZMO_VERTICES_PER_EDGE = 6u;
