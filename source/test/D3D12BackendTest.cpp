@@ -115,7 +115,12 @@ void Transfers() {
     for (uint32 i = 0; i < data.size(); ++i)
         data[i] = i * 17 + 3;
     CommandList upload(EQueueType::Copy);
+    const RHIResourceAccess writes[] = {
+        {a->GetView(), {ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_WRITE}}
+    };
+    upload.BeginResourceAccesses(writes, "Upload.source");
     upload.CopyFrom(Bytes(data), a->GetView());
+    upload.EndResourceAccesses();
     upload.CopyFrom(a->GetView(), b->GetView());
     auto future    = upload.Readback(b->GetView());
     auto timestamp = upload.BeginTimestampQuery("copy timestamp");

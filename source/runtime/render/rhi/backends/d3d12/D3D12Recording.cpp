@@ -400,6 +400,10 @@ void Recorder::Record() {
     for (const auto& command : packet.submit.cmds) {
         using Type = Command::EType;
         switch (command->Type()) {
+            case Type::ResourceAccessScope:
+                // RDG access declarations are validation metadata. Barrier commands
+                // and the actual resource users still perform native transitions.
+                break;
             case Type::UploadBuffer:
             case Type::CopyBackBuffer:
             case Type::BufferToBuffer:
