@@ -141,17 +141,19 @@ RasterRenderer::RasterRenderer(
     tonemapping_pass             = MakeUnique<TonemappingPass>(raster_context);
 
 #if WITH_CUDA
-    // 固定CudaPass位于AoPass之后（需要保证AoPass必定往 ao_output 中写入数据
-    cuda_pass      = MakeUnique<CudaPass>(raster_context, raster_context.textures.ao_output.tex);
-    tensor_rt_pass = MakeUnique<TensorRTPass>(
-        raster_context,
-        raster_context.textures.ao_output_ambient_only.tex,
-        raster_context.textures.depth_linear_sampler.tex->CastToTextureRef(),
-        // 下面这个color，需要传入lighting_output，而非ao_output，因为模型的输入需要不带ao的color
-        raster_context.textures.lighting_output.tex,
-        raster_context.textures.camera_motion_vector.tex,
-        raster_context.textures.ao_output_ambient_only_1.tex
-    );
+    // CudaVulkanTools requires Vulkan images and timeline semaphores even during construction.
+    if (device.GetRHIType() == ERHIType::Vulkan) {
+        cuda_pass      = MakeUnique<CudaPass>(raster_context, raster_context.textures.ao_output.tex);
+        tensor_rt_pass = MakeUnique<TensorRTPass>(
+            raster_context,
+            raster_context.textures.ao_output_ambient_only.tex,
+            raster_context.textures.depth_linear_sampler.tex->CastToTextureRef(),
+            // 模型的输入需要不带 AO 的颜色。
+            raster_context.textures.lighting_output.tex,
+            raster_context.textures.camera_motion_vector.tex,
+            raster_context.textures.ao_output_ambient_only_1.tex
+        );
+    }
 #endif
 
     cmd_list.UpdateBindlessArray(bindless_array);
@@ -756,15 +758,17 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             ao_pass->ResetHistory();
 
 #if WITH_CUDA
-            cuda_pass->RecreateResource(raster_context.textures.ao_output.tex);
-            tensor_rt_pass->RecreateResource(
-                raster_context,
-                raster_context.textures.ao_output_ambient_only.tex,
-                raster_context.textures.depth_linear_sampler.tex->CastToTextureRef(),
-                raster_context.textures.lighting_output.tex,
-                raster_context.textures.camera_motion_vector.tex,
-                raster_context.textures.ao_output_ambient_only_1.tex
-            );
+            if (cuda_pass) {
+                cuda_pass->RecreateResource(raster_context.textures.ao_output.tex);
+                tensor_rt_pass->RecreateResource(
+                    raster_context,
+                    raster_context.textures.ao_output_ambient_only.tex,
+                    raster_context.textures.depth_linear_sampler.tex->CastToTextureRef(),
+                    raster_context.textures.lighting_output.tex,
+                    raster_context.textures.camera_motion_vector.tex,
+                    raster_context.textures.ao_output_ambient_only_1.tex
+                );
+            }
 #endif
         }
 
@@ -1396,7 +1400,8 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             }
 
 #if WITH_CUDA
-            if (has_meshes && raster_config.ai_is_cuda_enabled) {
+            const bool run_cuda = tensor_rt_pass && has_meshes && raster_config.ai_is_cuda_enabled;
+            if (run_cuda) {
                 compile_and_record(graph);
                 const auto prefix_accepted = device.CreateFence();
                 cmd_list.Signal(prefix_accepted, 1);
@@ -1614,7 +1619,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 }
             };
 #if WITH_CUDA
-            if (has_meshes && raster_config.ai_is_cuda_enabled) {
+            if (run_cuda) {
                 RenderGraph postprocess_graph("RasterAfterCUDA", RenderGraph::QueueTopology::FromRHI());
                 import_graph_resources(postprocess_graph);
                 processing_image_resource = graph_resources.lighting_output;

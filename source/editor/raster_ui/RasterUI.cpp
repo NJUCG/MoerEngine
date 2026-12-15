@@ -4,6 +4,7 @@
 // 提供 Raster 管线的功能控制项和轻量级运行时诊断信息。
 
 #include "config/ConfigManager.h"
+#include "rhi/RHI.h"
 
 #include <imgui.h>
 #include <string_view>
@@ -1063,7 +1064,8 @@ void RasterUI::ShowConfig() {
     }
 
     // MARK: AI - CUDA
-    if (ImGui::TreeNode("CUDA", "CUDA: [%s]", (m_config.ai_is_cuda_enabled == 1 ? "Enable" : "Disable"))) {
+    if (Render::RenderDevice::Get().GetRHIType() == ERHIType::Vulkan &&
+        ImGui::TreeNode("CUDA", "CUDA: [%s]", m_config.ai_is_cuda_enabled ? "Enable" : "Disable")) {
         if (ImGui::Selectable("Enable", m_config.ai_is_cuda_enabled == 1)) {
             m_config.ai_is_cuda_enabled = 1;
             // 自动选择out_final_output
