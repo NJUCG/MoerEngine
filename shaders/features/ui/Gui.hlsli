@@ -18,7 +18,7 @@ struct DrawParam {
 struct Constant {
   float4x4 mvp;
 };
-BINDLESS_BINDINGS(1, 2, 3, 4)
+DECLARE_BINDLESS_RESOURCES()
 
 StructuredBuffer<DrawParam> arg_buffer : register(t0, space0);
 DEFINE_SHADER_CONSTANT(Constant, param)

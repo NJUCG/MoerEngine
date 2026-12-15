@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <ranges>
+#include <stdexcept>
+#include <string>
 
 namespace Moer::Render {
 
@@ -153,10 +155,18 @@ Array<VkDescriptorSetLayout> CreateDescriptorSetLayouts(
     const UnorderedMap<uint32, VulkanDescriptorSetLayoutCreateInfo>& set_layout_infos,
     VulkanPipelineBindingTemplate&                                   binding_template
 ) {
-    const uint32 set_layout_count =
-        set_layout_infos.empty() ? 0u : std::ranges::max(set_layout_infos | std::views::keys) + 1u;
+    if (set_layout_infos.empty())
+        return {};
+    const uint32 last_set = std::ranges::max(set_layout_infos | std::views::keys);
+    const uint32 limit    = device.GetCoreProperties().core_1_0.limits.maxBoundDescriptorSets;
+    if (last_set >= limit) {
+        throw std::invalid_argument(
+            "Vulkan descriptor set " + std::to_string(last_set) +
+            " exceeds maxBoundDescriptorSets=" + std::to_string(limit)
+        );
+    }
     // Vulkan addresses sets by array index; gaps need layouts with this backend's flags.
-    Array<VkDescriptorSetLayout> set_layouts(set_layout_count, VK_NULL_HANDLE);
+    Array<VkDescriptorSetLayout> set_layouts(last_set + 1, VK_NULL_HANDLE);
 
     constexpr VkDescriptorBindingFlags bindless_array_binding_flags =
         VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |

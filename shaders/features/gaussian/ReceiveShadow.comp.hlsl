@@ -1,5 +1,5 @@
 #include "core/common/Bindless.hlsl"
-BINDLESS_BINDINGS(4, 5, 6, 7)
+DECLARE_BINDLESS_RESOURCES()
 #include "shared/gaussian/GaussianRasterParameters.h"
 #include "features/gaussian/ShadowSampling.hlsli"
 DEFINE_SHADER_CONSTANT(Moer::GaussianDispatchParams, param)

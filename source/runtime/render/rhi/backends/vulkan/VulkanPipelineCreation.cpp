@@ -386,6 +386,11 @@ CreateVulkanShaderStages(VkDevice device, std::span<const SingleShaderInfo* cons
 
 void FillMissingDescriptorBindings(UnorderedMap<uint32, VulkanDescriptorSetLayoutCreateInfo>& out_set_layouts) {
     for (auto& [set_id, set_layout] : out_set_layouts) {
+        if (set_layout.is_bindless && set_layout.bindings.size() != 1) {
+            throw std::invalid_argument(
+                "Vulkan bindless descriptor set " + std::to_string(set_id) + " cannot contain other bindings"
+            );
+        }
         uint32 max_binding = 0;
         for (const auto& [binding_id, binding] : set_layout.bindings) {
             max_binding = std::max(max_binding, binding_id);

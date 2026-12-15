@@ -6,7 +6,7 @@
 DEFINE_SHADER_CONSTANT(Moer::ShowTextureParams, param)
 [[vk::binding(0, 0)]] Texture2D src_tex : register(t0);
 
-BINDLESS_BINDINGS(1, 2, 3, 4)
+DECLARE_BINDLESS_RESOURCES()
 
 void GetDimensions(uint mip_level, out uint2 dimensions) {
   uint mip_count;

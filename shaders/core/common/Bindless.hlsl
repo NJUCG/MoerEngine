@@ -598,4 +598,7 @@ dxResourceDescriptorHeapAccessor.Sample(HandleType(handle), uv)
 
 #endif // MOER_SPIRV_BINDLESS
 
+// Sets 0..3 belong to ordinary stage resources. Keep the shared tables above them.
+#define DECLARE_BINDLESS_RESOURCES() BINDLESS_BINDINGS(4, 5, 6, 7)
+
 #endif// FRAMEWORK_BINDLESS_COMMON_HLSL

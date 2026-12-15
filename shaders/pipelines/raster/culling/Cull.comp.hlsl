@@ -13,7 +13,7 @@
 
 #if ENABLE_HIZ_OCCLUSION
 #include "core/common/Bindless.hlsl"
-BINDLESS_BINDINGS(3, 2, 4, 5)
+DECLARE_BINDLESS_RESOURCES()
 #endif
 
 #include "shared/raster/culling/ShaderParameters.h"

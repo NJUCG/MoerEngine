@@ -176,7 +176,7 @@ processing_image = tonemapping_pass->Process(raster_context, raster_config, proc
      ```c++
      #include "core/common/Bindless.hlsl"
      #include "core/common/Common.hlsl"
-     BINDLESS_BINDINGS(3, 2, 4, 5)
+     DECLARE_BINDLESS_RESOURCES()
      #include "materials/Material.hlsli"
      #include "shared/raster/ShaderParameters.h"
      

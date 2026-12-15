@@ -305,6 +305,8 @@ void CheckBindlessAddress(EShaderPlatform platform) {
         Require(bindings && bindings->buffer && bindings->image && bindings->sampler,
                 "Bindless descriptor arrays disappeared");
         Require(bindings->buffer->binding == (vulkan ? 0 : 1), "Wrong buffer descriptor binding");
+        Require(bindings->buffer->set == 4 && bindings->image->set == 5 && bindings->sampler->set == 6,
+                "Bindless resources must stay above the stage descriptor sets");
         Require(bindings->array.has_value() == !vulkan, "Vulkan retained the index-table descriptor");
         Require(bindings->index_table_address.has_value() == vulkan, "Wrong index-table access mechanism");
         const uint32       user_size  = metadata.GetConstantByteSize();

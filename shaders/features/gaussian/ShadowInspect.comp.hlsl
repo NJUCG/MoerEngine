@@ -1,5 +1,5 @@
 #include "core/common/Bindless.hlsl"
-BINDLESS_BINDINGS(4, 5, 6, 7)
+DECLARE_BINDLESS_RESOURCES()
 DEFINE_SHADER_BINDLESS_CONSTANTS()
 #include "shared/gaussian/GaussianShadowParameters.h"
 [[vk::binding(0, 0)]] ConstantBuffer<Moer::GaussianShadowData> data;
