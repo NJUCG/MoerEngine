@@ -92,7 +92,33 @@ graph TD
 *   **禁止反向依赖**：`Core` 中的文件绝不能 include `Pipelines` 中的文件。
 *   **同层引用**：同一管线内的 Pass 可以互相引用（如 `raytracing/passes` 引用 `raytracing/inline`）。
 
-### 4. 废弃代码
+### 4. HLSL 资源绑定
+
+普通资源直接声明，名称与 C++ 的 `DEFINE_SHADER_BUFFER`、`DEFINE_SHADER_TEX` 等参数一致。不要在业务 Shader 中填写 `register`、`space` 或 `vk::binding`。例如同一个 `surface_data` 可以被多个阶段读取。
+
+```hlsl
+ConstantBuffer<Moer::TessellatedSurfaceData> surface_data;
+```
+
+C++ 只传一次 `surface_data`。DXC 独立编译每个入口，RHI 按名称将同一参数映射到各阶段实际反射出的槽位。D3D12 读取 DXIL 的寄存器、空间和资源类型。Vulkan 在编译时用 `-auto-binding-space` 指定普通资源的 Set，由 DXC 在 Set 内分配 Binding。缓存中的 SPIR-V 与反射信息已对应，创建 PSO 时无需重排。
+
+| Vulkan Set | 传统图形管线 | Mesh 管线 | 计算管线 |
+|---|---|---|---|
+| 0 | PS | PS | CS |
+| 1 | VS | Mesh | — |
+| 2 | HS 或 GS | Task | — |
+| 3 | DS | — | — |
+| 4～7 | 各阶段共享的 Bindless Buffer、Texture、Sampler、Acceleration Structure，按此顺序保留编号 | 同左 | 同左 |
+
+HS 和 GS 可以复用 Set 2，因为引擎目前禁止同一条图形管线同时包含这两个阶段。如果将来支持这种组合，需要一起调整 `VulkanStageSet`。使用 Set 7 的管线要求设备的 `maxBoundDescriptorSets` 至少为 8，中间的空 Set 也计入上限。变更分配规则时应更新 Shader 缓存版本，防止旧字节码使用原来的 Set。
+
+当前光追渲染器通过 CS 执行内联光追，普通资源使用 Set 0。单独编译的 RayGen、Miss 和 ClosestHit 示例分别使用 Set 0、1 和 2。
+
+* 需要 Bindless 时，引入 `core/common/Bindless.hlsl` 并调用 `DECLARE_BINDLESS_RESOURCES()`。用 `DEFINE_SHADER_CONSTANT` 或 `DEFINE_SHADER_CONSTANTS` 声明随绘制传入的参数，通过 `moer_constants` 读取。只需要索引表地址时使用 `DEFINE_SHADER_BINDLESS_CONSTANTS()`。
+* 单独传递的常量块可使用 `core/common/ShaderAttributes.hlsli` 中的 `MOER_PUSH_CONSTANT ConstantBuffer<T> param;`。普通常量缓冲区直接声明为 `ConstantBuffer<T>`。有明确存储格式要求的 UAV 保留 `MOER_IMAGE_FORMAT(...)`。
+* 需要包含绘制起始偏移的顶点或实例编号时，使用 `core/common/DrawIndices.hlsli` 的 `Moer::DrawIndices` 和 `VertexIndex()`、`InstanceIndex()`。
+
+### 5. 废弃代码
 
 *   不要直接删除不再使用的 Shader。
 *   将其移动到 **`shaders/deprecated/`** 目录下，保持原有的目录结构，以便未来查阅或恢复。

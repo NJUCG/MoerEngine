@@ -180,9 +180,10 @@ processing_image = tonemapping_pass->Process(raster_context, raster_config, proc
      #include "materials/Material.hlsli"
      #include "shared/raster/ShaderParameters.h"
      
-     [[vk::push_constant]] ConstantBuffer<Moer::DofPipelineBindlessParam> param;
+     DEFINE_SHADER_CONSTANT(Moer::DofPipelineBindlessParam, param)
      
      float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
+         const Moer::DofPipelineBindlessParam param = moer_constants.param;
          // uv 即 屏幕坐标，值域为[0, 1]，表示了不同的像素
      
          float3 color       = TextureHandle(param.input_color_tex).Sample2D<float4>(uv).rgb;
@@ -268,6 +269,7 @@ color = lerp(color, debug_color, param.debug_param);
 ```c++
 // 可以直接替换原来的main函数
 float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
+    const Moer::DofPipelineBindlessParam param = moer_constants.param;
 
     TextureHandle input_texture = TextureHandle(param.input_color_tex);
 
@@ -385,6 +387,7 @@ Shader可以实现无数种有趣、漂亮的动态效果。你可以在 [Shader
 
      ```c++
      float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
+         const Moer::DofPipelineBindlessParam param = moer_constants.param;
          // uv 即 屏幕坐标，值域为[0, 1]，表示了不同的像素
      
          float3 color       = TextureHandle(param.input_color_tex).Sample2D<float4>(uv).rgb;
@@ -437,6 +440,7 @@ $$虚化程度(COC, Circle\ of\ Confusion) = \Large\frac{像素到摄像机的�
 
   ```c++
   float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
+      const Moer::DofPipelineBindlessParam param = moer_constants.param;
       // uv 即 屏幕坐标，值域为[0, 1]，表示了不同的像素
   
       float3 color = TextureHandle(param.input_color_tex).Sample2D<float4>(uv).rgb;
@@ -481,6 +485,7 @@ $$虚化程度(COC, Circle\ of\ Confusion) = \Large\frac{像素到摄像机的�
 
 ```c++
 float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
+    const Moer::DofPipelineBindlessParam param = moer_constants.param;
     // uv 即 屏幕坐标，值域为[0, 1]，表示了不同的像素
 
     float3 color = TextureHandle(param.input_color_tex).Sample2D<float4>(uv).rgb;
