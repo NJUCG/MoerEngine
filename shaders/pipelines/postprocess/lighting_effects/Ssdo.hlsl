@@ -120,7 +120,7 @@ float4 GetSsdo(float2 uv) {
 struct SsdoOutput {
     float ambient_only : SV_Target0;
     float2 camera_motion_vector : SV_Target1;
-    float3 indirect : SV_Target2;
+    float4 indirect : SV_Target2;
 };
 
 SsdoOutput main(float2 uv : TEXCOORD0) {
@@ -130,7 +130,7 @@ SsdoOutput main(float2 uv : TEXCOORD0) {
 
     float4 ssdo_result  = GetSsdo(uv);
     output.ambient_only = ssdo_result.w;
-    output.indirect = ssdo_result.rgb;
+    output.indirect     = float4(ssdo_result.rgb, 1.0);
 
     return output;
 }
