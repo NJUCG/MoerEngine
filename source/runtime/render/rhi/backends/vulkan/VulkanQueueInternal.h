@@ -1,6 +1,5 @@
 #pragma once
 
-#include "VulkanBindlessArray.h"
 #include "VulkanSubmission.h"
 #include "VulkanTimeline.h"
 #include "log/LogSystem.h"
@@ -20,15 +19,6 @@ void LogQueueErrorNoexcept(spdlog::format_string_t<Args...> format, Args&&... ar
 
 // Shared queue implementation operations. Ownership remains with the queue,
 // recorded submission and its existing completion records.
-void FinalizeRejectedBindlessUpdates(const CmdSubmit& submit);
-
-void FinalizeBindlessUpdatesOnce(
-    BindlessArrayRef                         array,
-    const Array<BindlessArray::UpdateCmd>&   updates,
-    const std::shared_ptr<std::atomic_bool>& finalized,
-    bool                                     gpu_update_succeeded
-);
-
 void InvokeCallbacksNoexcept(Array<std::function<void()>>& callbacks, std::string_view context) noexcept;
 
 bool WaitForSubmittedDependencies(

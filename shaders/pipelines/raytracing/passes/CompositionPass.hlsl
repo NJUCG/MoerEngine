@@ -3,7 +3,6 @@
 #include <core/common/Common.hlsl>
 
 DECLARE_BINDLESS_RESOURCES()
-DEFINE_SHADER_BINDLESS_CONSTANTS()
 
 #include <materials/Material.hlsli>
 
@@ -91,12 +90,6 @@ Texture2D<float4> denoised_specular_lighting;
       float2 uv = Math::DirToEquirectangularUV(primary_ray.Direction);
       uv.x -= params.env_rotation;
       composited_color = env_handle.SampleLevel<float3>(uv, 0);
-
-      //     uint tex_handle =
-      //     g__array_114514_bdls[NonUniformResourceIndex(env_handle.handle)];
-      // uint tex_idx = tex_handle >> 8;
-      // uint sampler_idx = tex_handle & 0xff;
-      // printf("sampler_idx %d\n", tex_handle);
 
       composited_color *= params.env_scale;
     }

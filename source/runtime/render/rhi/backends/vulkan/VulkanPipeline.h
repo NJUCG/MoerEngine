@@ -9,7 +9,6 @@
 
 #include <optional>
 #include <span>
-#include <variant>
 
 namespace Moer::Render {
 
@@ -18,8 +17,8 @@ class VulkanDevice;
 // Physical slots 0..63 address logical C++ arguments. Generated uniform
 // blocks follow them and are never part of the logical active-argument mask.
 inline constexpr uint32 first_index_block = 64;
-inline constexpr uint32 automatic_table_argument = UINT32_MAX;
-inline constexpr uint32 automatic_table_capacity = 256;
+inline constexpr uint32 indexed_table_argument = UINT32_MAX;
+inline constexpr uint32 descriptor_page_capacity = 256;
 
 struct VulkanDescriptorBindingInfo {
     VkDescriptorSetLayoutBinding vk_binding{};
@@ -47,59 +46,24 @@ struct VulkanResourceSetBindings {
     uint64                       allocation_size = 0; // Includes alignment and extra padding.
 };
 
-template<VkDescriptorType DescriptorType>
-struct VulkanBindlessBinding {
-    static_assert(
-        DescriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
-            DescriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
-            DescriptorType == VK_DESCRIPTOR_TYPE_SAMPLER ||
-            DescriptorType == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
-        "Unsupported bindless descriptor type"
-    );
-    static constexpr VkDescriptorType descriptor_type = DescriptorType;
-
-    uint32 argument_index;   // Index in ArrayArguments.
-    uint32 descriptor_count; // Number of descriptors in this array binding.
-};
-using VulkanBindlessBufferBinding  = VulkanBindlessBinding<VK_DESCRIPTOR_TYPE_STORAGE_BUFFER>;
-using VulkanBindlessImageBinding   = VulkanBindlessBinding<VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE>;
-using VulkanBindlessSamplerBinding = VulkanBindlessBinding<VK_DESCRIPTOR_TYPE_SAMPLER>;
-
-using VulkanSetResourceBindings = std::variant<
-    VulkanResourceSetBindings,
-    VulkanBindlessBufferBinding,
-    VulkanBindlessImageBinding,
-    VulkanBindlessSamplerBinding,
-    VulkanBindlessBinding<VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR>>;
-
 struct VulkanDescriptorSetBinding {
     uint32 buffer_index     = 0;
     bool push             = false;
     uint32 heap_push_offset = 0;
     // Ordinary sets: relative to the draw's resource allocation.
-    // Bindless sets: absolute offset in the bound descriptor buffer.
     uint64                    byte_offset = 0;
-    VulkanSetResourceBindings resource_bindings;
-    // Generated arrays are backed by the submission, not a user BindlessArray.
-    VkDescriptorType automatic_type = VK_DESCRIPTOR_TYPE_MAX_ENUM;
+    VulkanResourceSetBindings resource_bindings;
+    VkDescriptorType indexed_type = VK_DESCRIPTOR_TYPE_MAX_ENUM;
     uint64 table_size = 0;
     uint64 table_binding_offset = 0;
     uint32 indexed_argument_count = 0;
 
-    bool IsAutomatic() const {
-        return automatic_type != VK_DESCRIPTOR_TYPE_MAX_ENUM;
+    bool IsIndexed() const {
+        return indexed_type != VK_DESCRIPTOR_TYPE_MAX_ENUM;
     }
 };
 
-struct VulkanBindlessIndexAddressBinding {
-    uint32 argument_index;
-    uint32 byte_offset;
-};
-
 struct VulkanPipelineBindingTemplate {
-    // Ordinary resources, bindless buffers, and bindless images/samplers.
-    static constexpr size_t descriptor_buffer_capacity = 3;
-
     VulkanDescriptorMode                          mode = VulkanDescriptorMode::Sets;
     Array<VkDescriptorSetAndBindingMappingEXT>    heap_mappings;
     VkShaderDescriptorSetAndBindingMappingInfoEXT heap_mapping_info{
@@ -110,12 +74,9 @@ struct VulkanPipelineBindingTemplate {
     Map<uint32, VulkanDescriptorSetBinding> set_bindings;
     // Native upload metadata for user bytes; stage visibility covers the whole block.
     VkPushConstantsInfoKHR push_constants_info{};
-    // The user upload excludes this backend-owned 64-bit address.
-    std::optional<VulkanBindlessIndexAddressBinding> bindless_index_address;
     uint64                                           resource_descriptor_allocation_size = 0;
     Array<Array<IndexedShaderArgument>> index_blocks;
-    // Shared immutable metadata; bindless addresses are resolved per recording.
-    Array<VkDescriptorBufferBindingInfoEXT> descriptor_buffers;
+    std::optional<VkDescriptorBufferBindingInfoEXT> descriptor_buffer;
 };
 
 class VulkanPipelineState : public PipelineState {
@@ -189,8 +150,7 @@ public:
     void InitPipelineLayout(
         UnorderedMap<uint32, VulkanDescriptorSetLayoutCreateInfo>&& set_layout_infos,
         std::optional<VkPushConstantRange>                          push_constant_range,
-        uint32                                                      user_constant_byte_size,
-        std::optional<VulkanBindlessIndexAddressBinding>            bindless_index_address
+        uint32 user_constant_byte_size
     );
 
     // Shared by all recordings that use this pipeline.

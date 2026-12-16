@@ -18,41 +18,14 @@
 namespace Moer::Render {
 
 struct UpdateBindlessArrayCmd : public Command {
-    // The shuffle shader reads a source index and destination slot per entry.
-    struct TableUpload {
-        Array<byte>                  data;
-        Array<std::array<uint32, 2>> indices;
-
-        TableUpload() = default;
-        TableUpload(uint32 count, uint64 stride) : data(count * stride), indices(count) {}
-    };
-
 private:
     BindlessArrayRef                  array;
     mutable std::atomic_bool          updates_handed_off{false};
-    std::shared_ptr<std::atomic_bool> updates_finalized{std::make_shared<std::atomic_bool>(false)};
     Array<BindlessArray::UpdateCmd>   update_cmds;
 
 public:
-    // Vulkan stages these immutable snapshots during recording. Other backends
-    // consume only the logical updates and leave the uploads empty.
-    const TableUpload index_table;
-    const TableUpload textures;
-    const TableUpload buffers;
-
-    UpdateBindlessArrayCmd(
-        BindlessArrayRef                  _array,
-        Array<BindlessArray::UpdateCmd>&& _update_cmds,
-        TableUpload&&                     _index_table = {},
-        TableUpload&&                     _textures    = {},
-        TableUpload&&                     _buffers     = {}
-    ) :
-        Command(EType::UpdateBindlessArray),
-        array(std::move(_array)),
-        update_cmds(std::move(_update_cmds)),
-        index_table(std::move(_index_table)),
-        textures(std::move(_textures)),
-        buffers(std::move(_buffers)) {}
+    UpdateBindlessArrayCmd(BindlessArrayRef owner, Array<BindlessArray::UpdateCmd>&& updates) :
+        Command(EType::UpdateBindlessArray), array(std::move(owner)), update_cmds(std::move(updates)) {}
 
     ~UpdateBindlessArrayCmd() override {
         if (array && !updates_handed_off.load(std::memory_order_acquire)) {
@@ -80,12 +53,6 @@ public:
         return updates_handed_off.compare_exchange_strong(
             expected, true, std::memory_order_acq_rel, std::memory_order_acquire
         );
-    }
-    bool UpdatesHandedOff() const {
-        return updates_handed_off.load(std::memory_order_acquire);
-    }
-    const auto& UpdateFinalizationToken() const {
-        return updates_finalized;
     }
 };
 

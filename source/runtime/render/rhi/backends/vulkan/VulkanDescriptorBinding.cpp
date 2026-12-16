@@ -1,5 +1,4 @@
 #include "VulkanAutomaticDescriptors.h"
-#include "VulkanBindlessArray.h"
 #include "VulkanCommandList.h"
 #include "VulkanDevice.h"
 #include "VulkanEnumTranslator.h"
@@ -171,9 +170,8 @@ void VulkanCommandList::BindPipelineDescriptorSets(
     // after higher ones can disturb the latter when pipeline layouts change.
     for (const auto& [set_index, set] : pipeline.binding_template->set_bindings) {
         if (pipeline.GetDescriptorMode() == VulkanDescriptorMode::Buffer && !set.push) {
-            const VkDeviceSize byte_offset = set.IsAutomatic() ? arguments.GetTable(set_index).byte_offset : set.byte_offset +
-                (std::holds_alternative<VulkanResourceSetBindings>(set.resource_bindings) ?
-                     resource_byte_offset : 0);
+            const VkDeviceSize byte_offset = set.IsIndexed() ? arguments.GetTable(set_index).byte_offset :
+                                                                set.byte_offset + resource_byte_offset;
             vkCmdSetDescriptorBufferOffsetsEXT(
                 command_buffer,
                 pipeline.GetPipelineBindPoint(),
@@ -185,22 +183,8 @@ void VulkanCommandList::BindPipelineDescriptorSets(
             );
             continue;
         }
-        const auto* resources = std::get_if<VulkanResourceSetBindings>(&set.resource_bindings);
-        if (set.IsAutomatic() || !resources) {
-            VkDescriptorSet native_set = set.IsAutomatic() ? arguments.GetTable(set_index).set : std::visit(
-                Overload{
-                    [&](const VulkanResourceSetBindings&) -> VkDescriptorSet {
-                        return VK_NULL_HANDLE;
-                    },
-                    [&]<VkDescriptorType Type>(const VulkanBindlessBinding<Type>& binding) {
-                        const auto& array = std::get<BindlessArrayRef>(arguments[binding.argument_index]);
-                        if (!array)
-                            throw std::invalid_argument("Null bindless array");
-                        return static_cast<VulkanBindlessArray*>(array.Get())->GetLegacySet(Type);
-                    }
-                },
-                set.resource_bindings
-            );
+        if (set.IsIndexed()) {
+            const VkDescriptorSet native_set = arguments.GetTable(set_index).set;
             vkCmdBindDescriptorSets(
                 command_buffer,
                 pipeline.GetPipelineBindPoint(),
@@ -214,7 +198,7 @@ void VulkanCommandList::BindPipelineDescriptorSets(
             continue;
         }
         Array<DescriptorWrite> records;
-        for (const auto& binding : resources->bindings) {
+        for (const auto& binding : set.resource_bindings.bindings) {
             if (!binding.Active(pipeline.GetActiveArgumentBits()))
                 continue;
             const auto& argument = arguments[binding.argument_index];
@@ -304,7 +288,7 @@ void VulkanCommandList::BindPipelineDescriptorSets(
             );
         } else {
             const VkDescriptorSet native_set =
-                AllocateDescriptorSet(pipeline.GetDescriptorSetLayout(set_index), resources->bindings);
+                AllocateDescriptorSet(pipeline.GetDescriptorSetLayout(set_index), set.resource_bindings.bindings);
             for (auto& write : writes)
                 write.dstSet = native_set;
             vkUpdateDescriptorSets(
@@ -343,56 +327,25 @@ void VulkanCommandList::BindHeapDescriptors(
         throw std::invalid_argument("Push data source is too small");
     if (constants.size)
         memcpy(push.data() + constants.offset, arguments.constants.data(), constants.size);
-    if (binding.bindless_index_address) {
-        const auto& address_binding = *binding.bindless_index_address;
-        const auto& array           = std::get<BindlessArrayRef>(arguments[address_binding.argument_index]);
-        if (!array)
-            throw std::invalid_argument("Null bindless index table");
-        store(
-            address_binding.byte_offset,
-            static_cast<VulkanBindlessArray*>(array.Get())->GetIndexBuffer()->DeviceAddress()
-        );
-    }
     for (const auto& [set_index, set] : binding.set_bindings) {
-        if (set.IsAutomatic()) {
+        if (set.IsIndexed()) {
             store(set.heap_push_offset, static_cast<uint32>(arguments.GetTable(set_index).byte_offset));
             continue;
         }
-        if (const auto* resources = std::get_if<VulkanResourceSetBindings>(&set.resource_bindings)) {
-            store(set.heap_push_offset, static_cast<uint32>(allocation_offset + set.byte_offset));
-            for (const auto& resource : resources->bindings) {
-                if (resource.heap_push_offset == UINT32_MAX || !resource.Active(pipeline.GetActiveArgumentBits()))
-                    continue;
-                const auto& argument = arguments[resource.argument_index];
-                if (resource.descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLER) {
-                    store(resource.heap_push_offset, device.GetSamplerIndex(std::get<Sampler>(argument)));
-                } else {
-                    const auto& buffer = std::get<BufferView>(argument);
-                    store(
-                        resource.heap_push_offset,
-                        ResourceCast(buffer.GetBuffer())->DeviceAddress() + buffer.byte_offset
-                    );
-                }
+        store(set.heap_push_offset, static_cast<uint32>(allocation_offset + set.byte_offset));
+        for (const auto& resource : set.resource_bindings.bindings) {
+            if (resource.heap_push_offset == UINT32_MAX || !resource.Active(pipeline.GetActiveArgumentBits()))
+                continue;
+            const auto& argument = arguments[resource.argument_index];
+            if (resource.descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLER) {
+                store(resource.heap_push_offset, device.GetSamplerIndex(std::get<Sampler>(argument)));
+            } else {
+                const auto& buffer = std::get<BufferView>(argument);
+                store(
+                    resource.heap_push_offset,
+                    ResourceCast(buffer.GetBuffer())->DeviceAddress() + buffer.byte_offset
+                );
             }
-        } else {
-            std::visit(
-                Overload{
-                    [&](const VulkanResourceSetBindings&) {},
-                    [&]<VkDescriptorType Type>(const VulkanBindlessBinding<Type>& table) {
-                        const auto& array = std::get<BindlessArrayRef>(arguments[table.argument_index]);
-                        if (!array)
-                            throw std::invalid_argument("Null bindless array");
-                        auto*      native = static_cast<VulkanBindlessArray*>(array.Get());
-                        const uint32 base   = Type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ?
-                                                  static_cast<uint32>(native->buffer_descriptors_byte_offset) :
-                                              Type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ?
-                                                  static_cast<uint32>(native->texture_offset_in_buffer) :
-                                                  0;
-                        store(set.heap_push_offset, base);
-                    }
-                },
-                set.resource_bindings
-            );
         }
     }
     const auto& functions = device.GetDescriptorHeapFunctions();

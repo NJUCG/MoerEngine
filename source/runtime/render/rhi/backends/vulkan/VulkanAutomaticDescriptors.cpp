@@ -26,24 +26,18 @@ bool VulkanAutomaticDescriptors::Reserve(
 ) {
     const auto mode = pipeline.GetDescriptorMode();
     for (const auto& [set, binding] : pipeline.binding_template->set_bindings) {
-        if (!binding.IsAutomatic())
+        if (!binding.IsIndexed() || set <= VulkanBindlessTables::samplers)
             continue;
         auto& table = GetTable(mode, set);
-        if (binding.automatic_type == VK_DESCRIPTOR_TYPE_SAMPLER) {
-            // The device sampler index is stable. Heap mode already owns all samplers.
-            if (mode == VulkanDescriptorMode::Heap || !table.pages.empty())
-                continue;
-        } else {
-            // Prepare and replay visit the commands in submission order. Count every
-            // argument as a new slot. Reusing a view can only delay a page change.
-            if (binding.indexed_argument_count > automatic_table_capacity)
-                return false;
-            if (binding.indexed_argument_count <= table.remaining) {
-                table.remaining -= binding.indexed_argument_count;
-                continue;
-            }
-            table.remaining = automatic_table_capacity - binding.indexed_argument_count;
+        // Prepare and replay visit the commands in submission order. Count every
+        // argument as a new slot. Reusing a view can only delay a page change.
+        if (binding.indexed_argument_count > descriptor_page_capacity)
+            return false;
+        if (binding.indexed_argument_count <= table.remaining) {
+            table.remaining -= binding.indexed_argument_count;
+            continue;
         }
+        table.remaining = descriptor_page_capacity - binding.indexed_argument_count;
         auto& page = table.pages.emplace_back();
         if (mode != VulkanDescriptorMode::Sets) {
             const auto offset = device.GetGlobalDescriptorHeap().ReserveDescriptorRange(lease, binding.table_size);
@@ -52,7 +46,7 @@ bool VulkanAutomaticDescriptors::Reserve(
             page.byte_offset = *offset;
             continue;
         }
-        VkDescriptorPoolSize       size{binding.automatic_type, automatic_table_capacity};
+        VkDescriptorPoolSize       size{binding.indexed_type, descriptor_page_capacity};
         VkDescriptorPoolCreateInfo create{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         create.flags         = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         create.maxSets       = 1;
@@ -78,41 +72,40 @@ uint32 VulkanAutomaticDescriptors::Insert(
     const IndexedShaderArgument&      index,
     const TArg&                       argument
 ) {
-    const auto type = binding.automatic_type;
-    uint32     slot;
-    if (type == VK_DESCRIPTOR_TYPE_SAMPLER) {
-        slot = device.GetSamplerIndex(std::get<Sampler>(argument));
-        if (table.pages.empty() || std::exchange(table.samplers.at(slot), true))
-            return slot;
-    } else {
-        const auto arg_type = ResourceInfo(index.kind).argument;
-        const auto key = arg_type == SDA_Buffer  ? IndexedView(index, std::get<BufferView>(argument)) :
-                         arg_type == SDA_Texture ? IndexedView(index, std::get<TextureView>(argument)) :
-                                                   IndexedView(index, std::get<RaytracingTlasRef>(argument));
-        if (!key.resource)
-            throw std::invalid_argument("Null indexed Vulkan view");
-        auto [it, inserted] = table.views.try_emplace(key, static_cast<uint32>(table.views.size()));
-        slot                = it->second;
-        if (!inserted)
-            return slot;
+    const auto type = binding.indexed_type;
+    if (type == VK_DESCRIPTOR_TYPE_SAMPLER)
+        return device.GetSamplerIndex(std::get<Sampler>(argument));
+    const auto arg_type = ResourceInfo(index.kind).argument;
+    const auto key = arg_type == SDA_Buffer  ? IndexedView(index, std::get<BufferView>(argument)) :
+                     arg_type == SDA_Texture ? IndexedView(index, std::get<TextureView>(argument)) :
+                                               IndexedView(index, std::get<RaytracingTlasRef>(argument));
+    if (!key.resource)
+        throw std::invalid_argument("Null indexed Vulkan view");
+    auto [it, inserted] = table.views.try_emplace(key, static_cast<uint32>(table.views.size()));
+    if (!inserted)
+        return it->second;
+
+    if (type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
+        auto& tables = device.GetBindlessTables();
+        auto view = type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ?
+            tables.Acquire(std::get<BufferView>(argument)) :
+            tables.Acquire(std::get<TextureView>(argument), index.kind);
+        it->second = view->slot;
+        shared_descriptors.push_back(std::move(view));
+        return it->second;
     }
+    const auto slot = it->second;
 
     const auto& page = table.pages.at(table.current_page);
-    const auto image_layout = type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ?
-        VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     if (!page.set) {
         auto&      heap       = device.GetGlobalDescriptorHeap();
         const auto descriptor = [&] {
             switch (type) {
-                case VK_DESCRIPTOR_TYPE_SAMPLER:
-                    return heap.GetSamplerDescriptor(std::get<Sampler>(argument));
                 case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
-                case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-                    return heap.GetOrCreateImageDescriptor(&std::get<TextureView>(argument), image_layout);
+                    return heap.GetOrCreateImageDescriptor(&std::get<TextureView>(argument), VK_IMAGE_LAYOUT_GENERAL);
                 case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
                 case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
                 case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-                case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
                     return heap.GetOrCreateBufferDescriptor(std::get<BufferView>(argument), type,
                                                             VulkanEnumTranslator::METoVKFormat(index.layout.format));
                 case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
@@ -139,25 +132,19 @@ uint32 VulkanAutomaticDescriptors::Insert(
             CreateTexelView(device.GetDevice(), std::get<BufferView>(argument), index.layout.format, texel_views);
             write.pTexelBufferView = &texel_views.back();
             break;
-        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
+        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: {
             const auto& view  = std::get<BufferView>(argument);
             buffer            = {ResourceCast(view.buffer)->GetHandle(), view.byte_offset, view.GetByteSize()};
             write.pBufferInfo = &buffer;
             break;
         }
-        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
-        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: {
+        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
             const auto& view  = std::get<TextureView>(argument);
             image.imageView   = ResourceCast(view.texture)->GetView(view.mip_level, view.num_mips, view.array_layer, view.num_array ? view.num_array : 1);
-            image.imageLayout = image_layout;
+            image.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
             write.pImageInfo  = &image;
             break;
         }
-        case VK_DESCRIPTOR_TYPE_SAMPLER:
-            image.sampler    = device.GetSampler(std::get<Sampler>(argument));
-            write.pImageInfo = &image;
-            break;
         case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
             acceleration.accelerationStructureCount = 1;
             acceleration.pAccelerationStructures    = &ResourceCast(std::get<RaytracingTlasRef>(argument).Get())->handle;
@@ -178,10 +165,10 @@ void VulkanAutomaticDescriptors::Bind(
     const auto  mode     = pipeline.GetDescriptorMode();
     const auto& bindings = *pipeline.binding_template;
     for (const auto& [set, binding] : bindings.set_bindings) {
-        if (!binding.IsAutomatic())
+        if (!binding.IsIndexed() || set <= VulkanBindlessTables::samplers)
             continue;
         auto& table = GetTable(mode, set);
-        if (table.views.size() + binding.indexed_argument_count > automatic_table_capacity) {
+        if (table.views.size() + binding.indexed_argument_count > descriptor_page_capacity) {
             ++table.current_page;
             table.views.clear();
         }

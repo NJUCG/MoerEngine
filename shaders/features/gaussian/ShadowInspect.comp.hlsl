@@ -1,6 +1,5 @@
 #include "core/common/Bindless.hlsl"
 DECLARE_BINDLESS_RESOURCES()
-DEFINE_SHADER_BINDLESS_CONSTANTS()
 #include "shared/gaussian/GaussianShadowParameters.h"
 ConstantBuffer<Moer::GaussianShadowData> data;
 RWTexture2D<float4>                      output;

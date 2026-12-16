@@ -50,12 +50,6 @@ inline void ValidateTextureTransferDataSize(const VulkanTexture& texture, uint3 
 }
 
 
-class StaleBindlessUpdateBatch final : public std::runtime_error {
-public:
-    StaleBindlessUpdateBatch() :
-        std::runtime_error("stale bindless update batch cannot be submitted with dependent commands") {}
-};
-
 inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRecordingPlan(
     VulkanDevice&                      device,
     const CmdSubmit&                   submit,
@@ -94,13 +88,6 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
                     add(element.handle);
                 }
                 break;
-            case Command::EType::UpdateBindlessArray: {
-                const auto& update = static_cast<const UpdateBindlessArrayCmd&>(*command);
-                const size_t count = !update.index_table.indices.empty() + !update.textures.indices.empty() +
-                                     !update.buffers.indices.empty();
-                add(device.GetInternalShaders().sd_component_shuffle.handle, count);
-                break;
-            }
             case Command::EType::BuildTLAS:
                 if (!static_cast<const UpdateRaytracingSceneCmd&>(*command).InstancesToUpdate().empty()) {
                     add(device.GetInternalShaders().sd_component_shuffle.handle);
@@ -264,9 +251,6 @@ public:
                 break;
             case Command::EType::TraceRay:
                 assert(false && "TraceRay not implemented");
-                break;
-            case Command::EType::UpdateBindlessArray:
-                Visit(static_cast<const UpdateBindlessArrayCmd&>(*cmd));
                 break;
             case Command::EType::Scope:
                 Visit(static_cast<const ScopeCmd&>(*cmd));
@@ -728,83 +712,6 @@ public:
             },
             cmd.Resource()
         );
-    }
-
-    void Visit(const UpdateBindlessArrayCmd& cmd) {
-        VulkanBindlessArray* bindless_array = static_cast<VulkanBindlessArray*>(cmd.Handle());
-        if (!cmd.HandOffUpdates()) {
-            return;
-        }
-        const bool       update_is_current = bindless_array->BeginUpdateCommand(cmd.UpdateCommands());
-        BindlessArrayRef array_ref(cmd.Handle());
-        auto             updates   = cmd.UpdateCommands();
-        auto             finalized = cmd.UpdateFinalizationToken();
-        // Keep released resources conservatively visible through GPU
-        // completion. This covers prior packets on every queue, prevents
-        // descriptor-slot reuse while old work can still read it, and
-        // gives record rejection a one-shot finalization token.
-        command_context.AddOnComplete([array_ref = std::move(array_ref),
-                                       updates   = std::move(updates),
-                                       finalized = std::move(finalized),
-                                       update_is_current]() mutable {
-            FinalizeBindlessUpdatesOnce(array_ref, updates, finalized, update_is_current);
-        });
-        if (!update_is_current) {
-            LOG_WARNING("Rejecting command submission containing a stale bindless update batch");
-            // Silently omitting the upload would allow later draw/dispatch
-            // commands in this same CmdSubmit to consume descriptors that were
-            // never published. Let the queue reject the complete transaction.
-            throw StaleBindlessUpdateBatch{};
-        }
-
-        if (cmd.index_table.indices.empty()) {
-            return; // Release-only batches still need the completion callback above.
-        }
-
-        using TableUpload = UpdateBindlessArrayCmd::TableUpload;
-        constexpr uint64 alignment = 256;
-        const auto staging_size = [](const TableUpload& table) {
-            return Moer::AlignUp(table.data.size(), alignment) +
-                   Moer::AlignUp(std::span{table.indices}.size_bytes(), alignment);
-        };
-        const uint64 total = staging_size(cmd.index_table) + staging_size(cmd.textures) + staging_size(cmd.buffers);
-        const auto staging = command_context.GetTemporaryBufferAllocator().AllocateShaderBuffer(total);
-
-        // Copy from the immutable command into one context-owned staging allocation.
-        uint64 offset = staging.GetByteOffset();
-        const auto stage = [&](std::span<const byte> bytes) {
-            auto view = staging.GetBuffer()->GetView(offset, bytes.size());
-            device->CopyData(view, bytes.data(), bytes.size());
-            offset += Moer::AlignUp(bytes.size(), alignment);
-            return view;
-        };
-
-        auto& shuffle = device->GetInternalShaders().sd_component_shuffle;
-        const auto dispatch = [&](const TableUpload& table, BufferView destination) {
-            const auto data    = stage(table.data);
-            const auto indices = stage(std::as_bytes(std::span{table.indices}));
-            ComponentShuffleShader::Arg arg{
-                .stride        = static_cast<uint32>(table.data.size() / table.indices.size() / sizeof(uint32)),
-                .component_cnt = static_cast<uint32>(table.indices.size())
-            };
-            cmd_list.BindShaderArguments(command_context, shuffle.handle, shuffle.SetArgs(arg, indices, data, destination));
-            cmd_list.Dispatch((arg.component_cnt + 63) / 64, 1, 1);
-        };
-
-        cmd_list.BeginLabel("UpdateBindlessArray", {0.0f, 1.0f, 0.0f, 1.0f});
-        cmd_list.BindPipeline(shuffle.handle);
-        dispatch(cmd.index_table, bindless_array->GetIndexBuffer()->GetView());
-        if (!cmd.textures.indices.empty()) {
-            dispatch(cmd.textures, bindless_array->GetTextureSamplerDescriptorBuffer()->GetView(
-                bindless_array->texture_offset_in_buffer
-            ));
-        }
-        if (!cmd.buffers.indices.empty()) {
-            dispatch(cmd.buffers, bindless_array->GetBufferDescriptorBuffer()->GetView(
-                bindless_array->buffer_descriptors_byte_offset
-            ));
-        }
-        cmd_list.EndLabel();
     }
 
     void Visit(const ScopeCmd& cmd) {

@@ -17,11 +17,9 @@ namespace {
 
 void ApplyShaderConstantLayoutDefines(
     ShaderAsset&                    asset,
-    const PipelineArgumentMetadata& metadata,
-    EShaderPlatform                 platform
+    const PipelineArgumentMetadata& metadata
 ) {
     asset.environment.SetDefine("MOER_PC_LAYOUT_VERSION", uint32(1));
-    asset.environment.SetDefine("MOER_PC_BYTE_SIZE", metadata.GetConstantByteSize());
     for (const ShaderConstantArgumentLayout& argument : metadata.GetConstantLayouts()) {
         const std::string_view name = metadata.GetArguments()[argument.argument_index].name;
         asset.environment.SetDefine("MOER_PC_OFFSET_" + std::string(name), argument.byte_offset);
@@ -106,19 +104,13 @@ Shader& ShaderManager::ResolvePipelineShader(
 
     ShaderAsset& asset = std::get<ShaderAsset>(source);
     const auto platform = GetDevice().GetShaderPlatform();
-    ApplyShaderConstantLayoutDefines(asset, argument_metadata, platform);
+    ApplyShaderConstantLayoutDefines(asset, argument_metadata);
     if (asset.environment.binding_mode == ShaderBindingMode::AutomaticBindless) {
         const auto* enabled = std::getenv("MOER_AUTO_BINDLESS");
         if ((!enabled || std::string_view(enabled) != "0") && platform != SP_METAL_MSL) {
-            auto indexed = asset;
-            if (platform == SP_VULKAN_SM6 && std::ranges::any_of(argument_metadata.GetArguments(), [](const auto& arg) {
-                    return arg.cpp_info.type == SDA_BindlessArray;
-                }))
-                indexed.environment.SetDefine("MOER_MANUAL_BINDLESS_TABLES", true);
-
             // Only live resources need tables. A C++ buffer argument alone cannot tell
             // us whether the shader needs a storage, texel or uniform descriptor.
-            auto& shader = CompileShader(shader_type, std::move(indexed));
+            auto& shader = CompileShader(shader_type, ShaderAsset(asset));
             if (std::ranges::all_of(shader.reflection.resource_indices, [&](const auto& index) {
                     return GetDevice().GetImpl()->SupportsAutomaticBindless(index.kind);
                 }))

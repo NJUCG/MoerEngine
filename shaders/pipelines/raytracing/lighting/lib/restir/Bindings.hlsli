@@ -26,7 +26,6 @@ Buffer<float2>  neighbor_offset_buf;
 
 DECLARE_BINDLESS_RESOURCES()
 
-DEFINE_SHADER_BINDLESS_CONSTANTS()
 #include <materials/Material.hlsli>
 #include <pipelines/raytracing/lighting/common/PolymorphicLight.hlsli>
 

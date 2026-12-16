@@ -15,7 +15,7 @@ SamplerState SMAAGetSampler(uint sampler_idx) {
 }
 
 Texture2D SMAAGetTexture2D(uint handle_idx) {
-    uint tex_handle = MOER_LOAD_BINDLESS_INDEX(handle_idx);
+    uint tex_handle = MOER_BINDLESS_HANDLE(handle_idx);
     uint tex_idx = MoerTextureIndex(tex_handle);
     Texture2D tex = ACCESS_GLOBAL_TEXTURE_HEAP_WITHOUT_TEMPLATE(Texture2D, tex_idx);
     return tex;

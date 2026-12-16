@@ -306,7 +306,6 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
         arguments.push_back(L"-fspv-preserve-interface");
         arguments.push_back(L"-DMETAL=1");
         arguments.push_back(L"-DMOER_SPIRV_BINDLESS=1");
-        arguments.push_back(L"-DMOER_UNIFIED_RW_BINDING=1");
     };
 
     auto set_default_args = [add_dx_arg, add_vk_arg, add_metal_arg, dxc_header_path, dxc_hlsl_header_path](
@@ -833,24 +832,6 @@ void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMa
                 constant.size = constant.padded_size = size;
                 constant.offset = offset;
                 constant.custom_flag.active = active;
-                if (argument_name == ReflectParamInfo::bindless_index_address_name) {
-                    // Keep the declared extent even when this entry point does not read
-                    // the address. Pipeline layouts must cover the whole SPIR-V block.
-                    auto [entry, inserted] = reflect_map.try_emplace(
-                        std::string(ReflectParamInfo::bdls_name),
-                        ReflectParamInfo{ReflectParamInfo::SpirvParameterReflection{
-                            stage_bits, ReflectParamInfo::BindlessArray{}
-                        }}
-                    );
-                    auto& bindings = std::get<ReflectParamInfo::BindlessArray>(
-                        entry->second.GetSpirvReflection().data
-                    );
-                    if (bindings.index_table_address) {
-                        throw std::invalid_argument("Duplicate bindless index-table address");
-                    }
-                    bindings.index_table_address = constant;
-                    return;
-                }
                 if (!reflect_map
                          .try_emplace(
                              argument_name,

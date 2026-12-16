@@ -1,3 +1,4 @@
+#include "rhi/DirectBindless.h"
 #include "Core.h"
 #include "config/ConfigManager.h"
 #include "log/LogSystem.h"
@@ -180,7 +181,7 @@ public:
     DEFINE_COMPUTE_PIPELINE_CLASS(CompiledBindlessPipeline);
     DEFINE_SHADER_BUFFER(result);
     DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(uint32, index);
+    DEFINE_SHADER_CONSTANT(uint2, index);
     DEFINE_SHADER_CONSTANT(float, scale);
     DEFINE_SHADER_ARGS(result, bdls, index, scale);
 };
@@ -206,7 +207,7 @@ struct CompiledBindlessParameters {
     RGBufferAccess<RenderGraph::AccessMode::Read, RenderGraph::BufferAccessType::ShaderRead>  input;
     RGTextureAccess<RenderGraph::AccessMode::Read, RenderGraph::TextureAccessType::Sampled>   texture;
     RGBufferAccess<RenderGraph::AccessMode::Write, RenderGraph::BufferAccessType::Storage>    output;
-    uint32                                                                                    index = 0;
+    uint2 index{};
     RGOptionalAccess<RGTokenAccess<RenderGraph::AccessMode::Read>> publication;
 
     void DeclareRGAccess(RGParameterAccessCollector& accesses) const {
@@ -1809,7 +1810,7 @@ void RunCompiledSubrangeSubmission(EQueueType queue) {
 
 void RunCompiledKnownBindlessAccess(ShaderManager& manager, bool parallel, bool publish_in_graph = false) {
     auto& device = RenderDevice::Get();
-    auto pipeline = manager.Compute<CompiledBindlessPipeline>("test/ShaderBindlessAddress.hlsl", "ComputeMain");
+    auto pipeline = manager.Compute<CompiledBindlessPipeline>("test/ShaderBindlessConstants.hlsl", "ComputeMain");
     const auto buffer_usage = EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_DST |
                               EBufferUsageFlags::TRANSFER_SRC;
     auto input   = device.CreateBuffer<uint32>("compiled_bindless_input", 1, buffer_usage);
@@ -1822,9 +1823,8 @@ void RunCompiledKnownBindlessAccess(ShaderManager& manager, bool parallel, bool 
     );
     auto       table = device.CreateBindlessArray();
     const uint32 index = table->AllocateBuffer(input->GetView());
-    if (table->AllocateSampledTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)) != index + 1) {
-        throw std::runtime_error("bindless address fixture requires consecutive buffer/texture handles");
-    }
+    const auto sample = table->AllocateSampledTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
+
     if (!publish_in_graph) {
         // Stable-table case: publication is complete before entering the graph.
         CommandList publish;
@@ -1838,7 +1838,7 @@ void RunCompiledKnownBindlessAccess(ShaderManager& manager, bool parallel, bool 
     const auto  input_handle   = graph.ImportBuffer("Input", input, {.byte_size = input->GetByteSize()});
     const auto  output_handle  = graph.ImportBuffer("Output", output, {.byte_size = output->GetByteSize()});
     const auto  texture_handle = graph.ImportTexture("Texture", texture, {});
-    CompiledBindlessParameters parameters{input_handle, texture_handle, output_handle, index};
+    CompiledBindlessParameters parameters{input_handle, texture_handle, output_handle, uint2(index, sample)};
     if (publish_in_graph) {
         const auto publication = graph.ImportToken("BindlessPublication", table.Get());
         parameters.publication = RGTokenAccess<RenderGraph::AccessMode::Read>{publication};
@@ -1960,15 +1960,15 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
     };
     auto& device = RenderDevice::Get();
     auto  pipeline =
-        manager.Compute<CompiledBindlessPipeline>("test/ShaderBindlessAddress.hlsl", "IndirectMain");
+        manager.Compute<CompiledBindlessPipeline>("test/ShaderBindlessConstants.hlsl", "IndirectMain");
     const auto usage = EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_DST |
                        EBufferUsageFlags::TRANSFER_SRC;
     auto                          table          = device.CreateBindlessArray();
-    auto                          selector       = device.CreateBuffer<uint32>("bindless_selector", 1, usage);
+    auto                          selector       = device.CreateBuffer<uint2>("bindless_selector", 1, usage);
     const uint32                  selector_index = table->AllocateBuffer(selector->GetView());
     Array<BufferRef>              buffers;
     Array<TextureRef>             textures;
-    Array<uint32>                 indices;
+    Array<uint2>                  indices;
     std::array<ReadbackFuture, 2> readbacks;
     size_t                        previous_count = 0;
     for (uint32 generation = 0; generation < readbacks.size(); ++generation) {
@@ -1984,11 +1984,8 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
                 ETextureUsageFlags::SAMPLED | ETextureUsageFlags::TRANSFER_DST
             ));
             const auto index = table->AllocateBuffer(buffers.back()->GetView());
-            if (table->AllocateSampledTexture(textures.back()->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)) !=
-                index + 1) {
-                throw std::runtime_error("candidate fixture requires adjacent buffer/texture handles");
-            }
-            indices.push_back(index);
+            const auto sample = table->AllocateSampledTexture(textures.back()->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
+            indices.emplace_back(index, sample);
         }
         auto       output = device.CreateBuffer<float>("bindless_candidate_output", 1, usage);
         Graph      graph("CompiledBindlessCandidates");
@@ -2044,7 +2041,7 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
                     builder.Write(access.resource, Graph::TextureAccessType::TransferDestination);
             },
             [=](CommandList& commands) {
-                commands.CopyFrom(OwnedBytes(std::array<uint32, 1>{indices.back()}), selector->GetView());
+                commands.CopyFrom(OwnedBytes(std::array<uint2, 1>{indices.back()}), selector->GetView());
                 for (size_t i = 0; i < buffers.size(); ++i) {
                     commands.CopyFrom(
                         OwnedBytes(std::array<uint32, 1>{41 + static_cast<uint32>(i)}), buffers[i]->GetView()
@@ -2073,7 +2070,7 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
                 builder.ExecuteOn(Graph::QueueRole::Graphics, Graph::GpuWorkType::Compute);
             },
             [=, &pipeline](CommandList& commands, const Parameters&) {
-                commands.Compute(pipeline, output, table, selector_index, 2.0f).Dispatch(uint3(1, 1, 1));
+                commands.Compute(pipeline, output, table, uint2(selector_index, 0), 2.0f).Dispatch(uint3(1, 1, 1));
             },
             Graph::PassRecordPolicy::ParallelAllowed
         );
@@ -2121,29 +2118,15 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
             throw std::runtime_error("GPU-selected bindless candidate readback mismatch");
         }
     }
-    // Free-only updates have no shuffle payload but must still finalize through
-    // the existing completion protocol on the compiled path.
     table->UnbindBuffer(selector_index);
-    for (const auto index : indices) {
-        table->UnbindBuffer(index);
-        table->UnbindTexture(index + 1);
+    for (const auto& index : indices) {
+        table->UnbindBuffer(index.x);
+        table->UnbindTexture(index.y);
     }
-    CommandList retire;
-    retire.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    retire.UpdateBindlessArray(table);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, retire.Submit(), ERHIExecSubmitFlags::FlushGPU);
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-    const auto recycled = table->AllocateBuffer(buffers.front()->GetView());
-    if (recycled == 0 || recycled > indices.back() + 1) {
-        throw std::runtime_error("compiled free-only update did not retire its bindless slots");
-    }
-    table->UnbindBuffer(recycled);
-    // Destroying an unpublished update uses the existing discard path.
-    CommandList discard;
-    discard.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    discard.UpdateBindlessArray(table);
+    if (!table->CaptureViews()->views.empty())
+        throw std::runtime_error("Compiled candidates retained unregistered descriptors");
     LOG_INFO("[TESTCASE][PASS] name=CompiledBindlessCandidates graphs=2 gpu-indexed=true "
-             "results=86,88 slots=recycled");
+             "results=86,88 registrations=released");
 }
 
 void ExecutePostprocessRegressionGraph(RenderGraph& graph) {

@@ -1,3 +1,4 @@
+#include "VulkanBindlessTables.h"
 #include "VulkanDevice.h"
 #include "VulkanEnumTranslator.h"
 #include "VulkanMacroUtils.h"
@@ -24,7 +25,7 @@ bool VulkanDevice::SupportsAutomaticBindless(IndexedResourceKind kind) const {
     if (limits.maxBoundDescriptorSets <= info.set)
         return false;
     const auto fits = [](uint32 stage, uint32 set, uint32 update_stage, uint32 update_set) {
-        return std::min({stage, set, update_stage, update_set}) >= automatic_table_capacity;
+        return std::min({stage, set, update_stage, update_set}) >= descriptor_page_capacity;
     };
     switch (info.descriptor) {
         case VDT_ACCELERATION_STRUCTURE: {
@@ -88,7 +89,6 @@ struct VulkanPipelineBindingInfo {
     UnorderedMap<uint32, VulkanDescriptorSetLayoutCreateInfo> descriptor_set_layouts;
     VkPushConstantRange                                     push_constant_range{};
     uint32                                                    user_constant_byte_size = 0;
-    std::optional<VulkanBindlessIndexAddressBinding>          bindless_index_address;
     Array<Array<IndexedShaderArgument>>                      index_blocks;
     Array<VulkanArgumentInfo>                               argument_infos;
     uint64                                                  active_argument_bits = 0;
@@ -227,6 +227,15 @@ void RecordPushConstantUsage(
     MarkShaderArgumentActive(argument_index, constant.custom_flag.active, out_binding_info);
 }
 
+void MergeIndexedTable(uint32 set, VkDescriptorType type, VkShaderStageFlagBits stage, VulkanPipelineBindingInfo& info) {
+    const uint32 count = set == VulkanBindlessTables::samplers ? VulkanDevice::bindless_sampler_count :
+                         set <= VulkanBindlessTables::images ? VulkanBindlessTables::capacity : descriptor_page_capacity;
+    MergeDescriptorBinding(set, indexed_table_argument,
+                           {.binding = 0, .descriptorType = type, .descriptorCount = count,
+                            .stageFlags = static_cast<VkShaderStageFlags>(stage)}, info);
+    info.descriptor_set_layouts.at(set).is_bindless = true;
+}
+
 void AccumulateBindlessBindings(
     const ReflectParamInfo::BindlessArray& resources,
     uint32                                 argument_index,
@@ -234,75 +243,17 @@ void AccumulateBindlessBindings(
     VulkanPipelineBindingInfo&             out_binding_info
 ) {
     out_binding_info.argument_infos[argument_index].stages |= ToVulkanPipelineStageFlags(shader_stage);
-    if (resources.array) {
-        throw std::invalid_argument("Vulkan bindless shaders must read the index table by device address");
-    }
-    if (resources.index_table_address && resources.index_table_address->custom_flag.active) {
-        const auto& address = *resources.index_table_address;
-        if (address.size != sizeof(VkDeviceAddress) || address.offset % alignof(VkDeviceAddress) != 0) {
-            throw std::invalid_argument("Invalid Vulkan bindless index-table address layout");
-        }
-        if (out_binding_info.bindless_index_address &&
-            (out_binding_info.bindless_index_address->argument_index != argument_index ||
-             out_binding_info.bindless_index_address->byte_offset != address.offset)) {
-            throw std::invalid_argument("Shader stages disagree on the bindless index-table address");
-        }
-        out_binding_info.bindless_index_address = {argument_index, address.offset};
-        out_binding_info.push_constant_range.stageFlags |= shader_stage;
-        MarkShaderArgumentActive(argument_index, true, out_binding_info);
-    }
-
-    constexpr uint32 k_resource_descriptor_count = 5000;
-    constexpr uint32 k_sampler_descriptor_count  = 256;
-
-    const auto add_table_binding = [&](const ReflectParamInfo::Bindless& table,
-                                       uint32                            set_index,
-                                       uint32                            binding_index,
-                                       VkDescriptorType                  descriptor_type,
-                                       uint32                            descriptor_count) {
-        if (table.binding != binding_index) {
-            throw std::invalid_argument("Vulkan bindless descriptor arrays must use binding 0");
-        }
-        MergeDescriptorBinding(
-            set_index,
-            argument_index,
-            {.binding         = binding_index,
-             .descriptorType  = descriptor_type,
-             .descriptorCount = descriptor_count,
-             .stageFlags      = static_cast<VkShaderStageFlags>(shader_stage)},
-            out_binding_info
-        );
-        out_binding_info.descriptor_set_layouts.at(set_index).is_bindless = true;
-        MarkShaderArgumentActive(argument_index, table.custom_flag.active, out_binding_info);
+    const auto add = [&](const auto& table, uint32 set, VkDescriptorType type) {
+        if (!table)
+            return;
+        if (table->set != set || table->binding != 0)
+            throw std::invalid_argument("Unexpected Vulkan bindless table location");
+        MergeIndexedTable(set, type, shader_stage, out_binding_info);
+        MarkShaderArgumentActive(argument_index, table->custom_flag.active, out_binding_info);
     };
-
-    if (resources.buffer) {
-        add_table_binding(
-            *resources.buffer,
-            resources.buffer->set,
-            0,
-            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            k_resource_descriptor_count
-        );
-    }
-    if (resources.image) {
-        add_table_binding(
-            *resources.image,
-            resources.image->set,
-            0,
-            VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-            k_resource_descriptor_count
-        );
-    }
-    if (resources.sampler) {
-        add_table_binding(
-            *resources.sampler,
-            resources.sampler->set,
-            0,
-            VK_DESCRIPTOR_TYPE_SAMPLER,
-            k_sampler_descriptor_count
-        );
-    }
+    add(resources.buffer, VulkanBindlessTables::buffers, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    add(resources.image, VulkanBindlessTables::images, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    add(resources.sampler, VulkanBindlessTables::samplers, VK_DESCRIPTOR_TYPE_SAMPLER);
 }
 
 void AccumulateIndexedBindings(
@@ -324,11 +275,7 @@ void AccumulateIndexedBindings(
         const auto resource   = ResourceInfo(index.kind);
         const auto set        = resource.set;
         const auto descriptor = METoVkDescriptorType(resource.descriptor);
-        MergeDescriptorBinding(set, automatic_table_argument,
-                               {.binding = 0, .descriptorType = descriptor,
-                                .descriptorCount = automatic_table_capacity,
-                                .stageFlags = static_cast<VkShaderStageFlags>(stage)}, info);
-        info.descriptor_set_layouts.at(set).is_bindless = true;
+        MergeIndexedTable(set, descriptor, stage, info);
         auto& usage = info.argument_infos[index.argument];
         usage.resource_type = resource.access;
         usage.texel_format = index.layout.format;
@@ -411,9 +358,6 @@ VulkanPipelineBindingInfo BuildVulkanPipelineBindingInfo(
         for (const auto& [name, parameter] : shader->shader_param_map->reflect_map) {
             const auto& reflection = parameter.GetSpirvReflection();
             const auto* constant   = reflection.TryGetConstant();
-            if (const auto* bindless = reflection.TryGetBindlessArray();
-                bindless && bindless->index_table_address)
-                constant = &*bindless->index_table_address;
             if (constant) {
                 binding_info.push_constant_range.size =
                     std::max(binding_info.push_constant_range.size, constant->offset + constant->size);
@@ -423,10 +367,6 @@ VulkanPipelineBindingInfo BuildVulkanPipelineBindingInfo(
     }
     binding_info.push_constant_range.size =
         std::max(binding_info.push_constant_range.size, binding_info.user_constant_byte_size);
-    if (binding_info.bindless_index_address) {
-        binding_info.push_constant_range.size =
-            std::max(binding_info.push_constant_range.size, uint32(binding_info.bindless_index_address->byte_offset + sizeof(VkDeviceAddress)));
-    }
     if (binding_info.push_constant_range.size > max_push_constant_size)
         throw std::invalid_argument("Declared push constant block exceeds the device limit");
     return binding_info;
@@ -486,7 +426,7 @@ void InitializeVulkanPipelineLayout(VulkanPipelineState& pipeline, VulkanPipelin
     FillMissingDescriptorBindings(binding_info.descriptor_set_layouts);
     pipeline.InitPipelineLayout(
         std::move(binding_info.descriptor_set_layouts), binding_info.push_constant_range,
-        binding_info.user_constant_byte_size, binding_info.bindless_index_address
+        binding_info.user_constant_byte_size
     );
     auto& bindings = *pipeline.binding_template;
     bindings.index_blocks = std::move(binding_info.index_blocks);

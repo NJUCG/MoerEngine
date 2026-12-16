@@ -133,7 +133,6 @@ std::string GenerateBindlessHlsl(
     Array<ShaderResourceIndex>& indices
 ) {
     const auto& defines = environment.GetDefines();
-    const bool manual_tables = spirv && defines.contains("MOER_MANUAL_BINDLESS_TABLES");
     Tokens      tokens{source};
     int         depth    = 0;
     bool        at_start = true;
@@ -168,13 +167,11 @@ std::string GenerateBindlessHlsl(
         }
         const auto kind = at_start ? ResourceKind(type) : std::nullopt;
         at_start = type == ";";
-        if (!kind || (manual_tables && ResourceInfo(*kind).set <= 7))
+        if (!kind)
             continue;
 
         std::string_view name;
-        // DXIL's manual index table is itself a scalar StructuredBuffer.
-        // Rewriting it would recursively require an automatic index to read handles.
-        if (!ReadDeclaration(lookahead, type, name) || name.ends_with("_114514_bdls"))
+        if (!ReadDeclaration(lookahead, type, name))
             continue;
         // On DXIL the push-constant attribute expands to nothing. The C++
         // argument layout still identifies standalone root constant blocks.

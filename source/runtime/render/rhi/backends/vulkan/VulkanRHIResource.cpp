@@ -128,6 +128,7 @@ VulkanBuffer::VulkanBuffer(
     const VmaAllocationCreateInfo allocation_info{
         .flags = _allocation_info.allocation_flags,
         .usage = _allocation_info.memory_usage,
+        .requiredFlags = _allocation_info.required_memory,
     };
     const VkResult result = vmaCreateBufferWithAlignment(
         _device.GetVmaAllocator(),

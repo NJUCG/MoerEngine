@@ -3,7 +3,6 @@
 #if TEST_MIXED
 #include "core/common/Bindless.hlsl"
 DECLARE_BINDLESS_RESOURCES()
-DEFINE_SHADER_BINDLESS_CONSTANTS()
 Texture2D<float4> layers[2];
 #endif
 

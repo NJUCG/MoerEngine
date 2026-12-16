@@ -178,17 +178,9 @@ void CheckSerialization() {
     bindings.array                  = ReflectParamInfo::Bindless{2, 3, 4, 5, 6, 7, {.active = 1}};
     bindings.image                  = ReflectParamInfo::Bindless{8, 9, 10, 11, 12, 13, {.active = 0}};
     bindings.acceleration_structure = ReflectParamInfo::Bindless{14, 15, 16, 17, 18, 19, {.active = 1}};
-    bindings.index_table_address = ReflectParamInfo::Constant{
-        .offset = 24, .size = 8, .padded_size = 8, .custom_flag = {.active = 1}
-    };
     const auto  table_bytes         = Serialize(table);
     const auto  restored_table      = Deserialize(table_bytes);
     const auto& b                   = *restored_table.GetSpirvReflection().TryGetBindlessArray();
-    Require(
-        b.index_table_address && b.index_table_address->offset == 24 &&
-            b.index_table_address->size == 8 && b.index_table_address->custom_flag.active,
-        "Bindless cache lost the index-table address"
-    );
     Require(
         restored_table.GetSpirvReflection().stage_bits == 23 && b.array && b.image &&
             b.acceleration_structure && !b.buffer && !b.sampler,
@@ -325,8 +317,7 @@ void CheckAutomaticBindless(EShaderPlatform platform) {
         Require(out.b_succeeded && out.source_dependencies.size() > 1, "Automatic shader or include tracking failed");
         const auto& map = out.parameter_map.reflect_map;
         Require(
-            map.contains("moer_resource_indices") &&
-                map.contains("result") == (input.entry_point == "MixedMain" && platform == SP_VULKAN_SM6),
+            map.contains("moer_resource_indices") && !map.contains("result"),
             "Incorrect automatic index block or UAV binding"
         );
         if (input.entry_point == "MixedMain") {
@@ -383,11 +374,10 @@ void CheckAutomaticBindless(EShaderPlatform platform) {
 
     input.entry_point = "MixedMain";
     input.environment.SetDefine("TEST_MIXED", true);
-    input.environment.SetDefine("MOER_MANUAL_BINDLESS_TABLES", true);
-    Array<ShaderResourceIndex> mixed;
-    if (platform == SP_WIN_D3D_SM6)
-        mixed.push_back({"result", Kind::RWStructuredBuffer, 20, {4}});
-    mixed.push_back({"tlas", Kind::AccelerationStructure, platform == SP_VULKAN_SM6 ? 0u : 24u});
+    const Array<ShaderResourceIndex> mixed{
+        {"result", Kind::RWStructuredBuffer, 20, {platform == SP_WIN_D3D_SM6 ? 4u : 0u}},
+        {"tlas", Kind::AccelerationStructure, 24}
+    };
     Require(compile() == mixed, "Manual GPU handles and automatic TLAS indices did not coexist");
 }
 

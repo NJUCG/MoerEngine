@@ -31,7 +31,7 @@ public:
     DEFINE_COMPUTE_PIPELINE_CLASS(DescriptorBoundTest);
     DEFINE_SHADER_BUFFER(parameters);
     DEFINE_SHADER_BUFFER(result);
-    DEFINE_SHADER_CONSTANT(uint32, index);
+    DEFINE_SHADER_CONSTANT(uint2, index);
     DEFINE_SHADER_CONSTANT(uint32, iteration);
     DEFINE_SHADER_TEX(depth_source);
     DEFINE_SHADER_ARGS(parameters, result, depth_source, index, iteration);
@@ -44,7 +44,7 @@ public:
     DEFINE_SHADER_BUFFER(typed_source);
     DEFINE_SHADER_TEX(depth_source);
     DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(uint32, index);
+    DEFINE_SHADER_CONSTANT(uint2, index);
     DEFINE_SHADER_CONSTANT(uint32, iteration);
     DEFINE_SHADER_ARGS(parameters, result, typed_source, depth_source, bdls, index, iteration);
 };
@@ -53,7 +53,7 @@ public:
     DEFINE_COMPUTE_PIPELINE_CLASS(DescriptorArrayTest);
     DEFINE_SHADER_BUFFER_ARRAY(sources, 40);
     DEFINE_SHADER_BUFFER(result);
-    DEFINE_SHADER_CONSTANT(uint32, index);
+    DEFINE_SHADER_CONSTANT(uint2, index);
     DEFINE_SHADER_CONSTANT(uint32, iteration);
     DEFINE_SHADER_ARGS(sources, result, index, iteration);
 };
@@ -68,7 +68,7 @@ public:
     DEFINE_SHADER_BUFFER(typed_source);
     DEFINE_SHADER_TEX(depth_source);
     DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(uint32, index);
+    DEFINE_SHADER_CONSTANT(uint2, index);
     DEFINE_SHADER_CONSTANT(uint32, iteration);
     DEFINE_SHADER_CONSTANT(DescriptorPadding, padding);
     DEFINE_SHADER_ARGS(parameters, result, typed_source, depth_source, bdls, index, iteration, padding);
@@ -189,7 +189,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
             if (pushed_set)
                 throw std::runtime_error("Only one set may use push descriptors");
             pushed_set = set;
-            const auto& resources = std::get<VulkanResourceSetBindings>(binding.resource_bindings);
+            const auto& resources = binding.resource_bindings;
             for (const auto& resource : resources.bindings) {
                 if (resource.descriptor_count && resource.descriptor_type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
                     throw std::runtime_error("Only uniform buffers may use push descriptors");
@@ -204,7 +204,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         (native_uniform_push->GetDescriptorMode() == VulkanDescriptorMode::Sets ||
          (native_uniform_push->GetDescriptorMode() == VulkanDescriptorMode::Buffer && caps.buffer_push));
     const auto uniform_push_set = find_push_set(*native_uniform_push);
-    if (uniform_push_set != (expect_uniform_push ? std::optional<uint32>{5} : std::nullopt))
+    if (uniform_push_set != (expect_uniform_push ? std::optional<uint32>{1} : std::nullopt))
         throw std::runtime_error("A pure UB set with binding gaps must use push descriptors when supported");
     if (large_constants && native_device.GetDescriptorMode() == VulkanDescriptorMode::Heap &&
         native_device.GetDescriptorCapabilities().max_push_data < 272 &&
@@ -232,8 +232,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
     const uint32 input_index = table->AllocateBuffer(input->GetView());
     const uint32 texture_index =
         table->AllocateSampledTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
-    if (texture_index != input_index + 1)
-        throw std::runtime_error("Unexpected fresh bindless slot order");
+    const uint2 indices(input_index, texture_index);
     Array<BufferView> input_views{input->GetView(PF_R32_UINT)
     }; // The RHI pads the rest of the declared array.
     const uint32      input_value = 23;
@@ -294,7 +293,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         rejected.CopyFrom(Bytes(poison), input->GetView());
         rejected.Barriers({BarrierCreateInfo::Transition(input->GetView(), transfer_write, shader_read)});
         rejected.BeginResourceAccesses(shader_accesses, "DescriptorCapacityCandidates");
-        rejected.Compute(bindless, uniform, output, input_views[0], depth->GetView(), table, input_index, 0u)
+        rejected.Compute(bindless, uniform, output, input_views[0], depth->GetView(), table, indices, 0u)
             .Dispatch(uint3(1, 1, 1));
         rejected.EndResourceAccesses();
         rejected.AddCallback([&] { ++completed; });
@@ -333,24 +332,24 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
                         input_views[0],
                         depth->GetView(),
                         table,
-                        input_index,
+                        indices,
                         iteration,
                         padding
                     )
                     .Dispatch(uint3(1, 1, 1));
             else if (i % 5 == 4)
                 commands
-                    .Compute(uniform_push, uniform, output, input_views[0], depth->GetView(), table, input_index, iteration)
+                    .Compute(uniform_push, uniform, output, input_views[0], depth->GetView(), table, indices, iteration)
                     .Dispatch(uint3(1, 1, 1));
             else if (i % 3 == 0)
-                commands.Compute(bound, uniform, output, depth->GetView(), input_index, iteration)
+                commands.Compute(bound, uniform, output, depth->GetView(), indices, iteration)
                     .Dispatch(uint3(1, 1, 1));
             else if (i % 3 == 1)
                 commands
-                    .Compute(bindless, uniform, output, input_views[0], depth->GetView(), table, input_index, iteration)
+                    .Compute(bindless, uniform, output, input_views[0], depth->GetView(), table, indices, iteration)
                     .Dispatch(uint3(1, 1, 1));
             else
-                commands.Compute(arrays, std::span<BufferView>(input_views), output, input_index, iteration)
+                commands.Compute(arrays, std::span<BufferView>(input_views), output, indices, iteration)
                     .Dispatch(uint3(1, 1, 1));
         }
         commands.EndResourceAccesses();

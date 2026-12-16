@@ -31,6 +31,7 @@ enum class EVulkanTimestampQueryResetMode : uint8;
 
 class VulkanCommandQueue;
 class VulkanCopyQueue;
+class VulkanBindlessTables;
 class VulkanCommandRecorder;
 namespace Ext {
 class VulkanNrdPlugin;
@@ -189,6 +190,7 @@ public:
     DeviceInternalShaders& GetInternalShaders() {
         return *internal_shaders;
     }
+    VulkanBindlessTables& GetBindlessTables() { return *bindless_tables; }
     VulkanDescriptorHeap& GetGlobalDescriptorHeap() {
         return global_descriptor_heap.value();
     }
@@ -350,6 +352,7 @@ private:
     VulkanDescriptorHeapFunctions                           descriptor_heap_functions;
     std::array<VkSamplerCreateInfo, bindless_sampler_count> immutable_sampler_infos{};
     std::optional<VulkanDescriptorHeap> global_descriptor_heap;
+    std::unique_ptr<VulkanBindlessTables> bindless_tables;
     // Recording workspaces outlive queues, whose Completion workers return contexts.
     UniquePtr<VulkanCommandRecorder> graphics_command_recorder{};
     UniquePtr<VulkanCommandRecorder> compute_command_recorder{};

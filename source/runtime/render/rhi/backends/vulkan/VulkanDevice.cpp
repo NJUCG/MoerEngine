@@ -1,6 +1,6 @@
 #include "VulkanDevice.h"
 #include "PixelFormat.h"
-#include "VulkanBindlessArray.h"
+#include "VulkanBindlessTables.h"
 #include "VulkanCommandList.h"
 #include "VulkanCommandQueries.h"
 #include "VulkanCommandRecorder.h"
@@ -677,9 +677,11 @@ void VulkanDevice::CreateInternalResources() {
 
     CreateImmutableSamplers();
     CreateDescriptorHeap();
+    bindless_tables = std::make_unique<VulkanBindlessTables>(*this);
 }
 
 void VulkanDevice::DestroyInternalResources() {
+    bindless_tables.reset();
     DestroyImmutableSamplers();
     DestroyDescriptorHeap();
 }
@@ -1153,7 +1155,9 @@ BufferRef VulkanDevice::CreateBuffer(
 }
 
 BindlessArrayRef VulkanDevice::CreateBindlessArray(uint32 max_size) {
-    return MoerNew(VulkanBindlessArray)(this, max_size);
+    if (max_size > RenderDevice::k_default_bindless_array_size)
+        throw std::invalid_argument("Vulkan bindless array exceeds the supported size");
+    return MoerNew(DirectBindlessArray)(*bindless_tables, max_size);
 }
 
 FenceRef VulkanDevice::CreateFence() {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "VulkanBindlessTables.h"
+
 #include "VulkanDescriptor.h"
 #include "VulkanPipeline.h"
 #include "VulkanTemporaryBufferAllocator.h"
@@ -20,10 +22,7 @@ struct VulkanShaderArguments {
     std::span<const uint32> constants = original.constants;
     Array<TArg>             index_blocks;
 
-    struct Table {
-        VkDescriptorSet set         = VK_NULL_HANDLE;
-        uint64          byte_offset = 0;
-    };
+    using Table = VulkanDescriptorTable;
     ResourceTables<Table> tables{};
 
     const TArg& operator[](uint32 index) const {
@@ -53,13 +52,13 @@ private:
         uint32                                     current_page = 0;
         uint32                                     remaining    = 0;
         std::map<IndexedViewKey, uint32>           views;
-        std::array<bool, automatic_table_capacity> samplers{};
     };
     Table& GetTable(VulkanDescriptorMode mode, uint32 set);
 
     uint32 Insert(const VulkanDescriptorSetBinding& binding, Table& table, const IndexedShaderArgument& index, const TArg& argument);
 
     VulkanDevice& device;
+    Array<DirectDescriptorRef> shared_descriptors;
 
     ResourceTables<Table>          buffered;
     ResourceTables<Table>          sets;
