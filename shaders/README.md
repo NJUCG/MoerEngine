@@ -128,11 +128,15 @@ Vulkan 按管线布局中最高的 Set 编号加一检查 `maxBoundDescriptorSet
 
 同一条 Draw 或 Dispatch 的资源视图由 C++ 确定时，业务 HLSL 仍按名称声明资源。以 `core/utils/CopyTexture.cs.hlsl` 为例，`src_color` 和 `spl` 分别是纹理和采样器，`dst_color` 是输出 UAV。C++ 仍按原顺序传三个参数。只使用自动索引的着色器无需声明手动资源表，也无需传入 `bdls`。
 
-普通模式是默认值。通过 `ShaderManager::Compute` 创建的管线可以在类中选择自动模式。
+普通模式是默认值。用 `ShaderManager::Compute` 创建计算管线，或用 `ShaderManager::Raster()` 组装图形管线时，都可以在管线类中选择自动模式。
 
 ```cpp
 static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
 ```
+
+图形管线的类设置作用于所有以 `ShaderAsset` 提供的阶段。已经编译好的 `Shader` 会保留原有的绑定方式。
+
+例如，Geometry Pass 的实例、顶点和材质缓冲区在一次绘制中固定，C++ 直接把缓冲区传给 `Gfx`。像素着色器要根据材质选择纹理，因此材质记录里仍保存纹理句柄，管线仍传 `bdls`。`GeometryPassParam` 只保存变换矩阵、透明度测试和调试模式等常量。切换普通绑定时，两类资源仍按相同方式传参。
 
 也可以将 `ShaderAsset::environment.binding_mode` 设成同一个值，再把这个资产传给计算或图形管线的对应阶段。设置环境变量 `MOER_AUTO_BINDLESS=0` 后重新启动，可使这些管线走普通绑定。开启后，管线按反射中实际使用的资源检查设备能力。若设备不支持某个所需的表，对应阶段改用普通绑定。手动句柄路径独立于这个开关。
 

@@ -1,5 +1,7 @@
 # 如何在MoerEngine中实现 景深 效果？
 
+> 本文的接入示例使用旧版 `Process` 和手动句柄接口。当前版本请参考 [SsrPass.h](../../source/runtime/render/renderer/raster/SsrPass.h) 和 [SsrPass::AddToGraph](../../source/runtime/render/renderer/raster/RasterPassGraph.cpp)。颜色与深度纹理在录制时已确定，应分别声明为 `Texture2D`，将对应视图和 `SamplerState` 按名称绑定，并在渲染图中声明读取。景深参数只需保存焦距、光圈等数值。详见[自动 Bindless](../../shaders/README.md#自动-bindless)。
+
 景深是一个经典的光学现象。
 
 请阅读 [虚幻引擎 Cinematic Depth of Field文档](https://dev.epicgames.com/documentation/zh-cn/unreal-engine/cinematic-depth-of-field-in-unreal-engine)，这篇文章写的特别优秀，有非常多解释光路的示意图，可以加深对于景深的理解。
