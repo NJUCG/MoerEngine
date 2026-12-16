@@ -103,6 +103,14 @@ int main() {
         Check(live_buffers == 6, "failed allocation changed existing ownership");
         allocator.Reset();
         Check(live_buffers == 2, "retirement did not release independent buffers");
+
+        const auto block = allocator.AllocateUniformBuffer(48, 256);
+        const auto next  = allocator.AllocateUniformBuffer(32, 256);
+        Check(block.buffer == next.buffer && block.byte_offset == 0 && next.byte_offset == 256,
+              "descriptor index blocks ignored the uniform buffer alignment");
+        allocator.Reset();
+        const auto fresh = allocator.AllocateUniformBuffer(16, 256);
+        Check(fresh.buffer == block.buffer && fresh.byte_offset == 0, "uniform block was not reused");
         allocator.AllocateShaderBuffer(1024);
     }
     Check(live_buffers == 0, "allocator destruction leaked buffers");

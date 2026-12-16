@@ -185,8 +185,9 @@ void VulkanAutomaticDescriptors::Bind(
                 data.resize(word + 1);
             data[word] = Insert(bindings.set_bindings.at(set), GetTable(mode, set), index, arguments.original.args.at(index.argument));
         }
-        const auto bytes = Moer::AlignUp<uint64>(data.size() * sizeof(uint32), 16);
-        auto       view  = uploads.AllocateUniformBuffer(bytes);
+        const auto bytes     = Moer::AlignUp<uint64>(data.size() * sizeof(uint32), 16);
+        const auto alignment = device.GetCoreProperties().core_1_0.limits.minUniformBufferOffsetAlignment;
+        auto       view      = uploads.AllocateUniformBuffer(bytes, static_cast<uint32>(alignment));
         device.CopyData(view, data.data(), data.size() * sizeof(uint32));
         arguments.index_blocks.emplace_back(view);
     }
