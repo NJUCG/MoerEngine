@@ -22,6 +22,14 @@ public:
     DEFINE_SHADER_ARGS(result, items, raw_input, color, filter_sampler);
 };
 
+class IndexedGraphics : public RasterPipeline {
+public:
+    DEFINE_RASTER_PIPELINE_CLASS(IndexedGraphics);
+    DEFINE_SHADER_TEX(color);
+    DEFINE_SHADER_SAMPLER(filter_sampler);
+    DEFINE_SHADER_ARGS(color, filter_sampler);
+};
+
 class IndexedRayQuery : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(IndexedRayQuery);
@@ -96,6 +104,52 @@ inline void CheckAutomaticBindlessReadback() {
             throw std::runtime_error("Ordinary and automatic bindless results must both equal 57");
     }
     std::cout << "[PASS] Ordinary and automatic texture, sampler, raw and structured buffer reads equal 57\n";
+}
+
+inline void CheckIndexedGraphicsReadback() {
+    auto&      device = RenderDevice::Get();
+    const auto stage  = [](const char* entry) {
+        ShaderAsset asset("test/AutomaticBindless.hlsl", entry);
+        asset.environment.SetDefine("TEST_GRAPHICS", true);
+        asset.environment.binding_mode = ShaderBindingMode::AutomaticBindless;
+        return asset;
+    };
+    GfxPsoCreateInfo info(
+        RHIRasterizeInfo::Preset<Rast::CULL_NONE>(), {}, {RHIColorAttachmentInfo::Preset(PF_R8G8B8A8_UNORM)}
+    );
+    auto pipeline = ShaderManager::Get().Raster().Vertex(stage("VertexMain")).Pixel(stage("PixelMain")).Build<IndexedGraphics>(std::move(info));
+    if (!pipeline.handle.IsValid())
+        throw std::runtime_error("Cannot create the indexed graphics pipeline");
+
+    auto input             = device.CreateTexture(Extent2D(1, 1), PF_R8G8B8A8_UNORM, ETextureUsageFlags::SAMPLED | ETextureUsageFlags::TRANSFER_DST);
+    auto output            = device.CreateTexture(Extent2D(1, 1), PF_R8G8B8A8_UNORM, ETextureUsageFlags::COLOR_ATTACHMENT | ETextureUsageFlags::TRANSFER_SRC);
+    using Stage            = ERHIPipelineStageFlags;
+    using Access           = ERHIAccessFlags;
+    using Layout           = ETextureLayout;
+    const auto     initial = BarrierState::Texture(Stage::PS_NONE, Access::UNDEFINED, Layout::TEXTURE_LAYOUT_UNDEFINED);
+    const auto     dst     = BarrierState::Texture(Stage::PS_TRANSFER, Access::TRANSFER_WRITE, Layout::TEXTURE_LAYOUT_TRANSFER_DST);
+    const auto     src     = BarrierState::Texture(Stage::PS_TRANSFER, Access::TRANSFER_READ, Layout::TEXTURE_LAYOUT_TRANSFER_SRC);
+    const auto     draw    = BarrierState::Texture(Stage::PS_COLOR_ATTACHMENT_OUTPUT, Access::COLOR_ATTACHMENT_WRITE, Layout::TEXTURE_LAYOUT_COLOR_ATTACHMENT);
+    const auto     sampled = BarrierState::Texture(Stage::PS_VERTEX_SHADER | Stage::PS_FRAGMENT_SHADER, Access::SHADER_READ, Layout::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    constexpr auto aspect  = ETextureAspectFlags::COLOR;
+    CommandList    commands;
+    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    commands.Barriers({BarrierCreateInfo::Transition(input->GetView(), initial, dst, aspect), BarrierCreateInfo::Transition(output->GetView(), initial, draw, aspect)});
+    uint32 texel = 0xff000061u;
+    commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(&texel), sizeof(texel)), input->GetView());
+    commands.Barriers({BarrierCreateInfo::Transition(input->GetView(), dst, sampled, aspect)});
+    Array<MeshDrawData> draws;
+    draws.emplace_back().EmplaceDraw(3, 0, 0);
+    commands.Gfx(pipeline, input, Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)).Draw(Rect2D(0, 0, 1, 1), std::move(draws), ColorAttachment{.target = output.Get(), .action = AC_CLEAR_STORE});
+    commands.Barriers({BarrierCreateInfo::Transition(output->GetView(), draw, src, aspect)});
+    auto future = commands.Readback(output->GetView());
+    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    if (!future.Valid() || !future.WaitFor(std::chrono::seconds(10)))
+        throw std::runtime_error("Indexed graphics readback did not complete");
+    const auto result = future.Get();
+    if (result.status != ReadbackStatus::Ready || result.ReadValue<uint32>() != 0xff006161u)
+        throw std::runtime_error("VS/PS indexed texture mismatch");
+    std::cout << "[PASS] Vertex and pixel shaders read the same indexed texture\n";
 }
 
 } // namespace Moer::Render::Testing

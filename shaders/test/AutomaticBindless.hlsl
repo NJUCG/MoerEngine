@@ -43,3 +43,21 @@ void TraceMain() {
     result[0] = Intersect(tlas) + 2 * Intersect(prev_tlas);
 }
 #endif
+
+#if TEST_GRAPHICS
+struct VertexOutput {
+    float4 position : SV_Position;
+    float red : COLOR;
+};
+
+VertexOutput VertexMain(uint id : SV_VertexID) {
+    VertexOutput vertex;
+    vertex.position = float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0.5, 1);
+    vertex.red = color.Load(int3(0, 0, 0)).r;
+    return vertex;
+}
+
+float4 PixelMain(VertexOutput vertex) : SV_Target0 {
+    return float4(vertex.red, SampleColor(color, filter_sampler).r, 0, 1);
+}
+#endif

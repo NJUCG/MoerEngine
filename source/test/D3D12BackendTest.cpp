@@ -631,6 +631,7 @@ int main() {
         Transfers();
         Compute();
         Moer::Render::Testing::CheckAutomaticBindlessReadback();
+        Moer::Render::Testing::CheckIndexedGraphicsReadback();
         SubresourcesAndClears();
         Raster();
         Moer::Render::Testing::CheckTessellationGeometryReadback();

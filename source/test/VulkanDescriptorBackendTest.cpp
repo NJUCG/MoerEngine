@@ -79,6 +79,85 @@ std::span<const Moer::byte> Bytes(const T& value) {
     return {reinterpret_cast<const Moer::byte*>(&value), sizeof(value)};
 }
 
+void CheckIndexedTlasReadback() {
+    auto& device = RenderDevice::Get();
+    auto& native = *static_cast<VulkanDevice*>(device.GetImpl());
+    if (!native.SupportsAutomaticBindless(true)) {
+        std::cout << "[SKIP] Vulkan has no automatic TLAS table\n";
+        return;
+    }
+    auto pipeline = Testing::CreateIndexedRayQuery();
+    const auto* state = static_cast<VulkanPipelineState*>(pipeline.handle.GetState());
+    if (!state || state->GetDescriptorMode() != native.GetDescriptorMode() ||
+        state->binding_template->set_bindings.at(8).indexed_argument_count != 2)
+        throw std::runtime_error("Expected two automatic TLAS indices in set 8");
+
+    constexpr auto usage = EBufferUsageFlags::TRANSFER_DST | EBufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT;
+    auto vertices = device.CreateBuffer<float3>("triangle", 3, usage);
+    auto indices = device.CreateBuffer<uint32>("indices", 3, usage);
+    auto output = device.CreateBuffer<uint32>("hit mask", 1, EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_SRC);
+    RaytracingGeometryInfo info{};
+    info.segments.push_back({.vertex_count = 3, .vertex_stride = 12, .primitive_count = 1,
+                             .vertex_buffer = vertices, .index_buffer = indices});
+    auto geometry = device.CreateRaytracingGeometry(info);
+    auto scene = device.CreateRaytracingScene();
+    auto& instance = scene->AddInstance();
+    instance.geom = geometry.Get();
+    instance.transform = Matrix3x4f(float4{1, 0, 0, 0}, float4{0, 1, 0, 0}, float4{0, 0, 1, 0});
+
+    using Stage = ERHIPipelineStageFlags;
+    using Access = ERHIAccessFlags;
+    const auto upload = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_WRITE);
+    const auto input = BarrierState::Buffer(Stage::PS_ACCELERATION_STRUCTURE_BUILD, Access::SHADER_READ);
+    const auto built = BarrierState::Buffer(Stage::PS_ACCELERATION_STRUCTURE_BUILD, Access::ACCELERATION_STRUCTURE_WRITE_BIT);
+    const auto build_read = BarrierState::Buffer(Stage::PS_ACCELERATION_STRUCTURE_BUILD, Access::ACCELERATION_STRUCTURE_READ_BIT);
+    const auto trace = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::ACCELERATION_STRUCTURE_READ_BIT);
+    const auto write = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE);
+    const auto read = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ);
+    const auto submit = [](CommandList& list) {
+        RHIExecutor::Get().Submit(EQueueType::Graphics, list.Submit(), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
+    };
+    const std::array<float3, 3> points{float3{-1, -1, 1}, float3{1, -1, 1}, float3{0, 1, 1}};
+    const std::array<uint32, 3> faces{0, 1, 2};
+    CommandList build;
+    build.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    build.CopyFrom(Bytes(points), vertices->GetView());
+    build.CopyFrom(Bytes(faces), indices->GetView());
+    build.Barriers({BarrierCreateInfo::Transition(vertices->GetView(), upload, input),
+                    BarrierCreateInfo::Transition(indices->GetView(), upload, input)});
+    build.BuildAccelerationStructures({AccelerationStructureBuildParam{geometry, ERaytracingBuildMode::BUILD}});
+    build.Barriers({BarrierCreateInfo::Transition(geometry->GetUnderlyingBuffer()->GetView(), built, build_read)});
+    build.UpdateRaytracingScene(scene);
+    build.Barriers({BarrierCreateInfo::Transition(scene->GetTlas()->GetUnderlyingBuffer()->GetView(), built, trace)});
+    submit(build);
+
+    scene->AdvanceFrame();
+    instance.transform.r2.w = 20;
+    scene->MarkModified(instance.array_idx);
+    CommandList update;
+    update.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    update.UpdateRaytracingScene(scene);
+    update.Barriers({BarrierCreateInfo::Transition(scene->GetTlas()->GetUnderlyingBuffer()->GetView(), built, trace)});
+    const auto run = [&](RaytracingTlasRef current, RaytracingTlasRef previous) {
+        update.Compute(pipeline, output, current, previous).Dispatch(1);
+        update.Barriers({BarrierCreateInfo::Transition(output->GetView(), write, read)});
+        return update.Readback(output->GetView());
+    };
+    auto history = run(scene->GetTlas(), scene->GetPrevTlas());
+    update.Barriers({BarrierCreateInfo::Transition(output->GetView(), read, write)});
+    auto reversed = run(scene->GetPrevTlas(), scene->GetTlas());
+    submit(update);
+    const auto value = [](ReadbackFuture& future) {
+        if (!future.Valid() || !future.WaitFor(std::chrono::seconds(10)))
+            throw std::runtime_error("TLAS readback did not complete");
+        return future.Get().ReadValue<uint32>();
+    };
+    if (value(history) != 2 || value(reversed) != 1)
+        throw std::runtime_error("Current and previous Vulkan TLAS hit masks differ from 2 and 1");
+    std::cout << "[PASS] Vulkan set 8 TLAS history hit masks are 2 and 1\n";
+}
+
 void RunDescriptorReadback(bool test_reservation_pressure) {
     auto& device   = RenderDevice::Get();
     auto& shaders  = ShaderManager::Get();
@@ -340,6 +419,8 @@ int main(int argc, char** argv) {
         shaders = true;
         RunDescriptorReadback(pressure);
         Testing::CheckAutomaticBindlessReadback();
+        Testing::CheckIndexedGraphicsReadback();
+        CheckIndexedTlasReadback();
         const auto& device_features = static_cast<VulkanDevice*>(RenderDevice::Get().GetImpl())->GetCoreFeatures();
         const auto& features = device_features.GetCore10Features();
         if (features.tessellationShader && features.geometryShader) {
