@@ -4,7 +4,7 @@
 #include "shader/DXC/DXILBufferLayout.h"
 #include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIPipelineState.h"
-#include "rhi/ShaderResourceIndex.h"
+#include "rhi/DirectBindless.h"
 #include "rhi/RHIThreadOwnership.h"
 #include <D3D12MemAlloc.h>
 #include <condition_variable>
@@ -126,44 +126,6 @@ public:
 
 PipelineHandle CreatePipeline(DeviceContext&, PipelineShaderInfo&&, const GfxPsoCreateInfo*);
 
-// Membership is changed only by ordered update commands. Every bind snapshots
-// its table into submission-owned upload memory, so later updates cannot edit
-// descriptors or index data used by an older draw.
-class Bindless final : public BindlessArray {
-public:
-    explicit Bindless(uint32);
-    uint32 AllocateSampledTexture(const TextureView&, Sampler) override;
-    uint32 AllocateBuffer(BufferView) override;
-    void   UnbindTexture(uint32) override;
-    void   UnbindBuffer(uint32) override;
-    // Publish desired membership through ordered update commands.
-    UniquePtr<Command>    CreateUpdateCommand() override;
-    void                  DiscardUpdateCommand(const Array<UpdateCmd>&) override;
-    std::function<void()> Apply(const UpdateBindlessArrayCmd&);
-    // Each descriptor snapshot retains its underlying resources.
-    struct Entry {
-        TextureRef  texture;
-        BufferRef   buffer;
-        TextureView texture_view{};
-        BufferView  buffer_view{};
-        Sampler     sampler{SF_LINEAR, SAM_REPEAT};
-    };
-    // Read only committed membership when encoding a submission.
-    Array<Entry> Snapshot();
-
-private:
-    // Protect desired/committed membership and generation-based rollback.
-    std::mutex       mutex;
-    Array<Entry>     desired;
-    Array<Entry>     committed;
-    Array<uint32>    free_indices;
-    Array<UpdateCmd> updates;
-    Array<uint64>    desired_generations;
-    Array<uint64>    committed_generations;
-    uint32           capacity;
-    uint64           generation = 0;
-};
-
 class Geometry final : public RaytracingGeometry {
 public:
     Geometry(DeviceContext&, const RaytracingGeometryInfo&);
@@ -224,7 +186,13 @@ struct ConstantPage {
 };
 
 // Device-wide objects and capabilities shared by queues and resources.
-struct DeviceContext {
+struct DeviceContext : DirectDescriptorCache {
+    uint32 Create(const TextureView& view, IndexedResourceKind kind) override;
+    uint32 Create(const BufferView& view) override;
+    void Free(IndexedResourceKind kind, uint32 slot) override;
+    void WriteView(TextureView view, ED3D12ShaderVariableType type, uint32 index);
+    void WriteView(BufferView view, ED3D12ShaderVariableType type, uint32 index);
+
     // Native device lifetime and validation callbacks.
     ComPtr<ID3D12InfoQueue1>          debug_callbacks;
     DWORD                             debug_callback_cookie = 0;
@@ -286,6 +254,7 @@ struct SubmissionPacket {
     Array<BufferRef>                                             buffers;
     Array<CountableRef<RHIResource>>                             resources;
     Array<std::pair<DescriptorHeap*, std::pair<uint32, uint32>>> descriptors;
+    Array<DirectDescriptorRef> shared_descriptors;
 
     std::list<ConstantPage>                                      constant_pages;
 
@@ -397,8 +366,6 @@ public:
 private:
     // Submission-owned descriptor and upload allocation.
     uint32                                             Descriptor(DescriptorHeap&, uint32 count = 1);
-    uint32                                             View(BufferView, ED3D12ShaderVariableType, uint32 index = UINT32_MAX);
-    uint32                                             View(TextureView, ED3D12ShaderVariableType, uint32 index = UINT32_MAX);
     BufferRef                                          Upload(std::span<const byte>, uint64 min_size = 0);
 
     D3D12_GPU_VIRTUAL_ADDRESS UploadConstants(std::span<const byte> bytes);
@@ -425,7 +392,8 @@ private:
     DeviceContext&                                           context;
     SubmissionPacket&                                            packet;
     ID3D12GraphicsCommandList6*                        list;
-    UnorderedMap<Bindless*, D3D12_GPU_VIRTUAL_ADDRESS> bindless_tables;
+    std::set<const BindlessSnapshot*> transitioned_snapshots;
+    void PrepareBindlessViews(const BindlessSnapshot& snapshot);
     std::map<IndexedViewKey, uint32>                   indexed_views;
     uint32                                             constant_offset = ConstantPage::capacity;
     uint32                                             render_view_mask = 0;

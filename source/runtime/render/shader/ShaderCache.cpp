@@ -16,8 +16,8 @@ namespace Moer::Render {
 namespace {
 
 constexpr uint32 k_shader_cache_magic          = 0x4D534443; // "MSDC"
-// Version 12 preserves view formats, structured strides and constant layouts for heap lookups.
-constexpr uint32 k_shader_cache_format_version = 12;
+// Version 13 uses direct DXIL descriptors, without an index-table root SRV.
+constexpr uint32 k_shader_cache_format_version = 13;
 
 std::string GetCacheFileName(RenderDevice& device) {
     return std::string(ToString(device.GetShaderPlatform())) + ".sdc";

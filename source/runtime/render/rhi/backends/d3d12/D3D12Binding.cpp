@@ -8,15 +8,6 @@ bool IsUav(ED3D12ShaderVariableType type) {
     return (type >= ED3D12ShaderVariableType::RWByteAddressBuffer && type <= ED3D12ShaderVariableType::RWTypedBuffer) ||
            (type >= ED3D12ShaderVariableType::RWTexture1D && type <= ED3D12ShaderVariableType::RWTexture3D);
 }
-ED3D12ShaderVariableType TextureType(TextureView view, bool write) {
-    if (view.texture->GetDimension() == ETextureDimension::TEX_3D)
-        return write ? ED3D12ShaderVariableType::RWTexture3D : ED3D12ShaderVariableType::Texture3D;
-    if (!write && (view.texture->GetDimension() == ETextureDimension::TEX_CUBE || view.texture->GetDimension() == ETextureDimension::TEX_CUBE_ARRAY) && view.num_array >= 6) {
-        return view.num_array == 6 ? ED3D12ShaderVariableType::TextureCube : ED3D12ShaderVariableType::TextureCubeArray;
-    }
-    return view.num_array > 1 ? (write ? ED3D12ShaderVariableType::RWTexture2DArray : ED3D12ShaderVariableType::Texture2DArray) :
-                                (write ? ED3D12ShaderVariableType::RWTexture2D : ED3D12ShaderVariableType::Texture2D);
-}
 } // namespace
 uint32 Recorder::Descriptor(DescriptorHeap& heap, uint32 count) {
     const uint32 index = heap.Allocate(count);
@@ -77,18 +68,16 @@ BufferRef Recorder::Upload(std::span<const byte> bytes, uint64 min_size) {
     packet.buffers.push_back(buffer);
     return buffer;
 }
-uint32 Recorder::View(BufferView view, ED3D12ShaderVariableType type, uint32 index) {
+void DeviceContext::WriteView(BufferView view, ED3D12ShaderVariableType type, uint32 index) {
     if (!view.buffer || view.GetByteOffset() + view.GetByteSize() > view.buffer->GetByteSize())
         throw std::invalid_argument("Invalid D3D12 buffer descriptor range");
-    if (index == UINT32_MAX)
-        index = Descriptor(*context.views);
     auto&      buffer = *static_cast<GpuBuffer*>(view.buffer);
-    const auto cpu    = context.views->Cpu(index);
+    const auto cpu    = views->Cpu(index);
     if (type == ED3D12ShaderVariableType::ConstantBuffer) {
         if (view.GetByteOffset() % 256)
             throw std::invalid_argument("D3D12 CBV offset must be 256-byte aligned");
         const D3D12_CONSTANT_BUFFER_VIEW_DESC desc{buffer.Address(view.GetByteOffset()), uint32(Align(view.GetByteSize(), 256))};
-        context.device->CreateConstantBufferView(&desc, cpu);
+        device->CreateConstantBufferView(&desc, cpu);
     } else {
         const bool raw        = type == ED3D12ShaderVariableType::ByteAddressBuffer || type == ED3D12ShaderVariableType::RWByteAddressBuffer;
         const bool structured = type == ED3D12ShaderVariableType::StructuredBuffer || type == ED3D12ShaderVariableType::RWStructuredBuffer;
@@ -108,7 +97,7 @@ uint32 Recorder::View(BufferView view, ED3D12ShaderVariableType type, uint32 ind
             desc.Buffer.NumElements         = uint32(view.GetByteSize() / stride);
             desc.Buffer.StructureByteStride = structured ? stride : 0;
             desc.Buffer.Flags               = raw ? D3D12_BUFFER_UAV_FLAG_RAW : D3D12_BUFFER_UAV_FLAG_NONE;
-            context.device->CreateUnorderedAccessView(buffer.resource.Get(), nullptr, &desc, cpu);
+            device->CreateUnorderedAccessView(buffer.resource.Get(), nullptr, &desc, cpu);
         } else {
             D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
             desc.Format                     = format;
@@ -118,18 +107,15 @@ uint32 Recorder::View(BufferView view, ED3D12ShaderVariableType type, uint32 ind
             desc.Buffer.NumElements         = uint32(view.GetByteSize() / stride);
             desc.Buffer.StructureByteStride = structured ? stride : 0;
             desc.Buffer.Flags               = raw ? D3D12_BUFFER_SRV_FLAG_RAW : D3D12_BUFFER_SRV_FLAG_NONE;
-            context.device->CreateShaderResourceView(buffer.resource.Get(), &desc, cpu);
+            device->CreateShaderResourceView(buffer.resource.Get(), &desc, cpu);
         }
     }
-    return index;
 }
-uint32 Recorder::View(TextureView view, ED3D12ShaderVariableType type, uint32 index) {
+void DeviceContext::WriteView(TextureView view, ED3D12ShaderVariableType type, uint32 index) {
     if (!view.texture)
         throw std::invalid_argument("Null D3D12 texture descriptor");
-    if (index == UINT32_MAX)
-        index = Descriptor(*context.views);
     auto&      texture = *static_cast<GpuTexture*>(view.texture);
-    const auto cpu     = context.views->Cpu(index);
+    const auto cpu     = views->Cpu(index);
     if (IsUav(type)) {
         D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
         desc.Format = StorageFormat(view.format);
@@ -143,7 +129,7 @@ uint32 Recorder::View(TextureView view, ED3D12ShaderVariableType type, uint32 in
             desc.ViewDimension      = D3D12_UAV_DIMENSION_TEXTURE2D;
             desc.Texture2D.MipSlice = view.mip_level;
         }
-        context.device->CreateUnorderedAccessView(texture.resource.Get(), nullptr, &desc, cpu);
+        device->CreateUnorderedAccessView(texture.resource.Get(), nullptr, &desc, cpu);
     } else {
         D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
         desc.Format                  = SampleFormat(view.format);
@@ -167,9 +153,8 @@ uint32 Recorder::View(TextureView view, ED3D12ShaderVariableType type, uint32 in
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
             desc.Texture2D     = {view.mip_level, view.num_mips, 0, 0};
         }
-        context.device->CreateShaderResourceView(texture.resource.Get(), &desc, cpu);
+        device->CreateShaderResourceView(texture.resource.Get(), &desc, cpu);
     }
-    return index;
 }
 void Recorder::WriteTlasDescriptor(const RaytracingTlasRef& tlas, uint32 slot) {
     auto* buffer = tlas ? static_cast<GpuBuffer*>(tlas->GetUnderlyingBuffer()) : nullptr;
@@ -202,18 +187,34 @@ uint32 Recorder::ResolveDescriptor(const IndexedShaderArgument& index, const Arr
             return slot;
         });
     }
+    const auto retain = [&](DirectDescriptorRef descriptor) {
+        packet.shared_descriptors.push_back(descriptor);
+        return descriptor->slot;
+    };
     const auto info = ResourceInfo(index.kind);
     // The descriptor survives transitions. Re-establish access even on a cache hit.
     if (info.argument == SDA_Buffer) {
         auto view = PrepareBufferView(std::get<BufferView>(arg), info.dx_type, index.layout);
-        return cached(view, [&] { return View(view, info.dx_type); });
+        return cached(view, [&] {
+            if (index.kind == IndexedResourceKind::ByteAddressBuffer)
+                return retain(context.Acquire(view));
+            const uint32 slot = Descriptor(*context.views);
+            context.WriteView(view, info.dx_type, slot);
+            return slot;
+        });
     }
     const auto& view = std::get<TextureView>(arg);
     if (!view.texture)
         throw std::invalid_argument("Null indexed D3D12 texture");
     const auto state = info.access == SRT_UAV ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     Transition(*static_cast<GpuTexture*>(view.texture), state, view.mip_level, view.num_mips, view.array_layer, view.num_array);
-    return cached(view, [&] { return View(view, info.dx_type); });
+    return cached(view, [&] {
+        if (info.access == SRT_SRV)
+            return retain(context.Acquire(view, index.kind));
+        const uint32 slot = Descriptor(*context.views);
+        context.WriteView(view, info.dx_type, slot);
+        return slot;
+    });
 }
 
 BufferView Recorder::PrepareBufferView(BufferView view, ED3D12ShaderVariableType type, const ShaderBufferLayout& layout) {
@@ -276,6 +277,8 @@ void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
         else
             list->SetGraphicsRootDescriptorTable(root, descriptor);
     };
+    if (args.bindless_views && transitioned_snapshots.insert(args.bindless_views.get()).second)
+        PrepareBindlessViews(*args.bindless_views);
     for (const auto& binding : pipeline.bindings) {
         if (binding.constants || !binding.resource_indices.empty()) {
             Array<byte> bytes(binding.layout.constant_size);
@@ -298,47 +301,7 @@ void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
         if (binding.argument >= args.args.size())
             throw std::invalid_argument("Missing D3D12 pipeline argument");
         const auto& arg = args.args[binding.argument];
-        if (const auto* bindless = std::get_if<BindlessArrayRef>(&arg)) {
-            auto* array  = static_cast<Bindless*>(bindless->Get());
-            auto  cached = bindless_tables.find(array);
-            if (cached == bindless_tables.end()) {
-                const auto    entries = array->Snapshot();
-                Array<uint32> indices(entries.size(), 0);
-                for (uint32 i = 1; i < entries.size(); i += 2) {
-                    const auto& entry = entries[i];
-                    if (entry.buffer) {
-                        auto& buffer = *static_cast<GpuBuffer*>(entry.buffer.Get());
-                        if (buffer.state == D3D12_RESOURCE_STATE_COMMON || buffer.state == D3D12_RESOURCE_STATE_COPY_DEST || buffer.state == D3D12_RESOURCE_STATE_COPY_SOURCE)
-                            Transition(buffer, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-                        indices[i] = View(entry.buffer_view, ED3D12ShaderVariableType::ByteAddressBuffer);
-                        if (EnumHasAnyFlag(buffer.GetUsage(), EBufferUsageFlags::UNORDERED_ACCESS))
-                            indices[i + 1] = View(entry.buffer_view, ED3D12ShaderVariableType::RWByteAddressBuffer);
-                        packet.resources.emplace_back(entry.buffer.Get());
-                    } else if (entry.texture) {
-                        auto& texture = *static_cast<GpuTexture*>(entry.texture.Get());
-                        // Explicit graph/legacy barriers decide UAV versus SRV
-                        // access. Only first-use/copy states need a fallback.
-                        for (uint32 mip = entry.texture_view.mip_level; mip < entry.texture_view.mip_level + entry.texture_view.num_mips; ++mip)
-                            for (uint32 layer = entry.texture_view.array_layer; layer < entry.texture_view.array_layer + entry.texture_view.num_array; ++layer) {
-                                const auto state = texture.states[texture.Subresource(mip, layer)];
-                                if (state == D3D12_RESOURCE_STATE_COMMON || state == D3D12_RESOURCE_STATE_COPY_DEST || state == D3D12_RESOURCE_STATE_COPY_SOURCE)
-                                    Transition(texture, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, mip, 1, layer, 1);
-                            }
-                        const uint32 sampler = context.SamplerIndex(entry.sampler);
-                        indices[i]           = (View(entry.texture_view, TextureType(entry.texture_view, false)) << 8) | sampler;
-                        if (EnumHasAnyFlag(texture.GetUsage(), ETextureUsageFlags::UNORDERED_ACCESS))
-                            indices[i + 1] = (View(entry.texture_view, TextureType(entry.texture_view, true)) << 8) | sampler;
-                        packet.resources.emplace_back(entry.texture.Get());
-                    }
-                }
-                const auto buffer = Upload({reinterpret_cast<const byte*>(indices.data()), indices.size() * sizeof(uint32)});
-                cached            = bindless_tables.emplace(array, static_cast<GpuBuffer*>(buffer.Get())->Address()).first;
-            }
-            if (pipeline.compute)
-                list->SetComputeRootShaderResourceView(binding.root, cached->second);
-            else
-                list->SetGraphicsRootShaderResourceView(binding.root, cached->second);
-        } else if (const auto* sampler = std::get_if<Sampler>(&arg)) {
+        if (const auto* sampler = std::get_if<Sampler>(&arg)) {
             table(binding.root, context.samplers->Gpu(context.SamplerIndex(*sampler)));
         } else {
             uint32 descriptor_count = binding.count;
@@ -360,10 +323,10 @@ void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
                     throw std::invalid_argument("Too many D3D12 descriptor array elements");
                 if constexpr (std::is_same_v<T, BufferView>) {
                     const auto resolved = PrepareBufferView(view, binding.type, binding.layout);
-                    View(resolved, binding.type, start + count++);
+                    context.WriteView(resolved, binding.type, start + count++);
                 } else {
                     Transition(*static_cast<GpuTexture*>(view.texture), IsUav(binding.type) ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, view.mip_level, view.num_mips, view.array_layer, view.num_array);
-                    View(view, binding.type, start + count++);
+                    context.WriteView(view, binding.type, start + count++);
                 }
             };
             if (const auto* view = std::get_if<BufferView>(&arg))

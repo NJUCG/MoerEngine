@@ -3,6 +3,13 @@
 
 #include "shared/ShaderConstants.h"
 
+#if DXIL
+#define MOER_LOAD_BINDLESS_INDEX(index) (index)
+uint MoerTextureIndex(uint handle) { return handle & 0x00ffffffu; }
+uint MoerTextureSamplerIndex(uint handle) { return handle >> 24; }
+#else
+uint MoerTextureIndex(uint handle) { return handle >> 8; }
+uint MoerTextureSamplerIndex(uint handle) { return handle & 0xff; }
 #if VULKAN
 uint64_t MoerBindlessIndexTableAddress();
 uint LoadBindlessIndex(uint index) {
@@ -16,6 +23,7 @@ uint LoadBindlessIndex(uint index) {
 #define MOER_BINDLESS_BUFFER_BINDINGS(BufferSpace) \
   [[vk::binding(0, BufferSpace)]] StructuredBuffer<uint> g__array_114514_bdls; \
   [[vk::binding(1, BufferSpace)]] ByteAddressBuffer gbuffer__114514_bdls[];
+#endif
 #endif
 
 #define DEBUG_MODE 1
@@ -165,7 +173,7 @@ struct SamplerHeapHandle {
   TextureType<NativeType> operator[](TextureType##Handle<NativeType> handle) { \
     uint tex_handle =                                                          \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);     \
-    uint tex_idx = tex_handle >> 8;                                            \
+    uint tex_idx = MoerTextureIndex(tex_handle);                                            \
     return ACCESS_GLOBAL_TEXTURE_HEAP(NativeType, TextureType, tex_idx);       \
   }
 
@@ -177,7 +185,7 @@ struct SamplerHeapHandle {
   TextureType operator[](TextureType##HandleNative handle) {                  \
     uint tex_handle =                                                         \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);    \
-    uint tex_idx = tex_handle >> 8;                                           \
+    uint tex_idx = MoerTextureIndex(tex_handle);                                           \
     return ACCESS_GLOBAL_TEXTURE_HEAP_WITHOUT_TEMPLATE(TextureType, tex_idx); \
   }
 
@@ -191,8 +199,8 @@ struct SamplerHeapHandle {
                     OffsetType                            offset) {                        \
     uint tex_handle =                                                                      \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);                 \
-    uint                    tex_idx     = tex_handle >> 8;                                 \
-    uint                    sampler_idx = tex_handle & 0xff;                               \
+    uint                    tex_idx     = MoerTextureIndex(tex_handle);                                 \
+    uint                    sampler_idx = MoerTextureSamplerIndex(tex_handle);                               \
     TextureType<NativeType> tex =                                                          \
       ACCESS_GLOBAL_TEXTURE_HEAP(NativeType, TextureType, tex_idx);                        \
     return tex.Sample(                                                                     \
@@ -208,8 +216,8 @@ struct SamplerHeapHandle {
   float4 Sample(TextureType##SampleHandleNative handle, CoordType uv, OffsetType offset) { \
     uint tex_handle =                                                                      \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);                 \
-    uint        tex_idx     = tex_handle >> 8;                                             \
-    uint        sampler_idx = tex_handle & 0xff;                                           \
+    uint        tex_idx     = MoerTextureIndex(tex_handle);                                             \
+    uint        sampler_idx = MoerTextureSamplerIndex(tex_handle);                                           \
     TextureType tex =                                                                      \
       ACCESS_GLOBAL_TEXTURE_HEAP_WITHOUT_TEMPLATE(TextureType, tex_idx);                   \
     return tex.Sample(                                                                     \
@@ -227,8 +235,8 @@ struct SamplerHeapHandle {
                          float                                 level) {                          \
     uint tex_handle =                                                                            \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);                       \
-    uint                    tex_idx     = tex_handle >> 8;                                       \
-    uint                    sampler_idx = tex_handle & 0xff;                                     \
+    uint                    tex_idx     = MoerTextureIndex(tex_handle);                                       \
+    uint                    sampler_idx = MoerTextureSamplerIndex(tex_handle);                                     \
     TextureType<NativeType> tex =                                                                \
       ACCESS_GLOBAL_TEXTURE_HEAP(NativeType, TextureType, tex_idx);                              \
     return tex.SampleLevel(                                                                      \
@@ -244,8 +252,8 @@ struct SamplerHeapHandle {
   float4 SampleLevel(TextureType##SampleHandleNative handle, CoordType uv, OffsetType offset, float level) { \
     uint tex_handle =                                                                                        \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);                                   \
-    uint        tex_idx     = tex_handle >> 8;                                                               \
-    uint        sampler_idx = tex_handle & 0xff;                                                             \
+    uint        tex_idx     = MoerTextureIndex(tex_handle);                                                               \
+    uint        sampler_idx = MoerTextureSamplerIndex(tex_handle);                                                             \
     TextureType tex =                                                                                        \
       ACCESS_GLOBAL_TEXTURE_HEAP_WITHOUT_TEMPLATE(TextureType, tex_idx);                                     \
     return tex.SampleLevel(                                                                                  \
@@ -264,8 +272,8 @@ struct SamplerHeapHandle {
                         CoordType                             grad_y) {                         \
     uint tex_handle =                                                                           \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);                      \
-    uint                    tex_idx     = tex_handle >> 8;                                      \
-    uint                    sampler_idx = tex_handle & 0xff;                                    \
+    uint                    tex_idx     = MoerTextureIndex(tex_handle);                                      \
+    uint                    sampler_idx = MoerTextureSamplerIndex(tex_handle);                                    \
     TextureType<NativeType> tex =                                                               \
       ACCESS_GLOBAL_TEXTURE_HEAP(NativeType, TextureType, tex_idx);                             \
     return tex.SampleGrad(                                                                      \
@@ -281,8 +289,8 @@ struct SamplerHeapHandle {
   float4 SampleGrad(TextureType##SampleHandleNative handle, CoordType uv, OffsetType offset, CoordType grad_x, CoordType grad_y) { \
     uint tex_handle =                                                                                                              \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);                                                         \
-    uint        tex_idx     = tex_handle >> 8;                                                                                     \
-    uint        sampler_idx = tex_handle & 0xff;                                                                                   \
+    uint        tex_idx     = MoerTextureIndex(tex_handle);                                                                                     \
+    uint        sampler_idx = MoerTextureSamplerIndex(tex_handle);                                                                                   \
     TextureType tex =                                                                                                              \
       ACCESS_GLOBAL_TEXTURE_HEAP_WITHOUT_TEMPLATE(TextureType, tex_idx);                                                           \
     return tex.SampleGrad(                                                                                                         \
@@ -310,8 +318,8 @@ struct SamplerHeapHandle {
                     CoordType                             uv) {                    \
     uint tex_handle =                                                              \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);         \
-    uint                    tex_idx     = tex_handle >> 8;                         \
-    uint                    sampler_idx = tex_handle & 0xff;                       \
+    uint                    tex_idx     = MoerTextureIndex(tex_handle);                         \
+    uint                    sampler_idx = MoerTextureSamplerIndex(tex_handle);                       \
     TextureType<NativeType> tex =                                                  \
       ACCESS_GLOBAL_TEXTURE_HEAP(NativeType, TextureType, tex_idx);                \
     return tex.Sample(                                                             \
@@ -322,8 +330,8 @@ struct SamplerHeapHandle {
   float4 Sample(TextureType##SampleHandleNative handle, CoordType uv) {            \
     uint tex_handle =                                                              \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);         \
-    uint        tex_idx     = tex_handle >> 8;                                     \
-    uint        sampler_idx = tex_handle & 0xff;                                   \
+    uint        tex_idx     = MoerTextureIndex(tex_handle);                                     \
+    uint        sampler_idx = MoerTextureSamplerIndex(tex_handle);                                   \
     TextureType tex =                                                              \
       ACCESS_GLOBAL_TEXTURE_HEAP_WITHOUT_TEMPLATE(TextureType, tex_idx);           \
     return tex.Sample(                                                             \
@@ -337,8 +345,8 @@ struct SamplerHeapHandle {
                          float                                 level) {              \
     uint tex_handle =                                                                \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);           \
-    uint                    tex_idx     = tex_handle >> 8;                           \
-    uint                    sampler_idx = tex_handle & 0xff;                         \
+    uint                    tex_idx     = MoerTextureIndex(tex_handle);                           \
+    uint                    sampler_idx = MoerTextureSamplerIndex(tex_handle);                         \
     TextureType<NativeType> tex =                                                    \
       ACCESS_GLOBAL_TEXTURE_HEAP(NativeType, TextureType, tex_idx);                  \
     return tex.SampleLevel(                                                          \
@@ -349,8 +357,8 @@ struct SamplerHeapHandle {
   float4 SampleLevel(TextureType##SampleHandleNative handle, CoordType uv, float level) { \
     uint tex_handle =                                                                     \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);                \
-    uint        tex_idx     = tex_handle >> 8;                                            \
-    uint        sampler_idx = tex_handle & 0xff;                                          \
+    uint        tex_idx     = MoerTextureIndex(tex_handle);                                            \
+    uint        sampler_idx = MoerTextureSamplerIndex(tex_handle);                                          \
     TextureType tex =                                                                     \
       ACCESS_GLOBAL_TEXTURE_HEAP_WITHOUT_TEMPLATE(TextureType, tex_idx);                  \
     return tex.SampleLevel(                                                               \
@@ -365,8 +373,8 @@ struct SamplerHeapHandle {
                         CoordType                             grad_y) {             \
     uint tex_handle =                                                               \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);          \
-    uint                    tex_idx     = tex_handle >> 8;                          \
-    uint                    sampler_idx = tex_handle & 0xff;                        \
+    uint                    tex_idx     = MoerTextureIndex(tex_handle);                          \
+    uint                    sampler_idx = MoerTextureSamplerIndex(tex_handle);                        \
     TextureType<NativeType> tex =                                                   \
       ACCESS_GLOBAL_TEXTURE_HEAP(NativeType, TextureType, tex_idx);                 \
     return tex.SampleGrad(                                                          \
@@ -377,8 +385,8 @@ struct SamplerHeapHandle {
   float4 SampleGrad(TextureType##SampleHandleNative handle, CoordType uv, CoordType grad_x, CoordType grad_y) { \
     uint tex_handle =                                                                                   \
       MOER_LOAD_BINDLESS_INDEX(handle.internalIndex);                              \
-    uint        tex_idx     = tex_handle >> 8;                                                          \
-    uint        sampler_idx = tex_handle & 0xff;                                                        \
+    uint        tex_idx     = MoerTextureIndex(tex_handle);                                                          \
+    uint        sampler_idx = MoerTextureSamplerIndex(tex_handle);                                                        \
     TextureType tex =                                                                                   \
       ACCESS_GLOBAL_TEXTURE_HEAP_WITHOUT_TEMPLATE(TextureType, tex_idx);                                \
     return tex.SampleGrad(                                                                              \
@@ -591,7 +599,6 @@ dxResourceDescriptorHeapAccessor.Sample(HandleType(handle), uv)
   dxResourceDescriptorHeapAccessor.SampleGrad(HandleType(handle), uv, grad_x, grad_y)
 
 #define BINDLESS_BINDINGS(BufferSpace, TextureSpace, SamplerSpace, AccelSpace)       \
-  StructuredBuffer<uint> g__array_114514_bdls;                                       \
   DX_DESCRIPTOR_HEAP(INNER_GENERATE_TEXTURE_TYPE_FETCH, INNER_GENERATE_BUFFER_FETCH) \
   HANDLES(DESCRIPTOR_HEAP, DESCRIPTOR_HEAP_SAMPLE, DESCRIPTOR_HEAP_SAMPLE_LEVEL, DESCRIPTOR_HEAP_SAMPLE_GRAD, \
           DESCRIPTOR_HEAP_SAMPLE_CUBE, DESCRIPTOR_HEAP_SAMPLE_LEVEL_CUBE, DESCRIPTOR_HEAP_SAMPLE_GRAD_CUBE)

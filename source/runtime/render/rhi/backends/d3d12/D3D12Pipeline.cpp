@@ -112,7 +112,12 @@ uint64 ReflectPipelineBindings(
         std::set<std::pair<uint32, uint32>> constant_registers;
         for (uint32 arg_index = 0; arg_index < arguments.size(); ++arg_index) {
             const auto&       argument = arguments[arg_index];
-            const std::string name(argument.cpp_info.type == SDA_BindlessArray ? ReflectParamInfo::bdls_name : argument.name);
+            if (argument.cpp_info.type == SDA_BindlessArray) {
+                // Direct heap indexing has no DXIL register. Retain the C++ owner.
+                active |= uint64(1) << arg_index;
+                continue;
+            }
+            const std::string name(argument.name);
             const auto&       map   = shader.shader_param_map->reflect_map;
             const auto        found = map.find(name);
             if (found == map.end())
@@ -120,8 +125,7 @@ uint64 ReflectPipelineBindings(
             const auto& reflection = found->second.GetDxilReflection();
             active |= uint64(1) << arg_index;
             Binding binding{.argument = arg_index, .root = uint32(roots.size()), .count = reflection.count, .type = ED3D12ShaderVariableType(reflection.type)};
-            if (argument.cpp_info.type != SDA_BindlessArray &&
-                (binding.type == ED3D12ShaderVariableType::StructuredBuffer || binding.type == ED3D12ShaderVariableType::RWStructuredBuffer)) {
+            if (binding.type == ED3D12ShaderVariableType::StructuredBuffer || binding.type == ED3D12ShaderVariableType::RWStructuredBuffer) {
                 if (!native_reflection)
                     native_reflection = Reflect(shader);
                 D3D12_SHADER_BUFFER_DESC desc{};
@@ -162,9 +166,6 @@ uint64 ReflectPipelineBindings(
                     }
                 }
                 root.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-                root.Descriptor    = {reflection.slot, reflection.space, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
-            } else if (argument.cpp_info.type == SDA_BindlessArray) {
-                root.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
                 root.Descriptor    = {reflection.slot, reflection.space, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
             } else {
                 if (binding.type == ED3D12ShaderVariableType::ConstantBuffer) {

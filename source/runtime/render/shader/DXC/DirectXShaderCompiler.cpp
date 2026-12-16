@@ -920,19 +920,11 @@ void DXCompiler::ReflectDXIL(
 
     Moer::UnorderedMap<std::string, ReflectParamInfo> reflect_map;
 
-    constexpr std::string_view bdls_array_suffix = "_array_114514_bdls";
-    auto                       is_bdls_array     = [&](const std::string& _name) {
-        return _name.ends_with(bdls_array_suffix);
-    };
-
     for (int i = 0; i < shaderDesc.BoundResources; ++i) {
         D3D12_SHADER_INPUT_BIND_DESC shaderInputBindDesc{};
         DX_CHECK_HRESULT(shaderReflection->GetResourceBindingDesc(i, &shaderInputBindDesc));
 
         std::string name = shaderInputBindDesc.Name;
-        if (is_bdls_array(name)) {
-            name = ReflectParamInfo::bdls_name; // Bindless 数组统一映射到内部保留名称。
-        }
         ReflectParamInfo::DxilParameterReflection param_info{};
         param_info.slot  = shaderInputBindDesc.BindPoint;
         param_info.space = shaderInputBindDesc.Space;

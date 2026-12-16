@@ -331,7 +331,7 @@ void CheckAutomaticBindless(EShaderPlatform platform) {
         );
         if (input.entry_point == "MixedMain") {
             Require(
-                map.contains(std::string(ReflectParamInfo::bdls_name)) && map.contains("layers"),
+                (map.contains(std::string(ReflectParamInfo::bdls_name)) == (platform == SP_VULKAN_SM6)) && map.contains("layers"),
                 "Manual table or explicit resource array was converted"
             );
         } else {

@@ -417,13 +417,8 @@ void Recorder::Record() {
             case Type::Barrier:
                 Barrier(static_cast<const BarrierCmd&>(*command));
                 break;
-            case Type::UpdateBindlessArray: {
-                const auto& cmd   = static_cast<const UpdateBindlessArrayCmd&>(*command);
-                auto*       array = static_cast<Bindless*>(cmd.Handle());
-                packet.rollback.push_back(array->Apply(cmd));
-                bindless_tables.erase(array);
-                break;
-            }
+            case Type::UpdateBindlessArray:
+                throw std::logic_error("Direct descriptors require no update command");
             case Type::ShaderDispatch: {
                 const auto& cmd = static_cast<const DispatchCmd&>(*command);
                 Bind(cmd.Pipeline(), cmd.Args(packet.submit.cached_args));
