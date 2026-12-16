@@ -136,6 +136,10 @@ public:
         return false;
     }
 
+    virtual bool SupportsAutomaticBindless(bool uses_tlas) const {
+        return false;
+    }
+
     virtual bool SupportsRaytracingAccelerationStructures() const {
         return false;
     }

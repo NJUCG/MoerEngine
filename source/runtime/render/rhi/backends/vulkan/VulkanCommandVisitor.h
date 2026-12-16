@@ -2,6 +2,7 @@
 #define MOER_VULKAN_COMMAND_VISITOR_H
 
 #include "PixelFormat.h"
+#include "VulkanAutomaticDescriptors.h"
 #include "VulkanBarrier.h"
 #include "VulkanCommandProfiler.h"
 #include "VulkanCommandRecorder.h"
@@ -64,9 +65,16 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
     std::vector<std::vector<uint64>>   requests;
     std::vector<const Command*>        commands;
     for (const auto& command : submit.cmds) {
+        bool reserved = true;
         std::vector<uint64>   binds;
         auto                  add = [&](const PipelineHandle& pipeline, size_t count = 1) {
             const auto* state = static_cast<const VulkanPipelineState*>(pipeline.GetState());
+            if (!state->binding_template->index_blocks.empty()) {
+                if (!plan->automatic)
+                    plan->automatic = std::make_shared<VulkanAutomaticDescriptors>(device);
+                for (size_t i = 0; reserved && i < count; ++i)
+                    reserved = plan->automatic->Reserve(*state, lease);
+            }
             if (state->GetDescriptorMode() != VulkanDescriptorMode::Sets) {
                 const uint64 size = state->binding_template->resource_descriptor_allocation_size;
                 if (size != 0) {
@@ -101,12 +109,14 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
             default:
                 break;
         }
+        if (!reserved)
+            return nullptr;
         if (!binds.empty()) {
             commands.push_back(command.get());
             requests.push_back(std::move(binds));
         }
     }
-    // Allocate all CPU metadata before acquiring GPU storage.
+    // Ordinary binds still use the per-command reservation cursor.
     for (const auto* command : commands) {
         plan->commands.emplace(command, VulkanDescriptorBufferAllocator::Recording{});
     }
@@ -398,7 +408,7 @@ public:
         cmd_list.BindPipeline(cmd.Pipeline());
         const auto& args = cmd.Args(cached_args);
 
-        cmd_list.BindShaderArguments(pso, args);
+        cmd_list.BindShaderArguments(command_context, pso, args);
 
         std::visit(
             Overload{
@@ -582,7 +592,7 @@ public:
 
         cmd_list.BindPipeline(cmd.Pipeline());
 
-        cmd_list.BindShaderArguments(pso, args);
+        cmd_list.BindShaderArguments(command_context, pso, args);
 
         const auto& draw_datas = cmd.DrawData();
         SetRenderArea(pass_info.render_area);
@@ -628,7 +638,7 @@ public:
                 },
                 draw_cmd.args
             );
-            cmd_list.BindShaderArguments(draw_cmd.handle, arguments);
+            cmd_list.BindShaderArguments(command_context, draw_cmd.handle, arguments);
 
             std::visit(
                 Overload{
@@ -777,7 +787,7 @@ public:
                 .stride        = static_cast<uint32>(table.data.size() / table.indices.size() / sizeof(uint32)),
                 .component_cnt = static_cast<uint32>(table.indices.size())
             };
-            cmd_list.BindShaderArguments(shuffle.handle, shuffle.SetArgs(arg, indices, data, destination));
+            cmd_list.BindShaderArguments(command_context, shuffle.handle, shuffle.SetArgs(arg, indices, data, destination));
             cmd_list.Dispatch((arg.component_cnt + 63) / 64, 1, 1);
         };
 
@@ -956,7 +966,7 @@ public:
             );
 
             cmd_list.BindShaderArguments(
-                shuffle_sd.handle, shuffle_sd.SetArgs(arg, indices, staging, aligned_instance_buffer_view)
+                command_context, shuffle_sd.handle, shuffle_sd.SetArgs(arg, indices, staging, aligned_instance_buffer_view)
             );
 
             cmd_list.Dispatch((to_update.size() + 63) / 64, 1, 1);

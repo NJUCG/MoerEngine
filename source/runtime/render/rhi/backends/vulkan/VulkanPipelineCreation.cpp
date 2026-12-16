@@ -15,6 +15,20 @@
 
 namespace Moer::Render {
 
+bool VulkanDevice::SupportsAutomaticBindless(bool uses_tlas) const {
+    const auto& limits = GetCoreProperties().core_1_0.limits;
+    if (limits.maxBoundDescriptorSets < (uses_tlas ? 9u : 8u))
+        return false;
+    if (!uses_tlas)
+        return true;
+    const auto& as = GetOptionalProperties().acceleration_structure_properties;
+    return as.maxDescriptorSetAccelerationStructures >= automatic_table_capacity &&
+           as.maxPerStageDescriptorAccelerationStructures >= automatic_table_capacity &&
+           as.maxDescriptorSetUpdateAfterBindAccelerationStructures >= automatic_table_capacity &&
+           as.maxPerStageDescriptorUpdateAfterBindAccelerationStructures >= automatic_table_capacity;
+}
+
+
 namespace {
 
 VkDescriptorType METoVkDescriptorType(uint32 _desc_type) {
@@ -50,6 +64,7 @@ struct VulkanPipelineBindingInfo {
     VkPushConstantRange                                     push_constant_range{};
     uint32                                                    user_constant_byte_size = 0;
     std::optional<VulkanBindlessIndexAddressBinding>          bindless_index_address;
+    Array<Array<IndexedShaderArgument>>                      index_blocks;
     Array<VulkanArgumentInfo>                               argument_infos;
     uint64                                                  active_argument_bits = 0;
 };
@@ -115,7 +130,7 @@ void MergeDescriptorBinding(
     auto [entry, inserted] = bindings.try_emplace(
         incoming_binding.binding,
         VulkanDescriptorBindingInfo{
-            .vk_binding = incoming_binding, .argument_index = static_cast<int>(argument_index)
+            .vk_binding = incoming_binding, .argument_index = argument_index
         }
     );
     if (inserted) {
@@ -123,7 +138,7 @@ void MergeDescriptorBinding(
     }
 
     auto& existing = entry->second;
-    if (existing.argument_index != static_cast<int>(argument_index)) {
+    if (existing.argument_index != argument_index) {
         throw std::invalid_argument(
             "Vulkan descriptor binding conflict at set " + std::to_string(set_index) + ", binding " +
             std::to_string(incoming_binding.binding) + ": C++ argument indices " +
@@ -265,6 +280,42 @@ void AccumulateBindlessBindings(
     }
 }
 
+void AccumulateIndexedBindings(
+    const ShaderParametersInfoMap& parameters, std::span<const PipelineArgumentInfo> arguments,
+    VkShaderStageFlagBits stage, VulkanPipelineBindingInfo& info
+) {
+    auto indices = ResolveResourceIndices(parameters, arguments);
+    if (indices.empty())
+        return;
+    const auto& block = parameters.reflect_map.at(std::string(ShaderParametersInfoMap::index_block_name))
+                            .GetSpirvReflection().Get<ReflectParamInfo::Resource>(
+                                ShaderParametersInfoMap::index_block_name, "Resource");
+    if (block.desc_type != VDT_UNIFORM_BUFFER || block.set >= 5)
+        throw std::invalid_argument("Unexpected Vulkan resource index block binding");
+    MergeDescriptorBinding(block.set, first_index_block + static_cast<uint32>(info.index_blocks.size()),
+                           {.binding = block.binding, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                            .descriptorCount = 1, .stageFlags = static_cast<VkShaderStageFlags>(stage)}, info);
+    for (const auto& index : indices) {
+        const auto set = ResourceTableSet(index.kind);
+        const auto type = ResourceArgumentType(index.kind);
+        const auto descriptor = type == SDA_Buffer ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER :
+                                type == SDA_Texture ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE :
+                                type == SDA_Sampler ? VK_DESCRIPTOR_TYPE_SAMPLER :
+                                                      VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+        MergeDescriptorBinding(set, automatic_table_argument,
+                               {.binding = 0, .descriptorType = descriptor,
+                                .descriptorCount = automatic_table_capacity,
+                                .stageFlags = static_cast<VkShaderStageFlags>(stage)}, info);
+        info.descriptor_set_layouts.at(set).is_bindless = true;
+        auto& usage = info.argument_infos[index.argument];
+        usage.resource_type = type == SDA_Sampler ? SRT_SAMPLER : SRT_SRV;
+        usage.image_sampling = type == SDA_Texture ? VulkanImageSampling::Sampled : VulkanImageSampling::Unknown;
+        usage.stages |= ToVulkanPipelineStageFlags(stage);
+        MarkShaderArgumentActive(index.argument, true, info);
+    }
+    info.index_blocks.push_back(std::move(indices));
+}
+
 // Match this shader's reflection to C++ arguments and accumulate the pipeline's layout and binding metadata.
 void AccumulateShaderPipelineBindings(
     const SingleShaderInfo&               shader,
@@ -272,6 +323,7 @@ void AccumulateShaderPipelineBindings(
     VkShaderStageFlagBits                 shader_stage,
     VulkanPipelineBindingInfo&            out_binding_info
 ) {
+    AccumulateIndexedBindings(*shader.shader_param_map, arguments, shader_stage, out_binding_info);
     const auto& reflection_map = shader.shader_param_map->reflect_map;
     for (uint32 argument_index = 0; argument_index < arguments.size(); ++argument_index) {
         const auto& argument = arguments[argument_index];
@@ -412,6 +464,12 @@ void InitializeVulkanPipelineLayout(VulkanPipelineState& pipeline, VulkanPipelin
         std::move(binding_info.descriptor_set_layouts), binding_info.push_constant_range,
         binding_info.user_constant_byte_size, binding_info.bindless_index_address
     );
+    auto& bindings = *pipeline.binding_template;
+    bindings.index_blocks = std::move(binding_info.index_blocks);
+    for (const auto& block : bindings.index_blocks) {
+        for (const auto& index : block)
+            ++bindings.set_bindings.at(ResourceTableSet(index.kind)).indexed_argument_count;
+    }
 }
 
 bool ValidateGraphicsPipelineCreateInfo(

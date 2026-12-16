@@ -96,6 +96,7 @@ public:
         );
     }
 
+    bool SupportsAutomaticBindless(bool uses_tlas) const override;
     bool SupportsRaytracingAccelerationStructures() const override {
         return true;
     }

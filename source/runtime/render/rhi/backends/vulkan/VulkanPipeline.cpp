@@ -93,6 +93,11 @@ void InitializeBindlessSetBindings(
     const auto& binding_info = layout_info.bindings.at(0);
     const auto& vk_binding   = binding_info.vk_binding;
     switch (vk_binding.descriptorType) {
+        case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
+            resource_bindings.emplace<VulkanBindlessBinding<VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR>>(
+                binding_info.argument_index, vk_binding.descriptorCount
+            );
+            break;
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
             resource_bindings.emplace<VulkanBindlessBufferBinding>(
                 binding_info.argument_index, vk_binding.descriptorCount
@@ -121,9 +126,12 @@ void InitializePipelineSetBindings(
     for (const auto& [set_index, layout_info] : set_layout_infos) {
         auto& resource_bindings = binding_template.set_bindings[set_index].resource_bindings;
 
-        if (layout_info.is_bindless)
+        if (layout_info.is_bindless) {
+            const auto& table = layout_info.bindings.at(0);
+            if (table.argument_index == automatic_table_argument)
+                binding_template.set_bindings[set_index].automatic_type = table.vk_binding.descriptorType;
             InitializeBindlessSetBindings(layout_info, resource_bindings);
-        else
+        } else
             InitializeNonBindlessSetBindings(layout_info, resource_bindings);
     }
 }
@@ -198,10 +206,12 @@ Array<VkDescriptorSetLayout> CreateDescriptorSetLayouts(
             VkDescriptorSetLayoutBindingFlagsCreateInfo binding_flags_info{
                 VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
             };
-            const VkDescriptorBindingFlags flags =
+            VkDescriptorBindingFlags flags =
                 bindless_array_binding_flags | (binding_template.mode == VulkanDescriptorMode::Sets ?
                                                     VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT :
                                                     0);
+            if (binding_template.set_bindings.at(set_index).IsAutomatic())
+                flags &= ~VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT;
             if (layout_info.is_bindless) {
                 binding_flags_info.bindingCount  = 1;
                 binding_flags_info.pBindingFlags = &flags;
@@ -212,6 +222,11 @@ Array<VkDescriptorSetLayout> CreateDescriptorSetLayouts(
                 device.GetDevice(), &layout_create_info, nullptr, &set_layouts[set_index]
             ));
             auto& set_binding = binding_template.set_bindings.at(set_index);
+            if (set_binding.IsAutomatic() && binding_template.mode == VulkanDescriptorMode::Buffer) {
+                vkGetDescriptorSetLayoutSizeEXT(device.GetDevice(), set_layouts[set_index], &set_binding.table_size);
+                vkGetDescriptorSetLayoutBindingOffsetEXT(device.GetDevice(), set_layouts[set_index], 0,
+                                                         &set_binding.table_binding_offset);
+            }
             if (auto* resource_bindings =
                     std::get_if<VulkanResourceSetBindings>(&set_binding.resource_bindings)) {
                 if (binding_template.mode == VulkanDescriptorMode::Buffer && !set_binding.push)
@@ -277,7 +292,12 @@ void InitializeDescriptorBufferBindingTemplate(
         if (set_binding.push)
             continue;
 
-        // we actually dispose one set at a visit
+        if (set_binding.IsAutomatic()) {
+            set_binding.buffer_index = get_or_create_buffer_index(
+                ordinary_buffer_index, ordinary_buffer_address, resource_sampler_usage
+            );
+            continue;
+        }
         std::visit(
             [&](const auto& resource_bindings) {
                 using ResourceBindings = std::decay_t<decltype(resource_bindings)>;
@@ -341,6 +361,8 @@ void InitializeHeapBindings(VulkanDevice& device, VulkanPipelineBindingTemplate&
     };
     for (auto& [set, info] : result.set_bindings) {
         info.heap_push_offset = allocate_push(4);
+        if (info.IsAutomatic() && info.automatic_type != VK_DESCRIPTOR_TYPE_SAMPLER)
+            info.table_size = uint64(automatic_table_capacity) * storage.GetDescriptorSize(info.automatic_type);
         auto make_mapping     = [&](uint32 binding) -> VkDescriptorSetAndBindingMappingEXT& {
             auto& map                           = result.heap_mappings.emplace_back();
             map.sType                           = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT;

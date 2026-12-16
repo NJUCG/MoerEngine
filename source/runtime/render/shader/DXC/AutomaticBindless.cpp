@@ -1,4 +1,5 @@
 #include "AutomaticBindless.h"
+#include "rhi/ShaderResourceIndex.h"
 
 #include <algorithm>
 #include <cctype>

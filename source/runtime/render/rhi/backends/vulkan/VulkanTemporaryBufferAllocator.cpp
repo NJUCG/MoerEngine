@@ -1,4 +1,5 @@
 #include "VulkanTemporaryBufferAllocator.h"
+#include "VulkanDevice.h"
 #include "VulkanRHIResource.h"
 #include "misc/Alignment.h"
 #include "misc/MMemory.h"
@@ -38,7 +39,8 @@ VulkanBufferAllocationInfo BuildTemporaryBufferAllocationInfo(EVulkanInternalBuf
             break;
         }
         case EVulkanInternalBufferUsage::ShaderBuffer: {
-            usage          = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+            usage          = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
             flags          = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
             mem_usage      = VMA_MEMORY_USAGE_AUTO;
             break;
@@ -216,7 +218,19 @@ BufferView VulkanTemporaryBufferAllocator::AllocateShaderBuffer(uint64 size) {
     return {temporary_buffers.back().get(), 0, size, 1u};
 }
 
+BufferView VulkanTemporaryBufferAllocator::AllocateUniformBuffer(uint64 size) {
+    const auto alignment = device.GetCoreProperties().core_1_0.limits.minUniformBufferOffsetAlignment;
+    if (!uniform_allocator)
+        uniform_allocator = std::make_unique<LinearBufferAllocator>(
+            device, EVulkanInternalBufferUsage::ShaderBuffer, small_block_size, 1.5
+        );
+    const auto slice = uniform_allocator->Allocate(size, static_cast<uint32>(alignment));
+    return {slice.buffer, slice.byte_offset, size, 1u};
+}
+
 void VulkanTemporaryBufferAllocator::Reset() {
+    if (uniform_allocator)
+        uniform_allocator->Reset();
     upload_allocator.Reset();
     readback_allocator.Reset();
     temporary_buffers.clear();

@@ -8,6 +8,20 @@
 
 namespace Moer::Render {
 
+constexpr uint32 ResourceTableSet(IndexedResourceKind kind) {
+    switch (kind) {
+        case IndexedResourceKind::ByteAddressBuffer:
+        case IndexedResourceKind::StructuredBuffer:
+            return 5;
+        case IndexedResourceKind::Sampler:
+            return 7;
+        case IndexedResourceKind::AccelerationStructure:
+            return 8;
+        default:
+            return 6;
+    }
+}
+
 struct IndexedShaderArgument {
     uint32              argument;
     uint32              byte_offset;

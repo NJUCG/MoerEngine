@@ -17,6 +17,7 @@ class VulkanDevice;
 class VulkanBuffer;
 class VulkanTexture;
 struct ArrayArguments;
+struct VulkanShaderArguments;
 class VulkanNativeQueryPool;
 struct VulkanResourceBinding;
 
@@ -71,7 +72,9 @@ public:
 
     // Pipeline and shader arguments.
     void BindPipeline(const PipelineHandle& pipeline_handle);
-    void BindShaderArguments(const PipelineHandle& pipeline_handle, const ArrayArguments& arguments);
+    void BindShaderArguments(
+        class VulkanCommandContext& context, const PipelineHandle& pipeline_handle, const ArrayArguments& arguments
+    );
     void SetDescriptorRecordingPlan(std::shared_ptr<const VulkanDescriptorRecordingPlan> plan) {
         descriptor_cursor         = {};
         descriptor_recording_plan = std::move(plan);
@@ -225,12 +228,12 @@ private:
          AllocateDescriptorSet(VkDescriptorSetLayout layout, std::span<const VulkanResourceBinding> bindings);
     void BindPipelineDescriptorSets(
         const class VulkanPipelineState& pipeline,
-        const ArrayArguments&            arguments,
+        const VulkanShaderArguments&            arguments,
         uint64                           resource_byte_offset = 0
     );
     void BindHeapDescriptors(
         const class VulkanPipelineState& pipeline,
-        const ArrayArguments&            arguments,
+        const VulkanShaderArguments&            arguments,
         uint64                           allocation_offset
     );
 };

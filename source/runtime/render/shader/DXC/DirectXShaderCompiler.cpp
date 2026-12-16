@@ -27,6 +27,7 @@
 
 #include "rhi/RHI.h"
 #include "AutomaticBindless.h"
+#include "rhi/ShaderResourceIndex.h"
 #include "DXCUtils.h"
 #include "log/LogSystem.h"
 #include "rhi/RHICommon.h"

@@ -1,3 +1,4 @@
+#include "VulkanAutomaticDescriptors.h"
 #include "VulkanBindlessArray.h"
 #include "VulkanCommandList.h"
 #include "VulkanDevice.h"
@@ -144,7 +145,7 @@ VkDescriptorSet VulkanCommandList::AllocateDescriptorSet(
 
 void VulkanCommandList::BindPipelineDescriptorSets(
     const VulkanPipelineState& pipeline,
-    const ArrayArguments&      arguments,
+    const VulkanShaderArguments&      arguments,
     uint64                     resource_byte_offset
 ) {
     auto& device = command_pool.GetDevice();
@@ -152,7 +153,7 @@ void VulkanCommandList::BindPipelineDescriptorSets(
     // after higher ones can disturb the latter when pipeline layouts change.
     for (const auto& [set_index, set] : pipeline.binding_template->set_bindings) {
         if (pipeline.GetDescriptorMode() == VulkanDescriptorMode::Buffer && !set.push) {
-            const VkDeviceSize byte_offset = set.byte_offset +
+            const VkDeviceSize byte_offset = set.IsAutomatic() ? arguments.GetTable(set_index).byte_offset : set.byte_offset +
                 (std::holds_alternative<VulkanResourceSetBindings>(set.resource_bindings) ?
                      resource_byte_offset : 0);
             vkCmdSetDescriptorBufferOffsetsEXT(
@@ -168,7 +169,7 @@ void VulkanCommandList::BindPipelineDescriptorSets(
         }
         const auto* resources = std::get_if<VulkanResourceSetBindings>(&set.resource_bindings);
         if (!resources) {
-            VkDescriptorSet native_set = std::visit(
+            VkDescriptorSet native_set = set.IsAutomatic() ? arguments.GetTable(set_index).set : std::visit(
                 Overload{
                     [&](const VulkanResourceSetBindings&) -> VkDescriptorSet {
                         return VK_NULL_HANDLE;
@@ -196,8 +197,7 @@ void VulkanCommandList::BindPipelineDescriptorSets(
         }
         Array<DescriptorWrite> records;
         for (const auto& binding : resources->bindings) {
-            if (!binding.descriptor_count || binding.argument_index >= 64 ||
-                !(pipeline.GetActiveArgumentBits() & (uint64(1) << binding.argument_index)))
+            if (!binding.Active(pipeline.GetActiveArgumentBits()))
                 continue;
             const auto& argument = arguments[binding.argument_index];
             auto        add      = [&](uint32 element) -> DescriptorWrite& {
@@ -322,7 +322,7 @@ void VulkanCommandList::BindPipelineDescriptorSets(
 
 void VulkanCommandList::BindHeapDescriptors(
     const VulkanPipelineState& pipeline,
-    const ArrayArguments&      arguments,
+    const VulkanShaderArguments&      arguments,
     uint64                     allocation_offset
 ) {
     auto&       device  = command_pool.GetDevice();
@@ -350,11 +350,14 @@ void VulkanCommandList::BindHeapDescriptors(
         );
     }
     for (const auto& [set_index, set] : binding.set_bindings) {
+        if (set.IsAutomatic()) {
+            store(set.heap_push_offset, static_cast<uint32>(arguments.GetTable(set_index).byte_offset));
+            continue;
+        }
         if (const auto* resources = std::get_if<VulkanResourceSetBindings>(&set.resource_bindings)) {
             store(set.heap_push_offset, static_cast<uint32>(allocation_offset + set.byte_offset));
             for (const auto& resource : resources->bindings) {
-                if (resource.heap_push_offset == UINT32_MAX || resource.argument_index >= 64 ||
-                    !(pipeline.GetActiveArgumentBits() & (uint64(1) << resource.argument_index)))
+                if (resource.heap_push_offset == UINT32_MAX || !resource.Active(pipeline.GetActiveArgumentBits()))
                     continue;
                 const auto& argument = arguments[resource.argument_index];
                 if (resource.descriptor_type == VK_DESCRIPTOR_TYPE_SAMPLER) {

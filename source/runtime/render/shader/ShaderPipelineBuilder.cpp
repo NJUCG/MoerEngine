@@ -2,6 +2,7 @@
 #include "shader/ShaderResourceManager.h"
 
 #include "rhi/ShaderStageUtils.h"
+#include "rhi/RHIDeviceImpl.h"
 
 #include <algorithm>
 #include <span>
@@ -105,13 +106,19 @@ Shader& ShaderManager::ResolvePipelineShader(
     ShaderAsset& asset = std::get<ShaderAsset>(source);
     const auto platform = GetDevice().GetShaderPlatform();
     ApplyShaderConstantLayoutDefines(asset, argument_metadata, platform);
-    if (asset.environment.binding_mode == ShaderBindingMode::AutomaticBindless && platform == SP_VULKAN_SM6) {
-        // Sets 5..7 belong to the explicit table across the *whole* pipeline.
-        // Set 8 remains available for automatic TLAS indices.
-        if (std::ranges::any_of(argument_metadata.GetArguments(), [](const auto& argument) {
-                return argument.cpp_info.type == SDA_BindlessArray;
-            }))
+    if (asset.environment.binding_mode == ShaderBindingMode::AutomaticBindless) {
+        const auto uses = [&](EShaderArgType type) {
+            return std::ranges::any_of(argument_metadata.GetArguments(), [type](const auto& argument) {
+                return argument.cpp_info.type == type;
+            });
+        };
+        if (!GetDevice().GetImpl()->SupportsAutomaticBindless(uses(SDA_TLAS))) {
+            asset.environment.binding_mode = ShaderBindingMode::Ordinary;
+        } else if (platform == SP_VULKAN_SM6 && uses(SDA_BindlessArray)) {
+            // Sets 5..7 belong to the explicit table across the whole pipeline.
+            // Set 8 remains available for automatic TLAS indices.
             asset.environment.SetDefine("MOER_MANUAL_BINDLESS_TABLES", true);
+        }
     }
     return CompileShader(shader_type, std::move(asset));
 }

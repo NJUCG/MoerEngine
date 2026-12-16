@@ -1,4 +1,5 @@
 #include "Core.h"
+#include "AutomaticBindlessReadback.h"
 #include "TessellationGeometryReadback.h"
 #include "config/ConfigManager.h"
 #include "log/LogSystem.h"
@@ -338,6 +339,7 @@ int main(int argc, char** argv) {
         device  = true;
         shaders = true;
         RunDescriptorReadback(pressure);
+        Testing::CheckAutomaticBindlessReadback();
         const auto& device_features = static_cast<VulkanDevice*>(RenderDevice::Get().GetImpl())->GetCoreFeatures();
         const auto& features = device_features.GetCore10Features();
         if (features.tessellationShader && features.geometryShader) {
