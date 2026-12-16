@@ -1,6 +1,8 @@
 #pragma once
 
 #include "misc/Types.h"
+#include "rhi/RHICommandBase.h"
+#include "rhi/RHIResource.h"
 #include "rhi/backends/metal/MetalResource.h"
 
 #include <mutex>
@@ -19,12 +21,36 @@ public:
 
     MetalBindlessArray(id<MTLDevice> device, uint32 capacity);
 
+    uint32 AllocateTexture(const TextureView& view) override {
+        return AllocateSampledTexture(view, Sampler(SF_LINEAR, SAM_REPEAT));
+    }
     uint32 AllocateSampledTexture(const TextureView& view, Sampler sampler) override;
 
     uint32 AllocateBuffer(BufferView view) override;
 
-    void   UnbindTexture(uint32 index) override;
-    void   UnbindBuffer(uint32 index) override;
+    void UnbindTexture(uint32 index) override;
+    void UnbindBuffer(uint32 index) override;
+
+    struct TextureUpdateInfo {
+        TextureRef   texture;
+        Sampler      sampler;
+        EPixelFormat format;
+        uint32       array_idx;
+        uint8        mip_level;
+        uint8        num_mips;
+        uint8        array_layer;
+        uint8        array_count;
+        uint64       array_generation;
+        bool         free;
+    };
+    struct BufferUpdateInfo {
+        BufferRef buffer;
+        uint32    array_idx;
+        uint64    array_generation;
+        bool      free;
+        uint64    byte_offset;
+    };
+    using UpdateCmd = std::variant<TextureUpdateInfo, BufferUpdateInfo>;
 
     // Apply membership only when its ordered update command executes.
     void Apply(const Array<UpdateCmd>& updates);
@@ -40,7 +66,8 @@ public:
 protected:
     UniquePtr<Command> CreateUpdateCommand() override;
 
-    void DiscardUpdateCommand(const Array<UpdateCmd>& updates) override;
+    friend struct MetalBindlessUpdate;
+    void DiscardUpdateCommand(const Array<UpdateCmd>& updates);
 
 private:
     // Desired slots and applied references have different retirement boundaries.
@@ -90,7 +117,48 @@ private:
     // Allocation frontier; mutex_ protects slot state and updates.
     const uint32             capacity_;
     uint32                   next_slot_{1};
-    std::mutex mutex_;
+    std::mutex               mutex_;
+};
+
+struct MetalBindlessUpdate : public Command {
+private:
+    BindlessArrayRef                     array;
+    mutable std::atomic_bool             updates_handed_off{false};
+    Array<MetalBindlessArray::UpdateCmd> update_cmds;
+
+public:
+    MetalBindlessUpdate(BindlessArrayRef owner, Array<MetalBindlessArray::UpdateCmd>&& updates) :
+        Command(EType::UpdateBindlessArray),
+        array(std::move(owner)),
+        update_cmds(std::move(updates)) {}
+
+    ~MetalBindlessUpdate() override {
+        if (array && !updates_handed_off.load(std::memory_order_acquire)) {
+            try {
+                static_cast<MetalBindlessArray*>(array.Get())->DiscardUpdateCommand(update_cmds);
+            } catch (...) {
+                // Destructors must not turn a dropped command list into a
+                // process termination. Backends keep membership ownership
+                // alive independently, so a failed rollback remains safe.
+            }
+        }
+    }
+
+    auto* Handle() const {
+        return array.Get();
+    }
+    EQueueType GetQueueType() const override {
+        return EQueueType::Graphics;
+    }
+    const auto& UpdateCommands() const {
+        return update_cmds;
+    }
+    bool HandOffUpdates() const {
+        bool expected = false;
+        return updates_handed_off.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel, std::memory_order_acquire
+        );
+    }
 };
 
 } // namespace Moer::Render

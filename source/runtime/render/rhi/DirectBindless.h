@@ -1,7 +1,6 @@
 #pragma once
 
 #include "rhi/ShaderResourceIndex.h"
-#include "rhi/RHIDrawCommands.h"
 
 #include <map>
 #include <memory>
@@ -14,15 +13,17 @@ namespace Moer::Render {
 class DirectDescriptorCache;
 
 struct DirectDescriptor {
-    DirectDescriptor(IndexedViewKey key, RHIResource* resource) : key(key), resource(resource) {}
-    DirectDescriptor(const DirectDescriptor&) = delete;
+    DirectDescriptor(IndexedViewKey key, RHIResource* resource) :
+        key(key),
+        resource(resource) {}
+    DirectDescriptor(const DirectDescriptor&)            = delete;
     DirectDescriptor& operator=(const DirectDescriptor&) = delete;
     ~DirectDescriptor();
 
-    IndexedViewKey              key;
-    CountableRef<RHIResource>   resource;
-    uint32                      slot = 0;
-    DirectDescriptorCache*      owner = nullptr;
+    IndexedViewKey            key;
+    CountableRef<RHIResource> resource;
+    uint32                    slot  = 0;
+    DirectDescriptorCache*    owner = nullptr;
 };
 
 using DirectDescriptorRef = std::shared_ptr<const DirectDescriptor>;
@@ -37,14 +38,17 @@ public:
     DirectDescriptorRef Acquire(const TextureView& view, IndexedResourceKind kind) {
         if (!view.texture)
             throw std::invalid_argument("Null bindless texture");
-        return Acquire(IndexedView({.kind = kind}, view), view.texture, [&] { return Create(view, kind); });
+        return Acquire(IndexedView({.kind = kind}, view), view.texture, [&] {
+            return Create(view, kind);
+        });
     }
 
     DirectDescriptorRef Acquire(const BufferView& view) {
         if (!view.buffer || !view.GetByteSize() || view.byte_offset % 4 || view.GetByteSize() % 4)
             throw std::invalid_argument("Invalid bindless byte buffer range");
-        return Acquire(IndexedView({.kind = IndexedResourceKind::ByteAddressBuffer}, view), view.buffer,
-                       [&] { return Create(view); });
+        return Acquire(IndexedView({.kind = IndexedResourceKind::ByteAddressBuffer}, view), view.buffer, [&] {
+            return Create(view);
+        });
     }
 
 private:
@@ -53,14 +57,14 @@ private:
     template<typename CreateSlot>
     DirectDescriptorRef Acquire(IndexedViewKey key, RHIResource* resource, CreateSlot create) {
         std::lock_guard lock(mutex);
-        auto& cached = views[key];
+        auto&           cached = views[key];
         if (auto live = cached.lock())
             return live;
 
-        auto descriptor = std::make_shared<DirectDescriptor>(key, resource);
-        descriptor->slot = create();
+        auto descriptor   = std::make_shared<DirectDescriptor>(key, resource);
+        descriptor->slot  = create();
         descriptor->owner = this;
-        cached = descriptor;
+        cached            = descriptor;
         return descriptor;
     }
 
@@ -75,10 +79,10 @@ private:
     }
 
     virtual uint32 Create(const TextureView& view, IndexedResourceKind kind) = 0;
-    virtual uint32 Create(const BufferView& view) = 0;
-    virtual void Free(IndexedResourceKind kind, uint32 slot) = 0;
+    virtual uint32 Create(const BufferView& view)                            = 0;
+    virtual void   Free(IndexedResourceKind kind, uint32 slot)               = 0;
 
-    std::mutex mutex;
+    std::mutex                                                      mutex;
     std::map<IndexedViewKey, std::weak_ptr<const DirectDescriptor>> views;
 };
 
@@ -102,7 +106,9 @@ inline IndexedResourceKind SampledTextureKind(const TextureView& view) {
 // Different collections may share immutable descriptors on the same device.
 class DirectBindlessArray final : public BindlessArray {
 public:
-    DirectBindlessArray(DirectDescriptorCache& cache, uint32 capacity) : cache(cache), capacity(capacity) {
+    DirectBindlessArray(DirectDescriptorCache& cache, uint32 capacity) :
+        cache(cache),
+        capacity(capacity) {
         if (!capacity)
             throw std::invalid_argument("Empty bindless array");
     }
@@ -121,8 +127,12 @@ public:
         return Register(cache.Acquire(view), false);
     }
 
-    void UnbindTexture(uint32 handle) override { Unregister(TextureIndex(handle), true); }
-    void UnbindBuffer(uint32 handle) override { Unregister(handle, false); }
+    void UnbindTexture(uint32 handle) override {
+        Unregister(TextureIndex(handle), true);
+    }
+    void UnbindBuffer(uint32 handle) override {
+        Unregister(handle, false);
+    }
 
     std::shared_ptr<const BindlessSnapshot> CaptureViews() override {
         std::lock_guard lock(mutex);
@@ -139,13 +149,13 @@ public:
 private:
     struct Entry {
         DirectDescriptorRef view;
-        uint32 registrations = 0;
+        uint32              registrations = 0;
     };
 
     uint32 Register(DirectDescriptorRef view, bool texture) {
         std::lock_guard lock(mutex);
-        const auto slot = view->slot;
-        const auto key = std::pair{texture, slot};
+        const auto      slot = view->slot;
+        const auto      key  = std::pair{texture, slot};
         if (entries.size() >= capacity && !entries.contains(key))
             throw std::runtime_error("Bindless registration capacity exhausted");
         auto& entry = entries[key];
@@ -158,20 +168,18 @@ private:
 
     void Unregister(uint32 slot, bool texture) {
         std::lock_guard lock(mutex);
-        auto it = entries.find({texture, slot});
+        auto            it = entries.find({texture, slot});
         if (it != entries.end() && --it->second.registrations == 0) {
             entries.erase(it);
             snapshot.reset();
         }
     }
 
-    UniquePtr<Command> CreateUpdateCommand() override { return {}; }
-
-    DirectDescriptorCache& cache;
-    const uint32 capacity;
-    std::mutex mutex;
+    DirectDescriptorCache&                   cache;
+    const uint32                             capacity;
+    std::mutex                               mutex;
     std::map<std::pair<bool, uint32>, Entry> entries;
-    std::shared_ptr<const BindlessSnapshot> snapshot;
+    std::shared_ptr<const BindlessSnapshot>  snapshot;
 };
 
 } // namespace Moer::Render

@@ -279,9 +279,15 @@ inline uint32 SamplerIndex(Sampler sampler) {
     return uint32(sampler.filter) + SF_Num * (uint32(sampler.address_mode) + SAM_Num * uint32(sampler.compare_function));
 }
 
-inline constexpr uint32 TextureIndex(uint32 sampled) { return sampled & 0x00ffffffu; }
-inline constexpr uint32 TextureSamplerIndex(uint32 sampled) { return sampled >> 24; }
-inline constexpr uint32 SampledTexture(uint32 texture, uint32 sampler) { return texture | (sampler << 24); }
+inline constexpr uint32 TextureIndex(uint32 sampled) {
+    return sampled & 0x00ffffffu;
+}
+inline constexpr uint32 TextureSamplerIndex(uint32 sampled) {
+    return sampled >> 24;
+}
+inline constexpr uint32 SampledTexture(uint32 texture, uint32 sampler) {
+    return TextureIndex(texture) | (sampler << 24);
+}
 
 class BufferView {
 public:
@@ -684,63 +690,25 @@ struct BindlessSnapshot;
 // the membership they captured, independently of subsequent registrations.
 class RENDER_API BindlessArray : public RHIResource {
 public:
-    struct TextureUpdateInfo {
-        TextureRef   texture;
-        Sampler      sampler;
-        EPixelFormat format;
-        uint32        array_idx;
-        uint32        slot;
-        uint8        mip_level;
-        uint8        num_mips;
-        uint8        array_layer;
-        uint8        array_count;
-        uint64        array_generation;
-        uint64        slot_generation;
-        uint64        command_token;
-        bool         free;
-    };
-
-    struct BufferUpdateInfo {
-        BufferRef    buffer;
-        uint32       array_idx;
-        uint32       slot;
-        EPixelFormat format;
-        uint64       array_generation;
-        uint64       slot_generation;
-        uint64       command_token;
-        bool         free;
-        uint64       byte_offset{0};
-        uint64       byte_size{0};
-    };
-
-    struct InvalidUpdateInfo {
-        uint32 array_idx;
-    };
-
-    using UpdateCmd = std::variant<TextureUpdateInfo, BufferUpdateInfo, InvalidUpdateInfo>;
-
     BindlessArray();
     virtual ~BindlessArray() = default;
 
-    virtual uint32 AllocateTexture(const TextureView& view) {
-        return AllocateSampledTexture(view, Sampler(SF_LINEAR, SAM_REPEAT));
-    }
+    virtual uint32 AllocateTexture(const TextureView& view)                            = 0;
     virtual uint32 AllocateSampledTexture(const TextureView& texture, Sampler sampler) = 0;
-    virtual uint32 AllocateBuffer(BufferView buffer)                             = 0;
+    virtual uint32 AllocateBuffer(BufferView buffer)                                   = 0;
 
     virtual void UnbindTexture(uint32 handle) = 0;
     virtual void UnbindBuffer(uint32 handle)  = 0;
 
-    virtual std::shared_ptr<const BindlessSnapshot> CaptureViews() { return {}; }
+    virtual std::shared_ptr<const BindlessSnapshot> CaptureViews() {
+        return {};
+    }
 
 protected:
     friend class CommandList;
-    friend class UpdateBindlessArrayCmd;
 
-    // Bindless membership changes travel through the command stream. A backend
-    // finalizes or discards each update when submission succeeds or is dropped.
-    virtual UniquePtr<struct Command> CreateUpdateCommand() = 0;
-    virtual void DiscardUpdateCommand(const Array<UpdateCmd>&) {}
+    // Only backends with deferred registration need a command.
+    virtual UniquePtr<struct Command> CreateUpdateCommand();
 };
 
 struct ArrayArgReference {

@@ -8,53 +8,11 @@
 #include "rhi/RHIResource.h"
 #include "shader/ShaderPipeline.h"
 
-#include <array>
-#include <atomic>
-#include <memory>
 #include <string_view>
 #include <utility>
 #include <variant>
 
 namespace Moer::Render {
-
-struct UpdateBindlessArrayCmd : public Command {
-private:
-    BindlessArrayRef                  array;
-    mutable std::atomic_bool          updates_handed_off{false};
-    Array<BindlessArray::UpdateCmd>   update_cmds;
-
-public:
-    UpdateBindlessArrayCmd(BindlessArrayRef owner, Array<BindlessArray::UpdateCmd>&& updates) :
-        Command(EType::UpdateBindlessArray), array(std::move(owner)), update_cmds(std::move(updates)) {}
-
-    ~UpdateBindlessArrayCmd() override {
-        if (array && !updates_handed_off.load(std::memory_order_acquire)) {
-            try {
-                array->DiscardUpdateCommand(update_cmds);
-            } catch (...) {
-                // Destructors must not turn a dropped command list into a
-                // process termination. Backends keep membership ownership
-                // alive independently, so a failed rollback remains safe.
-            }
-        }
-    }
-
-    auto* Handle() const {
-        return array.Get();
-    }
-    EQueueType GetQueueType() const override {
-        return EQueueType::Graphics;
-    }
-    const auto& UpdateCommands() const {
-        return update_cmds;
-    }
-    bool HandOffUpdates() const {
-        bool expected = false;
-        return updates_handed_off.compare_exchange_strong(
-            expected, true, std::memory_order_acq_rel, std::memory_order_acquire
-        );
-    }
-};
 
 using TClearResource = std::variant<BufferView, TextureView>;
 using TClearVar      = std::variant<uint32, float4>;

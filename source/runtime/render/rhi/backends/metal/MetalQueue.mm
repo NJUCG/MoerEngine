@@ -212,7 +212,7 @@ public:
             for (const auto& command : submit.cmds) {
                 if (command->Type() != Command::EType::UpdateBindlessArray)
                     continue;
-                const auto& update = static_cast<const UpdateBindlessArrayCmd&>(*command);
+                const auto& update = static_cast<const MetalBindlessUpdate&>(*command);
                 if (update.HandOffUpdates()) {
                     static_cast<MetalBindlessArray*>(update.Handle())->Apply(update.UpdateCommands());
                 }
@@ -440,7 +440,7 @@ private:
                 continue;
             }
             if (command->Type() == Command::EType::UpdateBindlessArray) {
-                const auto& update = static_cast<const UpdateBindlessArrayCmd&>(*command);
+                const auto& update = static_cast<const MetalBindlessUpdate&>(*command);
                 if (dynamic_cast<MetalBindlessArray*>(update.Handle()) == nullptr) {
                     Unsupported("a foreign bindless array");
                 }
@@ -574,7 +574,7 @@ private:
                         }
                         encoded_work = false;
                     }
-                    const auto& update = static_cast<const UpdateBindlessArrayCmd&>(*command);
+                    const auto& update = static_cast<const MetalBindlessUpdate&>(*command);
                     if (update.HandOffUpdates()) {
                         static_cast<MetalBindlessArray*>(update.Handle())->Apply(update.UpdateCommands());
                     }
