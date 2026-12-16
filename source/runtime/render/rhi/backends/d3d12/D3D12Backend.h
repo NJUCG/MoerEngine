@@ -3,6 +3,7 @@
 #include "D3D12Common.h"
 #include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIPipelineState.h"
+#include "rhi/ShaderResourceIndex.h"
 #include "rhi/RHIThreadOwnership.h"
 #include <D3D12MemAlloc.h>
 #include <condition_variable>
@@ -112,6 +113,7 @@ struct Binding {
         uint32 size;
     };
     Array<ConstantCopy> constant_copies;
+    Array<IndexedShaderArgument> resource_indices;
 };
 
 class Pipeline final : public PipelineState {
@@ -399,6 +401,9 @@ private:
     uint32                                             View(TextureView, ED3D12ShaderVariableType, uint32 index = UINT32_MAX);
     BufferRef                                          Upload(std::span<const byte>, uint64 min_size = 0);
 
+    void   WriteTlasDescriptor(const RaytracingTlasRef& tlas, uint32 slot);
+    uint32 ResolveDescriptor(const IndexedShaderArgument& index, const ArrayArguments& arguments);
+
     // Shader arguments and graphics command encoding.
     void                                               Bind(PipelineHandle, const ArrayArguments&);
     void                                               RenderPass(const RenderPassInfo&);
@@ -418,6 +423,7 @@ private:
     SubmissionPacket&                                            packet;
     ID3D12GraphicsCommandList6*                        list;
     UnorderedMap<Bindless*, D3D12_GPU_VIRTUAL_ADDRESS> bindless_tables;
+    std::map<IndexedViewKey, uint32>                   indexed_views;
     uint32                                             render_view_mask = 0;
 };
 

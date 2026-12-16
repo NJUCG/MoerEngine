@@ -28,10 +28,10 @@ RaytracingAccelerationStructure prev_tlas;
 
 uint Intersect(RaytracingAccelerationStructure scene) {
     RayDesc ray;
-    ray.Origin = float3(0, 0, -1);
+    ray.Origin = float3(0, 0, 0);
     ray.Direction = float3(0, 0, 1);
-    ray.TMin = 0;
-    ray.TMax = 100;
+    ray.TMin = 0.01;
+    ray.TMax = 10;
     RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
     query.TraceRayInline(scene, 0, 0xff, ray);
     while (query.Proceed()) {}

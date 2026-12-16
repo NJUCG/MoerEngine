@@ -99,6 +99,28 @@ uint64 ReflectPipelineBindings(
         ComPtr<ID3D12ShaderReflection> native_reflection;
         if (!shader.shader_param_map)
             throw std::invalid_argument("D3D12 requires DXIL reflection");
+        auto indices = ResolveResourceIndices(*shader.shader_param_map, arguments);
+        if (!indices.empty()) {
+            const auto& block = shader.shader_param_map->reflect_map.at(
+                std::string(ShaderParametersInfoMap::index_block_name)
+            ).GetDxilReflection();
+            for (const auto& index : indices) {
+                if (index.byte_offset + sizeof(uint32) > block.byte_size ||
+                    (index.kind == IndexedResourceKind::StructuredBuffer && !index.structure_stride))
+                    throw std::invalid_argument("Invalid DXIL resource index layout");
+                active |= uint64(1) << index.argument;
+            }
+            Binding binding{};
+            binding.root = static_cast<uint32>(roots.size());
+            binding.constant_size = block.byte_size;
+            binding.resource_indices = std::move(indices);
+            D3D12_ROOT_PARAMETER1 root{};
+            root.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+            root.ShaderVisibility = Visibility(shader.shader_type);
+            root.Descriptor = {block.slot, block.space, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
+            roots.push_back(root);
+            bindings.push_back(std::move(binding));
+        }
         std::set<std::pair<uint32, uint32>> constant_registers;
         for (uint32 arg_index = 0; arg_index < arguments.size(); ++arg_index) {
             const auto&       argument = arguments[arg_index];

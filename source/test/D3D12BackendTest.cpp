@@ -1,3 +1,4 @@
+#include "AutomaticBindlessReadback.h"
 #include "TessellationGeometryReadback.h"
 #include "config/ConfigManager.h"
 #include "rhi/RHI.h"
@@ -460,6 +461,7 @@ void Raytracing() {
     instance.geom        = geometry.Get();
     instance.transform   = Matrix3x4f(float4{1, 0, 0, 0}, float4{0, 1, 0, 0}, float4{0, 0, 1, 0});
     auto        pipeline = ShaderManager::Get().Compute<RayCompute>("test/D3D12Backend.hlsl", "RayMain");
+    auto        indexed  = Moer::Render::Testing::CreateIndexedRayQuery();
     auto        output   = device.CreateBuffer<uint32>("ray hit", 1, EBufferUsageFlags::UNORDERED_ACCESS);
     CommandList commands;
     commands.CopyFrom(Bytes(data), vertices->GetView());
@@ -480,7 +482,13 @@ void Raytracing() {
     auto miss = update.Readback(output->GetView());
     update.Compute(pipeline, output, old_tlas).Dispatch(1);
     auto old_hit = update.Readback(output->GetView());
+    update.Compute(indexed, output, scene->GetTlas(), scene->GetPrevTlas()).Dispatch(1);
+    auto history = update.Readback(output->GetView());
+    update.Compute(indexed, output, scene->GetPrevTlas(), scene->GetTlas()).Dispatch(1);
+    auto reversed = update.Readback(output->GetView());
     Submit(update);
+    Require(Result(history).ReadValue<uint32>() == 2 && Result(reversed).ReadValue<uint32>() == 1,
+            "Automatic TLAS indices were aliased or reused after the arguments changed");
     Require(Result(miss).ReadValue<uint32>() == 0 && Result(old_hit).ReadValue<uint32>() == 1, "TLAS history or instance transform update mismatch");
     for (auto& vertex : data)
         vertex.x += 20;
@@ -622,6 +630,7 @@ int main() {
         RenderDevice::Init(DeviceInitInfo{.rhi_type = ERHIType::D3D12, .name = "D3D12BackendTest"});
         Transfers();
         Compute();
+        Moer::Render::Testing::CheckAutomaticBindlessReadback();
         SubresourcesAndClears();
         Raster();
         Moer::Render::Testing::CheckTessellationGeometryReadback();

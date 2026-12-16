@@ -135,6 +135,72 @@ uint32 Recorder::View(TextureView view, ED3D12ShaderVariableType type, uint32 in
     }
     return index;
 }
+void Recorder::WriteTlasDescriptor(const RaytracingTlasRef& tlas, uint32 slot) {
+    auto* buffer = tlas ? static_cast<GpuBuffer*>(tlas->GetUnderlyingBuffer()) : nullptr;
+    if (!buffer)
+        throw std::invalid_argument("D3D12 TLAS has not been built");
+    D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
+    desc.ViewDimension                            = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+    desc.Shader4ComponentMapping                  = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    desc.RaytracingAccelerationStructure.Location = buffer->Address();
+    context.device->CreateShaderResourceView(nullptr, &desc, context.views->Cpu(slot));
+    packet.resources.emplace_back(buffer);
+}
+
+uint32 Recorder::ResolveDescriptor(const IndexedShaderArgument& index, const ArrayArguments& arguments) {
+    const auto& arg = arguments.args.at(index.argument);
+    if (index.kind == IndexedResourceKind::Sampler)
+        return context.SamplerIndex(std::get<Sampler>(arg));
+
+    const auto cached = [&](const auto& view, auto&& create) {
+        auto [it, inserted] = indexed_views.try_emplace(IndexedView(index, view));
+        if (inserted)
+            it->second = create();
+        return it->second;
+    };
+    if (index.kind == IndexedResourceKind::AccelerationStructure) {
+        const auto& tlas = std::get<RaytracingTlasRef>(arg);
+        return cached(tlas, [&] {
+            const auto slot = Descriptor(*context.views);
+            WriteTlasDescriptor(tlas, slot);
+            return slot;
+        });
+    }
+    using Type = ED3D12ShaderVariableType;
+    using Kind = IndexedResourceKind;
+    // The cached SRV survives state transitions, but every use still needs its read state.
+    if (ResourceArgumentType(index.kind) == SDA_Buffer) {
+        auto buffer = std::get<BufferView>(arg);
+        if (!buffer.buffer)
+            throw std::invalid_argument("Null indexed D3D12 buffer");
+        Transition(*static_cast<GpuBuffer*>(buffer.buffer), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+        return cached(buffer, [&] {
+            if (index.kind == Kind::ByteAddressBuffer)
+                return View(buffer, Type::ByteAddressBuffer);
+            if (buffer.GetByteSize() % index.structure_stride)
+                throw std::invalid_argument("Indexed structured view does not contain whole elements");
+            buffer.num_elements = buffer.GetByteSize() / index.structure_stride;
+            buffer.stride = index.structure_stride;
+            return View(buffer, Type::StructuredBuffer);
+        });
+    }
+    const auto& view = std::get<TextureView>(arg);
+    if (!view.texture)
+        throw std::invalid_argument("Null indexed D3D12 texture");
+    Transition(*static_cast<GpuTexture*>(view.texture), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+               view.mip_level, view.num_mips, view.array_layer, view.num_array);
+    return cached(view, [&] {
+        switch (index.kind) {
+            case Kind::Texture2D: return View(view, Type::Texture2D);
+            case Kind::Texture2DArray: return View(view, Type::Texture2DArray);
+            case Kind::Texture3D: return View(view, Type::Texture3D);
+            case Kind::TextureCube: return View(view, Type::TextureCube);
+            case Kind::TextureCubeArray: return View(view, Type::TextureCubeArray);
+            default: throw std::invalid_argument("Unsupported D3D12 indexed texture");
+        }
+    });
+}
+
 void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
     auto& pipeline = *static_cast<Pipeline*>(handle.GetState());
     list->SetPipelineState(pipeline.state.Get());
@@ -153,8 +219,12 @@ void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
             list->SetGraphicsRootDescriptorTable(root, descriptor);
     };
     for (const auto& binding : pipeline.bindings) {
-        if (binding.constants) {
+        if (binding.constants || !binding.resource_indices.empty()) {
             Array<byte> bytes(binding.constant_size);
+            for (const auto& index : binding.resource_indices) {
+                const auto slot = ResolveDescriptor(index, args);
+                std::memcpy(bytes.data() + index.byte_offset, &slot, sizeof(slot));
+            }
             for (auto copy : binding.constant_copies) {
                 if (copy.source + copy.size > args.constants.size() * sizeof(uint32))
                     throw std::invalid_argument("D3D12 constant upload range mismatch");
@@ -286,15 +356,7 @@ void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
                 for (const auto& view : *views)
                     write(view);
             else if (const auto* tlas = std::get_if<RaytracingTlasRef>(&arg)) {
-                auto* buffer = static_cast<GpuBuffer*>((*tlas)->GetUnderlyingBuffer());
-                if (!buffer)
-                    throw std::invalid_argument("D3D12 TLAS has not been built");
-                D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
-                desc.ViewDimension                            = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
-                desc.Shader4ComponentMapping                  = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                desc.RaytracingAccelerationStructure.Location = buffer->Address();
-                context.device->CreateShaderResourceView(nullptr, &desc, context.views->Cpu(start));
-                packet.resources.emplace_back(buffer);
+                WriteTlasDescriptor(*tlas, start);
                 count = 1;
             } else
                 throw std::invalid_argument("D3D12 reflected argument type mismatch");

@@ -1,0 +1,101 @@
+#pragma once
+
+#include "rhi/RHI.h"
+#include "rhi/RHICommand.h"
+#include "rhi/executor/RHIExecutor.h"
+#include "shader/ShaderResourceManager.h"
+
+#include <array>
+#include <chrono>
+#include <iostream>
+
+namespace Moer::Render::Testing {
+
+class IndexedCompute : public ComputePipeline {
+public:
+    DEFINE_COMPUTE_PIPELINE_CLASS(IndexedCompute);
+    DEFINE_SHADER_BUFFER(result);
+    DEFINE_SHADER_BUFFER(items);
+    DEFINE_SHADER_BUFFER(raw_input);
+    DEFINE_SHADER_TEX(color);
+    DEFINE_SHADER_SAMPLER(filter_sampler);
+    DEFINE_SHADER_ARGS(result, items, raw_input, color, filter_sampler);
+};
+
+class IndexedRayQuery : public ComputePipeline {
+public:
+    DEFINE_COMPUTE_PIPELINE_CLASS(IndexedRayQuery);
+    DEFINE_SHADER_BUFFER(result);
+    DEFINE_SHADER_TLAS(tlas);
+    DEFINE_SHADER_TLAS(prev_tlas);
+    DEFINE_SHADER_ARGS(result, tlas, prev_tlas);
+};
+
+inline IndexedRayQuery CreateIndexedRayQuery() {
+    ShaderAsset asset("test/AutomaticBindless.hlsl", "TraceMain");
+    asset.environment.SetDefine("TEST_TLAS", true);
+    asset.environment.binding_mode = ShaderBindingMode::AutomaticBindless;
+    return ComputeConstructor(RenderDevice::Get(), std::move(asset), ShaderManager::Get()).Build<IndexedRayQuery>();
+}
+
+inline void CheckAutomaticBindlessReadback() {
+    auto&      device   = RenderDevice::Get();
+    const auto pipeline = [&](ShaderBindingMode mode) {
+        ShaderAsset asset("test/AutomaticBindless.hlsl", "ComputeMain");
+        asset.environment.binding_mode = mode;
+        return ComputeConstructor(device, std::move(asset), ShaderManager::Get()).Build<IndexedCompute>();
+    };
+    auto ordinary = pipeline(ShaderBindingMode::Ordinary);
+    auto indexed  = pipeline(ShaderBindingMode::AutomaticBindless);
+    if (!ordinary.handle.IsValid() || !indexed.handle.IsValid() ||
+        indexed.handle.GetState()->GetActiveArgumentBits() != 31)
+        throw std::runtime_error("Invalid automatic bindless pipeline or active arguments");
+
+    constexpr auto usage = EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_SRC |
+                           EBufferUsageFlags::TRANSFER_DST;
+    // One allocation is interpreted both as raw data and as a pair of uint2 elements.
+    auto                        input  = device.CreateBuffer<uint32>("index inputs", 4, usage);
+    auto                        output = device.CreateBuffer<uint32>("index output", 1, usage);
+    auto                        color  = device.CreateTexture(Extent2D(1, 1), PF_R8G8B8A8_UNORM, ETextureUsageFlags::SAMPLED | ETextureUsageFlags::TRANSFER_DST);
+    const std::array<uint32, 4> values{7, 91, 43, 21};
+    const uint32                texel = 0xff00001du;
+    const auto                  bytes = [](const auto& value) {
+        return std::span<const byte>(reinterpret_cast<const byte*>(&value), sizeof(value));
+    };
+
+    using Stage          = ERHIPipelineStageFlags;
+    using Access         = ERHIAccessFlags;
+    using Layout         = ETextureLayout;
+    const auto  initial  = BarrierState::Texture(Stage::PS_NONE, Access::UNDEFINED, Layout::TEXTURE_LAYOUT_UNDEFINED);
+    const auto  transfer = BarrierState::Texture(Stage::PS_TRANSFER, Access::TRANSFER_WRITE, Layout::TEXTURE_LAYOUT_TRANSFER_DST);
+    const auto  sampled  = BarrierState::Texture(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ, Layout::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const auto  read     = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ);
+    const auto  write    = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE);
+    const auto  src      = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ);
+    const auto  dst      = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_WRITE);
+    CommandList commands;
+    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    commands.Barriers({BarrierCreateInfo::Transition(color->GetView(), initial, transfer, ETextureAspectFlags::COLOR)});
+    commands.CopyFrom(bytes(texel), color->GetView());
+    commands.CopyFrom(bytes(values), input->GetView());
+    commands.Barriers({BarrierCreateInfo::Transition(color->GetView(), transfer, sampled, ETextureAspectFlags::COLOR), BarrierCreateInfo::Transition(input->GetView(), dst, read)});
+    const auto run = [&](IndexedCompute& shader) {
+        commands.Compute(shader, output, input, input, color, Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)).Dispatch(1);
+        commands.Barriers({BarrierCreateInfo::Transition(output->GetView(), write, src)});
+        return commands.Readback(output->GetView());
+    };
+    auto reference = run(ordinary);
+    commands.Barriers({BarrierCreateInfo::Transition(output->GetView(), src, write)});
+    auto converted = run(indexed);
+    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    for (auto* future : {&reference, &converted}) {
+        if (!future->Valid() || !future->WaitFor(std::chrono::seconds(10)))
+            throw std::runtime_error("Automatic bindless readback did not complete");
+        auto result = future->Get();
+        if (result.status != ReadbackStatus::Ready || result.ReadValue<uint32>() != 57)
+            throw std::runtime_error("Ordinary and automatic bindless results must both equal 57");
+    }
+    std::cout << "[PASS] Ordinary and automatic texture, sampler, raw and structured buffer reads equal 57\n";
+}
+
+} // namespace Moer::Render::Testing
