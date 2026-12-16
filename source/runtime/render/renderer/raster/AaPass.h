@@ -118,7 +118,6 @@ class AaPass {
 public:
     struct GraphResources {
         RenderGraph::TextureHandle input{};
-        RenderGraph::TextureHandle depth{};
         RenderGraph::TextureHandle aa_output{};
     };
 

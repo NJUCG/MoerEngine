@@ -1467,7 +1467,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                     processing_image,
                     smaa_t2x_phase,
                     {.input     = processing_image_resource,
-                     .depth     = graph_resources.depth,
                      .aa_output = graph_resources.aa_output}
                 );
                 processing_image          = raster_context.textures.aa_output;

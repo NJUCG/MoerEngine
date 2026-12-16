@@ -362,9 +362,12 @@ void CheckBindlessConstants(EShaderPlatform platform) {
     };
     Require(ValidatePipelineConstants(lighting_info, 128) == lighting_metadata.GetConstantByteSize(),
             "Lighting pipeline's user constants changed");
+}
+
+void CheckBilateralResources(EShaderPlatform platform) {
     const auto bilateral_metadata = BilateralConstants::GetArgumentMetadata();
     for (auto mode : {ShaderBindingMode::Ordinary, ShaderBindingMode::AutomaticBindless}) {
-        if (!vulkan && mode == ShaderBindingMode::AutomaticBindless)
+        if (platform == SP_METAL_MSL && mode == ShaderBindingMode::AutomaticBindless)
             continue;
         const auto bilateral = CompileBindlessTest(
             bilateral_metadata, platform, ST_FRAGMENT, "main", false, false,
@@ -416,9 +419,14 @@ int main() {
         CheckMetadataOwnership();
         CheckReflection(SP_VULKAN_SM6);
         CheckBindlessConstants(SP_VULKAN_SM6);
+        CheckBilateralResources(SP_VULKAN_SM6);
+#if defined(_WIN32)
+        CheckBilateralResources(SP_WIN_D3D_SM6);
+#endif
 #if defined(__APPLE__)
         CheckReflection(SP_METAL_MSL);
         CheckBindlessConstants(SP_METAL_MSL);
+        CheckBilateralResources(SP_METAL_MSL);
 #endif
         std::cout << "Shader constant packing, reflection and validation: success\n";
     } catch (const std::exception& error) {

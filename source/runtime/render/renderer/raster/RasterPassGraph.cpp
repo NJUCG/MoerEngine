@@ -855,9 +855,6 @@ void AaPass::AddToGraph(
             builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Graphics)
                 .Read(resources.input, State::Sampled)
                 .Write(texture_1, State::ColorAttachment);
-            if (temporal) {
-                builder.Read(resources.depth, State::Sampled);
-            }
         },
         [this, prepared](CommandList& commands) {
             RecordEdgesOrLuma(commands, prepared.Get());
@@ -889,10 +886,11 @@ void AaPass::AddToGraph(
         "AA.Blend",
         [=](RenderGraph::PassBuilder& builder) {
             builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Graphics)
-                .Read(texture_1, State::Sampled)
                 .Write(blend_output, State::ColorAttachment);
             if (smaa) {
                 builder.Read(resources.input, State::Sampled).Read(texture_2, State::Sampled);
+            } else {
+                builder.Read(texture_1, State::Sampled);
             }
         },
         [this, prepared](CommandList& commands) {
@@ -909,7 +907,6 @@ void AaPass::AddToGraph(
                 builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Graphics)
                     .Read(blend_output, State::Sampled)
                     .Read(previous, State::Sampled)
-                    .Read(texture_1, State::Sampled)
                     .Write(resources.aa_output, State::ColorAttachment);
             },
             [this, prepared](CommandList& commands) {
