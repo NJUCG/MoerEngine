@@ -869,8 +869,8 @@ void AaPass::AddToGraph(
     RenderGraph::TextureHandle texture_2{};
     if (smaa) {
         texture_2 = import("AA.weights", context.textures.aa_texture_2);
-        const auto area = import("AA.area", smaa_area_tex);
-        const auto search = import("AA.search", smaa_search_tex);
+        const auto area = ImportRasterTexture(graph, "AA.area", smaa_area_tex.Get());
+        const auto search = ImportRasterTexture(graph, "AA.search", smaa_search_tex.Get());
         graph.AddRecordPass(
             "AA.Weights",
             [=](RenderGraph::PassBuilder& builder) {
@@ -903,7 +903,7 @@ void AaPass::AddToGraph(
         RenderGraph::PassRecordPolicy::ParallelAllowed
     );
     if (temporal) {
-        // An invalid history samples the current output, exactly as Prepare's shader handle does.
+        // An invalid history samples the current output, matching Prepare's previous_color.
         const auto previous = history_valid ? import("AA.previous", *aa_texture_34[smaa_phase ^ 1u]) : blend_output;
         graph.AddRecordPass(
             "AA.Resolve",

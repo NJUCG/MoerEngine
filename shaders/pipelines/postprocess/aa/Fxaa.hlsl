@@ -4,22 +4,23 @@
   *            & https://zhuanlan.zhihu.com/p/431384101
   */
 
-#include "core/common/Bindless.hlsl"
+#include "shared/ShaderConstants.h"
 #include "core/common/Common.hlsl"
-DECLARE_BINDLESS_RESOURCES()
 #include "shared/raster/ShaderParameters.h"
 
 static const float fxaa_contrast_threshold = 0.025;
 static const uint  fxaa_search_limit       = 8;
 
-DEFINE_SHADER_CONSTANT(Moer::FxaaPipelineBindlessParam, param)
+Texture2D<float4> source_tex;
+SamplerState source_sampler;
+DEFINE_SHADER_CONSTANT(Moer::FxaaPipelineParam, param)
 
 float get_luminance(float2 uv) {
-    return TextureHandle(moer_constants.param.input_image).Sample2D<float4>(uv).a;
+    return source_tex.Sample(source_sampler, uv).a;
 }
 
 float3 get_color(float2 uv) {
-    return TextureHandle(moer_constants.param.input_image).Sample2D<float4>(uv).rgb;
+    return source_tex.Sample(source_sampler, uv).rgb;
 }
 
 float SearchFxaaEdge(
@@ -147,7 +148,7 @@ float3 fxaa(float2 uv, float3 color, float M) {
 
 float4 main(float2 in_uv : TEXCOORD0) : SV_TARGET {
 
-    float4 input_image = TextureHandle(moer_constants.param.input_image).Sample2D<float4>(in_uv);
+    float4 input_image = source_tex.Sample(source_sampler, in_uv);
     float3 color       = input_image.rgb;
     float  M           = input_image.a; // luminance
 

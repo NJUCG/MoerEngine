@@ -3,7 +3,7 @@
 #include "core/math/STL.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-MOER_PUSH_CONSTANT ConstantBuffer<Moer::TonemappingPipelineBindlessParam> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::TonemappingPipelineParam> param;
 
 Texture2D      input_image;
 RWStructuredBuffer<uint> histogram;

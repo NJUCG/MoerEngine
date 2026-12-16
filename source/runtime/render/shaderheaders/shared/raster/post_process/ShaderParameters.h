@@ -91,15 +91,12 @@ struct AoCompositeParam {
     uint   is_half_resolution;
 };
 
-struct BilateralFilterDenoiserPipelineBindlessParam {
+struct BilateralFilterDenoiserPipelineParam {
     float2 inv_resolution;
     float  spatial_sigma_square;
     float  range_sigma_square;
 
     uint kernel_radius;
-    uint input_image;
-    uint padding0;
-    uint padding1;
 };
 
 struct SsrPipelineParam {
@@ -120,38 +117,21 @@ struct SsrPipelineParam {
     uint  ssr_is_force_ground_enable_ssr;
 };
 
-struct SmaaSharedPipelineBindlessParam {
+struct SmaaSharedPipelineParam {
     float4x4 clip2world;
     float4x4 clip2prev_clip; // = previous_view_projection * current_inverse_view_projection
     float4   rt_metrics;     // float4(inv_resolution.xy, resolution.xy)
     uint     aa_mode;
-    uint     color_tex; // initial input image
-    uint     depth_tex; // depth gbuffer
-    uint     search_tex;
-    uint     area_tex;
-    uint     edges_tex;
-    uint     blend_tex;
-    uint     current_color_tex;  // current output image (without temporal AA)
-    uint     previous_color_tex; // previous output image (without temporal AA)
     uint     frame_index;
-    uint     point_sampler;
-    uint     linear_sampler;
-    uint     padding[3];
 };
 
-struct FxaaPrecomputePipelineBindlessParam {
-    uint input_image;
-};
-
-struct FxaaPipelineBindlessParam {
-    uint   input_image;
+struct FxaaPipelineParam {
     uint   fxaa_mode;
     float2 resolution;
     float2 inv_resolution;
 };
 
-struct UpsamplePipelineBindlessParam {
-    uint input_image;
+struct UpsamplePipelineParam {
     uint outSize;
     uint inSize;
     uint upsample_mode;
@@ -189,7 +169,7 @@ struct AutoExposureParam {
     uint padding;
 };
 
-struct TonemappingPipelineBindlessParam {
+struct TonemappingPipelineParam {
     AutoExposureParam ae;
 
     uint2  resolution;

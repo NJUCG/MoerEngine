@@ -3,7 +3,7 @@
 #include "core/math/Math.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-MOER_PUSH_CONSTANT ConstantBuffer<Moer::TonemappingPipelineBindlessParam> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::TonemappingPipelineParam> param;
 
 StructuredBuffer<uint> histogram;
 RWBuffer<uint> exposure;

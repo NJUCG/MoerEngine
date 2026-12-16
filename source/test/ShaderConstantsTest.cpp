@@ -56,9 +56,11 @@ public:
 class BilateralConstants : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(BilateralConstants);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(BilateralFilterDenoiserPipelineBindlessParam, param);
-    DEFINE_SHADER_ARGS(bdls, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(source_tex);
+    DEFINE_SHADER_SAMPLER(source_sampler);
+    DEFINE_SHADER_CONSTANT(BilateralFilterDenoiserPipelineParam, param);
+    DEFINE_SHADER_ARGS(source_tex, source_sampler, param);
 };
 class MixedConstants : public ComputePipeline {
 public:
@@ -275,12 +277,14 @@ void CheckReflection(EShaderPlatform platform) {
 ShaderCompilerOutput CompileBindlessTest(
     const PipelineArgumentMetadata& metadata, EShaderPlatform platform,
     EShaderType stage, const char* entry, bool single = false, bool without_constants = false,
-    const char* source = "test/ShaderBindlessConstants.hlsl"
+    const char* source = "test/ShaderBindlessConstants.hlsl",
+    ShaderBindingMode mode = ShaderBindingMode::Ordinary
 ) {
     ShaderCompilerInput input{};
     input.target_info = {stage, platform};
     input.entry_point = entry;
     input.relative_source_file_path = source;
+    input.environment.binding_mode = mode;
     input.shader_name = entry;
     input.environment.SetDefine("MOER_TEST_SINGLE_CONSTANT", uint32(single));
     input.environment.SetDefine("MOER_TEST_NO_CONSTANTS", uint32(without_constants));
@@ -359,14 +363,25 @@ void CheckBindlessConstants(EShaderPlatform platform) {
     Require(ValidatePipelineConstants(lighting_info, 128) == lighting_metadata.GetConstantByteSize(),
             "Lighting pipeline's user constants changed");
     const auto bilateral_metadata = BilateralConstants::GetArgumentMetadata();
-    const auto bilateral = CompileBindlessTest(
-        bilateral_metadata, platform, ST_FRAGMENT, "main", false, false,
-        "pipelines/postprocess/denoise/BilateralFilterDenoiser.hlsl"
-    );
-    const auto* bilateral_bindings = bilateral.parameter_map.reflect_map.at(std::string(ReflectParamInfo::bdls_name))
-        .GetSpirvReflection().TryGetBindlessArray();
-    Require(bilateral_bindings && bilateral_bindings->image && bilateral_bindings->sampler,
-            "Bilateral filter lost its bindless resources");
+    for (auto mode : {ShaderBindingMode::Ordinary, ShaderBindingMode::AutomaticBindless}) {
+        if (!vulkan && mode == ShaderBindingMode::AutomaticBindless)
+            continue;
+        const auto bilateral = CompileBindlessTest(
+            bilateral_metadata, platform, ST_FRAGMENT, "main", false, false,
+            "pipelines/postprocess/denoise/BilateralFilterDenoiser.hlsl", mode
+        );
+        const auto& map = bilateral.parameter_map;
+        Require(!map.reflect_map.contains(std::string(ReflectParamInfo::bdls_name)),
+                "Bilateral filter still requires a manual descriptor table");
+        if (mode == ShaderBindingMode::Ordinary) {
+            Require(map.reflect_map.contains("source_tex") && map.reflect_map.contains("source_sampler"),
+                    "Bilateral filter lost its named resources");
+        } else {
+            Require(map.resource_indices.size() == 2 && map.resource_indices[0].name == "source_tex" &&
+                    map.resource_indices[1].name == "source_sampler",
+                    "Bilateral filter indices do not match the declared texture and sampler");
+        }
+    }
 }
 
 void CheckLightSamplingRanges() {

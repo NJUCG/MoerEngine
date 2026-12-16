@@ -15,9 +15,11 @@ namespace Moer::Render::Raster {
 class BilateralFilterDenoiserPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(BilateralFilterDenoiserPipeline);
-    DEFINE_SHADER_CONSTANT(BilateralFilterDenoiserPipelineBindlessParam, param);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_ARGS(bdls, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(source_tex);
+    DEFINE_SHADER_SAMPLER(source_sampler);
+    DEFINE_SHADER_CONSTANT(BilateralFilterDenoiserPipelineParam, param);
+    DEFINE_SHADER_ARGS(source_tex, source_sampler, param);
 };
 
 /** 启用双边滤波降噪时，过滤 TensorRT 输出并写入专用降噪目标。 */
@@ -30,8 +32,7 @@ public:
 
     struct RecordParameters {
         bool                                           enabled{false};
-        BilateralFilterDenoiserPipelineBindlessParam   shader{};
-        BindlessArrayRef                               bindless{};
+        BilateralFilterDenoiserPipelineParam   shader{};
         TextureWithHandle                              input{};
         TextureWithHandle                              output{};
     };
@@ -57,7 +58,6 @@ public:
     ) const {
         RecordParameters parameters{};
         parameters.enabled  = raster_config.denoiser_mode != EDenoiserMode::NONE;
-        parameters.bindless = context.bdls;
         parameters.input    = std::move(input_image);
         parameters.output   = parameters.enabled ? output_image : parameters.input;
         if (!parameters.enabled) {
@@ -70,7 +70,6 @@ public:
             raster_config.denoiser_bfd_spatial_sigma_square;
         parameters.shader.range_sigma_square =
             raster_config.denoiser_bfd_range_sigma_square;
-        parameters.shader.input_image = parameters.input.hdl;
         return parameters;
     }
 
@@ -78,7 +77,7 @@ public:
         if (!parameters.enabled) {
             return;
         }
-        cmd_list.Gfx(pipeline, parameters.bindless, parameters.shader)
+        cmd_list.Gfx(pipeline, parameters.input.tex, Sampler(SF_LINEAR, SAM_REPEAT), parameters.shader)
             .Draw(
                 "BilateralFilterDenoiser Pass",
                 parameters.output.GetRect2D(),

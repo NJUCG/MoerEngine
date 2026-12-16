@@ -1,15 +1,16 @@
-#include "core/common/Bindless.hlsl"
+#include "shared/ShaderConstants.h"
 #include "core/common/Common.hlsl"
-DECLARE_BINDLESS_RESOURCES()
 #include "shared/raster/ShaderParameters.h"
 
-DEFINE_SHADER_CONSTANT(Moer::BilateralFilterDenoiserPipelineBindlessParam, param)
+Texture2D<float4> source_tex;
+SamplerState source_sampler;
+DEFINE_SHADER_CONSTANT(Moer::BilateralFilterDenoiserPipelineParam, param)
 
 static const float3 LUMINANCE_WEIGHT = float3(0.299, 0.587, 0.114);
 
 // 双边滤波
 float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
-    float3 color = TextureHandle(moer_constants.param.input_image).Sample2D<float4>(uv).rgb;
+    float3 color = source_tex.Sample(source_sampler, uv).rgb;
     float  centerLuminance = dot(color, LUMINANCE_WEIGHT);
 
     float3 finalColor = float3(0.0f, 0.0f, 0.0f);
@@ -23,7 +24,7 @@ float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
             float2 uv1 = uv + float2(x, y) * moer_constants.param.inv_resolution;
             if (uv1.x < 0.0 || uv1.x > 1.0 || uv1.y < 0.0 || uv1.y > 1.0) continue;
 
-            float3 sampleColor = TextureHandle(moer_constants.param.input_image).Sample2D<float3>(uv1);
+            float3 sampleColor = source_tex.Sample(source_sampler, uv1).rgb;
             float  sampleLuminance = dot(sampleColor, LUMINANCE_WEIGHT);
 
             // 空间域权�?(高斯分布)

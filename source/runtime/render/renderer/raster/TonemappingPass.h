@@ -14,7 +14,7 @@ class TonemappingHistogramPipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(TonemappingHistogramPipeline);
 
-    DEFINE_SHADER_CONSTANT(TonemappingPipelineBindlessParam, param);
+    DEFINE_SHADER_CONSTANT(TonemappingPipelineParam, param);
     DEFINE_SHADER_TEX(input_image);  // input
     DEFINE_SHADER_BUFFER(histogram); // output
 
@@ -25,7 +25,7 @@ class TonemappingExposurePipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(TonemappingExposurePipeline);
 
-    DEFINE_SHADER_CONSTANT(TonemappingPipelineBindlessParam, param);
+    DEFINE_SHADER_CONSTANT(TonemappingPipelineParam, param);
     DEFINE_SHADER_BUFFER(histogram); // input
     DEFINE_SHADER_BUFFER(exposure);  // output
 
@@ -36,7 +36,7 @@ class TonemappingPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(TonemappingPipeline);
 
-    DEFINE_SHADER_CONSTANT(TonemappingPipelineBindlessParam, param);
+    DEFINE_SHADER_CONSTANT(TonemappingPipelineParam, param);
     DEFINE_SHADER_TEX(input_image); // input
     DEFINE_SHADER_BUFFER(exposure); // input
     DEFINE_SHADER_BUFFER(histogram);
@@ -60,7 +60,7 @@ public:
     };
 
     struct RecordParameters {
-        TonemappingPipelineBindlessParam shader{};
+        TonemappingPipelineParam shader{};
         TextureWithHandle                input{}, output{};
         BufferRef                        exposure{};
         uint3                            histogram_groups{};

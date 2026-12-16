@@ -199,10 +199,17 @@ public:
 class AoCompositeRegressionPipeline final : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(AoCompositeRegressionPipeline);
-    DEFINE_SHADER_CONSTANT(AoCompositeParam, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(ao_tex);
+    DEFINE_SHADER_TEX(color_tex);
+    DEFINE_SHADER_TEX(depth_tex);
+    DEFINE_SHADER_TEX(normal_tex);
+    DEFINE_SHADER_TEX(indirect_tex);
     DEFINE_SHADER_TEX(rw_output);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_ARGS(param, rw_output, bdls);
+    DEFINE_SHADER_SAMPLER(ao_sampler);
+    DEFINE_SHADER_SAMPLER(color_sampler);
+    DEFINE_SHADER_CONSTANT(AoCompositeParam, param);
+    DEFINE_SHADER_ARGS(ao_tex, color_tex, depth_tex, normal_tex, indirect_tex, rw_output, ao_sampler, color_sampler, param);
 };
 
 struct CompiledBindlessParameters {
@@ -2395,7 +2402,6 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
             auto indirect = device.CreateTexture("ao_indirect", Extent3D(ao_width, ao_height, 1), PF_R32G32B32A32_SFLOAT, sampled_usage);
             auto output = device.CreateTexture("ao_composite", Extent3D(width, height, 1), PF_R32G32B32A32_SFLOAT,
                 ETextureUsageFlags::UNORDERED_ACCESS | ETextureUsageFlags::TRANSFER_SRC);
-            auto table = device.CreateBindlessArray();
             const Sampler sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE);
             AoCompositeParam params{};
             params.full_resolution = float2(width, height);
@@ -2403,16 +2409,6 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
             params.ao_resolution = float2(ao_width, ao_height);
             params.ao_mode = test.mode;
             params.is_half_resolution = half_resolution;
-            params.color_tex = table->AllocateSampledTexture(color->GetView(), sampler);
-            params.ao_tex = table->AllocateSampledTexture(ao->GetView(), sampler);
-            params.indirect_tex = table->AllocateSampledTexture(indirect->GetView(), sampler);
-            params.depth_tex = table->AllocateSampledTexture(depth->GetView(), sampler);
-            params.normal_tex = table->AllocateSampledTexture(normal->GetView(), sampler);
-            CommandList publish;
-            publish.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-            publish.UpdateBindlessArray(table);
-            RHIExecutor::Get().Submit(EQueueType::Graphics, publish.Submit(), ERHIExecSubmitFlags::FlushGPU);
-            RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
             RenderGraph graph("AoCompositeRgbRegression");
             const auto color_handle = graph.ImportTexture("Color", color, {});
@@ -2452,7 +2448,10 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
                     }
                     builder.Write(output_handle, RenderGraph::TextureAccessType::Storage);
                 },
-                [&](CommandList& commands) { commands.Compute(pipeline, params, output, table).Dispatch(uint3(1, 1, 1)); },
+                [&](CommandList& commands) {
+                    commands.Compute(pipeline, ao, color, depth, normal, indirect, output, sampler, sampler, params)
+                        .Dispatch(uint3(1, 1, 1));
+                },
                 RenderGraph::PassRecordPolicy::ParallelAllowed
             );
             ReadbackFuture readback;

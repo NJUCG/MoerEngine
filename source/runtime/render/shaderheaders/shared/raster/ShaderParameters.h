@@ -26,7 +26,6 @@
 #include "shaderheaders/shared/raster/tessellated_surface/ShaderParameters.h"
 #include "shaderheaders/shared/scene/SharedSceneStruct.h"
 
-namespace Moer::Render {
 #else
 #define CONST const
 #include "shared/raster/ShaderParametersUtils.h"
@@ -39,24 +38,6 @@ namespace Moer::Render {
 #include "shared/raster/tessellated_surface/ShaderParameters.h"
 #include "shared/scene/SharedSceneStruct.h"
 
-namespace Moer {
-#endif
-
-// MARK: Main Content Begin
-
-struct CopyPassBindlessParam {
-    uint input_image;
-    uint padding0;
-    uint padding1;
-    uint padding2;
-};
-
-// MARK: Main Content End
-
-#ifdef __cplusplus
-}
-#else
-}
 #endif
 #undef CONST
 

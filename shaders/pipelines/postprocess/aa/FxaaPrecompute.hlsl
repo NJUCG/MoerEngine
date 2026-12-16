@@ -6,15 +6,13 @@
   *       In current implementation, luminance per pixel will be computed multiple times (10x or more!)
   */
 
-#include "core/common/Bindless.hlsl"
 #include "core/common/Common.hlsl"
-DECLARE_BINDLESS_RESOURCES()
-#include "shared/raster/ShaderParameters.h"
 
-DEFINE_SHADER_CONSTANT(Moer::FxaaPrecomputePipelineBindlessParam, param)
+Texture2D<float4> source_tex;
+SamplerState source_sampler;
 
 float4 main(float2 in_uv : TEXCOORD0) : SV_TARGET {
-    float3 color = TextureHandle(moer_constants.param.input_image).Sample2D<float3>(in_uv);
+    float3 color = source_tex.Sample(source_sampler, in_uv).rgb;
 
     float luminance = color.r * 0.213 + color.g * 0.715 + color.b * 0.072;
 
