@@ -31,14 +31,15 @@ bool VulkanAutomaticDescriptors::Reserve(
             if (mode == VulkanDescriptorMode::Heap || !table.pages.empty())
                 continue;
         } else {
-            // A draw fits in half a page. Even in a different recording order
-            // we can only abandon a page after filling at least half of it.
-            if (binding.indexed_argument_count > automatic_table_capacity / 2)
+            // Prepare and replay visit the commands in submission order. Count every
+            // argument as a new slot. Reusing a view can only delay a page change.
+            if (binding.indexed_argument_count > automatic_table_capacity)
                 return false;
-            table.requested += binding.indexed_argument_count;
-            if (table.requested <= (table.pages.size() + 1) * (automatic_table_capacity / 2) &&
-                !table.pages.empty())
+            if (binding.indexed_argument_count <= table.remaining) {
+                table.remaining -= binding.indexed_argument_count;
                 continue;
+            }
+            table.remaining = automatic_table_capacity - binding.indexed_argument_count;
         }
         auto& page = table.pages.emplace_back();
         if (mode != VulkanDescriptorMode::Sets) {
@@ -156,9 +157,8 @@ void VulkanAutomaticDescriptors::Bind(
     VulkanShaderArguments&          arguments,
     VulkanTemporaryBufferAllocator& uploads
 ) {
-    std::lock_guard lock(mutex);
-    const auto      mode     = pipeline.GetDescriptorMode();
-    const auto&     bindings = *pipeline.binding_template;
+    const auto  mode     = pipeline.GetDescriptorMode();
+    const auto& bindings = *pipeline.binding_template;
     for (const auto& [set, binding] : bindings.set_bindings) {
         if (!binding.IsAutomatic())
             continue;

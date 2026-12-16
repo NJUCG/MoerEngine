@@ -29,6 +29,11 @@ void ComputeMain() {
     result[0] = red + raw_input.Load(0) + items[1].extra;
 }
 
+[numthreads(1, 1, 1)]
+void PageMain() {
+    result[0] = raw_input.Load(0);
+}
+
 #if TEST_TLAS
 RaytracingAccelerationStructure tlas;
 RaytracingAccelerationStructure prev_tlas;

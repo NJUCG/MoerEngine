@@ -32,8 +32,8 @@ struct VulkanShaderArguments {
     }
 };
 
-// One owner per submission. All storage is reserved before recording can
-// mutate native state. Only previously unused slots are written during replay.
+// One command context replays a submission in order. Reserve table pages
+// before native recording and only write unused slots during playback.
 class VulkanAutomaticDescriptors {
 public:
     explicit VulkanAutomaticDescriptors(VulkanDevice& device);
@@ -46,7 +46,7 @@ private:
     struct Table {
         std::vector<VulkanShaderArguments::Table>  pages;
         uint32                                     current_page = 0;
-        uint32                                     requested    = 0;
+        uint32                                     remaining    = 0;
         std::map<IndexedViewKey, uint32>           views;
         std::array<bool, automatic_table_capacity> samplers{};
     };
@@ -56,7 +56,6 @@ private:
 
     VulkanDevice& device;
 
-    std::mutex                    mutex;
     std::array<Table, 4>          buffered;
     std::array<Table, 4>          sets;
     std::vector<VkDescriptorPool> pools;

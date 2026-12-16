@@ -7,6 +7,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <iostream>
 
 namespace Moer::Render::Testing {
@@ -20,6 +21,15 @@ public:
     DEFINE_SHADER_TEX(color);
     DEFINE_SHADER_SAMPLER(filter_sampler);
     DEFINE_SHADER_ARGS(result, items, raw_input, color, filter_sampler);
+};
+
+class IndexedSlices : public ComputePipeline {
+public:
+    DEFINE_COMPUTE_PIPELINE_CLASS(IndexedSlices);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_BUFFER(raw_input);
+    DEFINE_SHADER_BUFFER(result);
+    DEFINE_SHADER_ARGS(raw_input, result);
 };
 
 class IndexedGraphics : public RasterPipeline {
@@ -104,6 +114,51 @@ inline void CheckAutomaticBindlessReadback() {
             throw std::runtime_error("Ordinary and automatic bindless results must both equal 57");
     }
     std::cout << "[PASS] Ordinary and automatic texture, sampler, raw and structured buffer reads equal 57\n";
+}
+
+inline void CheckIndexedSlices() {
+    constexpr uint32 count    = 273;
+    constexpr uint32 stride   = 256; // Also satisfies Vulkan storage-buffer offset alignment.
+    constexpr uint32 words    = stride / sizeof(uint32);
+    auto&            device   = RenderDevice::Get();
+    auto             pipeline = ShaderManager::Get().Compute<IndexedSlices>("test/AutomaticBindless.hlsl", "PageMain");
+    constexpr auto   usage    = EBufferUsageFlags::UNORDERED_ACCESS;
+    auto             input    = device.CreateBuffer<uint32>("source slices", count * words, usage | EBufferUsageFlags::TRANSFER_DST);
+    auto             output   = device.CreateBuffer<uint32>("destination slices", count * words, usage | EBufferUsageFlags::TRANSFER_SRC);
+    Array<uint32>    values(count * words);
+    for (uint32 i = 0; i < count; ++i)
+        values[i * words] = 1000 + i;
+
+    CommandList commands;
+    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(values.data()), count * stride), input->GetView());
+    using Stage  = ERHIPipelineStageFlags;
+    using Access = ERHIAccessFlags;
+    commands.Barriers({BarrierCreateInfo::Transition(
+        input->GetView(), BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_WRITE), BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ)
+    )});
+    for (uint32 i = 0; i < count; ++i) {
+        const auto src = input->GetView(i * stride, sizeof(uint32));
+        const auto dst = output->GetView(i * stride, sizeof(uint32));
+        commands.Compute(pipeline, src, dst).Dispatch(1);
+    }
+    commands.Barriers({BarrierCreateInfo::Transition(
+        output->GetView(), BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE), BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ)
+    )});
+    auto future = commands.Readback(output->GetView());
+    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    if (!future.Valid() || !future.WaitFor(std::chrono::seconds(10)))
+        throw std::runtime_error("Indexed slice readback did not complete");
+    const auto result = future.Get();
+    if (result.status != ReadbackStatus::Ready || result.ByteSize() < count * stride)
+        throw std::runtime_error("Indexed slice readback failed");
+    for (uint32 i = 0; i < count; ++i) {
+        uint32 word;
+        std::memcpy(&word, result.Bytes().data() + i * stride, sizeof(word));
+        if (word != values[i * words])
+            throw std::runtime_error("Indexed slice changed after table rollover: " + std::to_string(i));
+    }
+    std::cout << "[PASS] 273 indexed buffer slices retained their own data\n";
 }
 
 inline void CheckIndexedGraphicsReadback() {

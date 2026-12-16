@@ -420,6 +420,7 @@ int main(int argc, char** argv) {
         RunDescriptorReadback(pressure);
         Testing::CheckAutomaticBindlessReadback();
         Testing::CheckIndexedGraphicsReadback();
+        Testing::CheckIndexedSlices();
         CheckIndexedTlasReadback();
         const auto& device_features = static_cast<VulkanDevice*>(RenderDevice::Get().GetImpl())->GetCoreFeatures();
         const auto& features = device_features.GetCore10Features();
