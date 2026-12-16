@@ -626,9 +626,12 @@ void AoPass::AddToGraph(
     );
     const bool ray_query = ui_config.ao_mode == EAoMode::RTAO || ui_config.ao_mode == EAoMode::RTAO_AO_ONLY;
     const bool ssdo = ui_config.ao_mode == EAoMode::SSDO || ui_config.ao_mode == EAoMode::SSDO_AO_ONLY;
+    const auto noise = ray_query ?
+        ImportRasterTexture(graph, "RTAO.noise", context.textures.noise_tex.tex.Get()) :
+        RenderGraph::TextureHandle{};
     graph.AddRecordPass(
         "AmbientOcclusion",
-        [resources, ray_query, ssdo](RenderGraph::PassBuilder& builder) {
+        [resources, ray_query, ssdo, noise](RenderGraph::PassBuilder& builder) {
             builder
                 .ExecuteOn(
                     RenderGraph::QueueRole::Graphics,
@@ -636,7 +639,6 @@ void AoPass::AddToGraph(
                 )
                 .Read(resources.normal, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.depth, RenderGraph::TextureAccessType::Sampled)
-                .Read(resources.lighting_output, RenderGraph::TextureAccessType::Sampled)
                 .Write(
                     resources.ao_only,
                     ray_query ? RenderGraph::TextureAccessType::Storage :
@@ -649,9 +651,11 @@ void AoPass::AddToGraph(
                 )
                 .Read(resources.motion_vector_data, RenderGraph::BufferAccessType::ShaderRead);
             if (ssdo) {
+                builder.Read(resources.lighting_output, RenderGraph::TextureAccessType::Sampled);
                 builder.Write(resources.indirect, RenderGraph::TextureAccessType::ColorAttachment);
             }
             if (ray_query) {
+                builder.Read(noise, RenderGraph::TextureAccessType::Sampled);
                 builder.Write(resources.geometry, RenderGraph::TextureAccessType::Storage);
             }
         },
@@ -720,8 +724,8 @@ void RtaoDenoiserPass::AddToGraph(
     auto prepared = graph.AddSetupPass(
         "RtaoDenoise.Prepare",
         uint8{0},
-        [this, &context, &ui_config, &camera, frame](const uint8&) {
-            return Prepare(context, ui_config, camera, frame);
+        [this, &ui_config, &camera, frame](const uint8&) {
+            return Prepare(ui_config, camera, frame);
         }
     );
     if (!prepared.IsValid()) {

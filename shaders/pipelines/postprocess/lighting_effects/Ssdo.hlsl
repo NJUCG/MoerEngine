@@ -1,12 +1,14 @@
-#include "core/common/Bindless.hlsl"
+#include "shared/ShaderConstants.h"
 #include "core/common/Common.hlsl"
-DECLARE_BINDLESS_RESOURCES()
 
 #include "shared/raster/ShaderParameters.h"
 
-DEFINE_SHADER_CONSTANT(Moer::SsdoPipelineBindlessParam, param)
+DEFINE_SHADER_CONSTANT(Moer::SsdoPipelineParam, param)
 
 #include "pipelines/postprocess/lighting_effects/AoCommon.hlsl"
+
+Texture2D<float4> input_image;
+SamplerState surface_sampler;
 
 static const float3 DIFFUSE_ALBEDO = float3(0.5, 0.5, 0.5);
 
@@ -57,12 +59,12 @@ float3 GetVplContribution(AoSurface vpl, float3 shading_pos) {
         return float3(0, 0, 0);
     }
     float3 vpl_pos = WorldPosFromDepth(vpl.depth, vpl.uv, moer_constants.param.clip2world);
-    float3 pixel_color = TextureHandle(moer_constants.param.input_image).SampleLevel<float3>(vpl.uv);
+    float3 pixel_color = input_image.SampleLevel(surface_sampler, vpl.uv, 0).rgb;
     return GetVplIndirectLight(vpl_pos, vpl.normal, shading_pos, pixel_color);
 }
 
 float4 GetSsdo(float2 uv) {
-    AoSurface surface = LoadAoSurface(uv, moer_constants.param.depth_tex, moer_constants.param.normal_tex);
+    AoSurface surface = LoadAoSurface(uv);
     if (!IsAoSurfaceValid(surface)) {
         return float4(0, 0, 0, 1);
     }
@@ -88,7 +90,7 @@ float4 GetSsdo(float2 uv) {
             continue;
         }
 
-        AoSurface sample_surface = LoadAoSurface(sampleUVD.xy, moer_constants.param.depth_tex, moer_constants.param.normal_tex);
+        AoSurface sample_surface = LoadAoSurface(sampleUVD.xy);
         if (!IsAoSurfaceValid(sample_surface)) {
             continue;
         }

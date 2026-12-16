@@ -1,16 +1,17 @@
-#include "core/common/Bindless.hlsl"
+#include "shared/ShaderConstants.h"
 #include "core/common/Common.hlsl"
-DECLARE_BINDLESS_RESOURCES()
 #include "shared/ShaderParameters.h"
 #include "shared/raster/ShaderParameters.h"
 
 #include "core/math/Math.hlsli"
 
-DEFINE_SHADER_CONSTANT(Moer::RtaoPipelineBindlessParam, param)
+DEFINE_SHADER_CONSTANT(Moer::RtaoPipelineParam, param)
 
 RWTexture2D<float>              rw_ao_only;
 RWTexture2D<float2>             rw_camera_mv;
 RaytracingAccelerationStructure tlas;
+Texture2D<float4> noise_tex;
+SamplerState noise_sampler;
 RWTexture2D<uint4>             rw_geometry;
 
 // 定义了AoOutput、CameraMotionVector等函数
@@ -78,7 +79,7 @@ bool CastVisibilityRay(
 
     float2 uv = (float2(pixel_pos) + 0.5) * moer_constants.param.inv_resolution;
 
-    AoSurface surface = LoadAoSurface(uv, moer_constants.param.depth_tex, moer_constants.param.normal_tex);
+    AoSurface surface = LoadAoSurface(uv);
     if (!IsAoSurfaceValid(surface)) {
         rw_ao_only[pixel_pos]   = 1.f;
         rw_camera_mv[pixel_pos] = float2(0, 0);
@@ -91,7 +92,7 @@ bool CastVisibilityRay(
 
     // Blue noise base value — spatially coherent across neighboring pixels
     float2 noise_uv        = uv * moer_constants.param.resolution / 256.0;
-    float2 blue_noise_base = TextureHandle(moer_constants.param.noise_tex).SampleLevel<float2>(noise_uv);
+    float2 blue_noise_base = noise_tex.SampleLevel(noise_sampler, noise_uv, 0).xy;
 
     // Raytraced AO
     float total_ray_contrib   = 0.0;

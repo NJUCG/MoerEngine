@@ -189,9 +189,11 @@ public:
 class SsrTraceRegressionPipeline final : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(SsrTraceRegressionPipeline);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(SsrPipelineBindlessParam, param);
-    DEFINE_SHADER_ARGS(bdls, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(depth_tex);
+    DEFINE_SHADER_SAMPLER(depth_sampler);
+    DEFINE_SHADER_CONSTANT(SsrPipelineParam, param);
+    DEFINE_SHADER_ARGS(depth_tex, depth_sampler, param);
 };
 
 class AoCompositeRegressionPipeline final : public ComputePipeline {
@@ -2290,8 +2292,7 @@ void RunSsrTraceExitRegression(ShaderManager& manager) {
             "ssr_trace_result", Extent3D(2, 2, 1), PF_R32G32B32A32_SFLOAT,
             ETextureUsageFlags::COLOR_ATTACHMENT | ETextureUsageFlags::TRANSFER_SRC
         );
-        auto table = device.CreateBindlessArray();
-        SsrPipelineBindlessParam params{};
+        SsrPipelineParam params{};
         params.world2clip = float4x4::Identity();
         params.world2clip[3][3] = test.clip_w;
         params.camera_position = test.origin;
@@ -2299,12 +2300,6 @@ void RunSsrTraceExitRegression(ShaderManager& manager) {
         params.far_clip = 10.f;
         params.ssr_step_base = test.step;
         params.ssr_sample_count = test.samples;
-        params.depth_tex = table->AllocateSampledTexture(depth->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
-        CommandList publish;
-        publish.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-        publish.UpdateBindlessArray(table);
-        RHIExecutor::Get().Submit(EQueueType::Graphics, publish.Submit(), ERHIExecSubmitFlags::FlushGPU);
-        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
         RenderGraph graph("SsrTraceExitRegression");
         const auto depth_handle = graph.ImportTexture("Depth", depth, {});
@@ -2328,7 +2323,7 @@ void RunSsrTraceExitRegression(ShaderManager& manager) {
                     .Write(output_handle, RenderGraph::TextureAccessType::ColorAttachment);
             },
             [&](CommandList& commands) {
-                commands.Gfx(pipeline, table, params).Draw("SSR Trace Regression", Rect2D(0, 0, 2, 2),
+                commands.Gfx(pipeline, depth, Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE), params).Draw("SSR Trace Regression", Rect2D(0, 0, 2, 2),
                     Raster::RasterTool::GetFullScreenDrawDatas(), ColorAttachment(output));
             },
             RenderGraph::PassRecordPolicy::ParallelAllowed

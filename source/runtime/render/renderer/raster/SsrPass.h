@@ -15,9 +15,15 @@ namespace Moer::Render::Raster {
 class SsrPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(SsrPipeline);
-    DEFINE_SHADER_CONSTANT(SsrPipelineBindlessParam, param);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_ARGS(bdls, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(color_tex);
+    DEFINE_SHADER_TEX(normal_tex);
+    DEFINE_SHADER_TEX(depth_tex);
+    DEFINE_SHADER_TEX(gbuffer_metal_rough_ao);
+    DEFINE_SHADER_SAMPLER(surface_sampler);
+    DEFINE_SHADER_SAMPLER(depth_sampler);
+    DEFINE_SHADER_CONSTANT(SsrPipelineParam, param);
+    DEFINE_SHADER_ARGS(color_tex, normal_tex, depth_tex, gbuffer_metal_rough_ao, surface_sampler, depth_sampler, param);
 };
 
 /**
@@ -46,8 +52,10 @@ public:
 
     struct RecordParameters {
         bool                         enabled{false};
-        SsrPipelineBindlessParam     shader{};
-        BindlessArrayRef             bindless{};
+        SsrPipelineParam     shader{};
+        TextureRef                   normal;
+        TextureRef                   metal_rough_ao;
+        DepthBufferRef               depth;
         TextureWithHandle            input{};
         TextureWithHandle            output{};
     };
@@ -73,13 +81,15 @@ public:
     ) const {
         RecordParameters parameters{};
         parameters.enabled  = ui_config.ssr_is_ssr_enabled != 0;
-        parameters.bindless = context.bdls;
         parameters.input    = std::move(input_image);
         parameters.output = parameters.enabled ? context.textures.ssr_output : parameters.input;
         if (!parameters.enabled) {
             return parameters;
         }
 
+        parameters.normal = context.textures.normal.tex;
+        parameters.metal_rough_ao = context.textures.metal_rough_ao.tex;
+        parameters.depth = context.textures.depth_linear_sampler.tex;
         auto& param = parameters.shader;
         param.clip2world                     = Transpose(camera.GetViewProjectionMatrixInv());
         param.world2clip                     = Transpose(camera.GetViewProjectionMatrix());
@@ -93,10 +103,6 @@ public:
         param.ssr_sample_count               = ui_config.ssr_sample_count;
         param.ssr_is_enable_jitter           = ui_config.ssr_is_enable_jitter;
         param.ssr_is_force_ground_enable_ssr = ui_config.ssr_is_force_ground_enable_ssr;
-        param.color_tex                      = parameters.input.hdl;
-        param.normal_tex                     = context.textures.normal.hdl;
-        param.depth_tex                      = context.textures.depth_linear_sampler.hdl;
-        param.gbuffer_metal_rough_ao         = context.textures.metal_rough_ao.hdl;
         return parameters;
     }
 
@@ -104,7 +110,11 @@ public:
         if (!parameters.enabled) {
             return;
         }
-        cmd_list.Gfx(ssr_pipeline, parameters.bindless, parameters.shader)
+        cmd_list.Gfx(
+                ssr_pipeline, parameters.input.tex, parameters.normal, parameters.depth->GetView(),
+                parameters.metal_rough_ao, Sampler(SF_LINEAR, SAM_REPEAT), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE),
+                parameters.shader
+            )
             .Draw(
                 "SSR Pass",
                 parameters.output.GetRect2D(),

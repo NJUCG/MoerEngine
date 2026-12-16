@@ -2,6 +2,8 @@
 #include "pipelines/RasterCommon.hlsli"
 #include "pipelines/postprocess/lighting_effects/AoGeometry.hlsli"
 
+StructuredBuffer<Moer::CameraMotionVectorData> camera_mv_data;
+
 struct AoOutput {
     float  ambient_only : SV_Target0;
     float2 camera_motion_vector : SV_Target1;
@@ -9,15 +11,9 @@ struct AoOutput {
 
 // 结果是 NDC Space，目标为当前像素，上一帧指向当前帧
 float2 GetCameraMotionVector(float2 uv) {
-    // camera_mv.world2clip
-    // camera_mv.world2clip_prev
-    // param.depth_tex
+    Moer::CameraMotionVectorData camera_mv = camera_mv_data[0];
 
-    // MARK: Lighting Data
-    ArrayBuffer                  camera_mv_data = ArrayBuffer(moer_constants.param.camera_mv_data_handle);
-    Moer::CameraMotionVectorData camera_mv      = camera_mv_data.Load<Moer::CameraMotionVectorData>(0);
-
-    AoSurface surface = LoadAoSurface(uv, moer_constants.param.depth_tex, moer_constants.param.normal_tex);
+    AoSurface surface = LoadAoSurface(uv);
     if (!IsAoSurfaceValid(surface)) {
         return float2(0.0, 0.0);
     }

@@ -27,7 +27,7 @@ struct CameraMotionVectorData {
     float4x4 world2clip_prev;
 };
 
-struct AoPipelineBindlessParam {
+struct AoPipelineParam {
     float4x4 clip2world;
 
     float2 inv_resolution;
@@ -37,42 +37,25 @@ struct AoPipelineBindlessParam {
     uint ssao_sample_count;
     uint ssao_radius;
     uint ao_mode;
-    uint normal_tex;
-
-    uint depth_tex;
-    uint noise_tex;             // linear & repeat sampler
-    uint camera_mv_data_handle; // for camera motion vector
 };
 
-struct SsdoPipelineBindlessParam {
+struct SsdoPipelineParam {
     float4x4 clip2world;
     float4x4 world2clip;
 
-    float3 camera_position;
     float  ssdo_depth_bias;
 
-    float2 inv_resolution;    // 1.0 / (屏幕宽度，高度)
     uint   ssdo_sample_count; // 采样次数 (e.g. 16,32,…)
     float  ssdo_radius;       // 半径（世界空间单位）
 
     float ssdo_max_distance;       // 最大距离（世界空间单位）
     float ssdo_intensity;          // 强度调节参数
     float ssdo_indirect_intensity; // 间接光强度调节参数
-    uint  normal_tex;
-
-    uint depth_tex;
-    uint noise_tex;
-    uint ao_mode;
-    uint input_image;
-
-    uint camera_mv_data_handle;
 };
 
-struct RtaoPipelineBindlessParam {
+struct RtaoPipelineParam {
     float4x4 clip2world;
     uint     frame_idx;
-    uint     normal_tex;
-    uint     depth_tex;
     uint     spp;
 
     float2 resolution;
@@ -80,21 +63,12 @@ struct RtaoPipelineBindlessParam {
 
     float ray_trace_distance;
     float intensity;
-    uint  camera_mv_data_handle;
-    uint  noise_tex;
-
-    float2 depth_tex_resolution;
 };
 
-struct RtaoDenoiserPassBindlessParam {
+struct RtaoDenoiserPassParam {
     float2 inv_resolution;
-    uint   history_ao_tex;
-    uint   curr_ao_tex;
 
-    uint motion_vector_tex;
     uint is_reprojection_enable;
-    uint current_geometry_tex;
-    uint history_geometry_tex;
 
     uint  is_validation_enable;
     uint  is_history_clamp_enable;
@@ -113,13 +87,8 @@ struct AoCompositeParam {
     float2 full_resolution;
     float2 inv_full_resolution;
     float2 ao_resolution;
-    uint   ao_tex;
-    uint   color_tex;
     uint   ao_mode;
     uint   is_half_resolution;
-    uint   depth_tex;
-    uint   normal_tex;
-    uint   indirect_tex;
 };
 
 struct BilateralFilterDenoiserPipelineBindlessParam {
@@ -133,7 +102,7 @@ struct BilateralFilterDenoiserPipelineBindlessParam {
     uint padding1;
 };
 
-struct SsrPipelineBindlessParam {
+struct SsrPipelineParam {
     float4x4 clip2world;
     float4x4 world2clip;
 
@@ -149,10 +118,6 @@ struct SsrPipelineBindlessParam {
     uint  ssr_sample_count;
     uint  ssr_is_enable_jitter;
     uint  ssr_is_force_ground_enable_ssr;
-    uint  color_tex;
-    uint  normal_tex;
-    uint  depth_tex;
-    uint  gbuffer_metal_rough_ao;
 };
 
 struct SmaaSharedPipelineBindlessParam {
