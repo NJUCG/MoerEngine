@@ -16,8 +16,8 @@ namespace Moer::Render {
 namespace {
 
 constexpr uint32 k_shader_cache_magic          = 0x4D534443; // "MSDC"
-// Version 10 reserves Vulkan set 4 for Geometry and moves the shared tables to 5..8.
-constexpr uint32 k_shader_cache_format_version = 10;
+// Version 11 keys shaders by binding mode and stores logical resource indices.
+constexpr uint32 k_shader_cache_format_version = 11;
 
 std::string GetCacheFileName(RenderDevice& device) {
     return std::string(ToString(device.GetShaderPlatform())) + ".sdc";

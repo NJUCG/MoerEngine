@@ -103,6 +103,30 @@ void CheckTypedAccess() {
     );
 }
 
+void CheckBindingVariants() {
+    ShaderCompilerInput ordinary{};
+    ordinary.target_info = ShaderTargetInfo(ST_COMPUTE, SP_VULKAN_SM6);
+    auto automatic = ordinary;
+    automatic.environment.binding_mode = ShaderBindingMode::AutomaticBindless;
+    Require(automatic != ordinary, "Binding modes share a shader cache key");
+
+    Moer::Render::Shader shader{};
+    shader.reflection.resource_indices = {
+        {"lights", IndexedResourceKind::StructuredBuffer, 4, 32},
+        {"tlas", IndexedResourceKind::AccelerationStructure, 12}
+    };
+    std::ostringstream bytes(std::ios::binary);
+    OutputStream output(bytes);
+    output << automatic << shader;
+    std::istringstream data(bytes.str(), std::ios::binary);
+    InputStream input(data);
+    ShaderCompilerInput key{};
+    Moer::Render::Shader restored{};
+    input >> key >> restored;
+    Require(!data.fail() && key == automatic && restored.reflection.resource_indices == shader.reflection.resource_indices,
+            "Shader cache lost the binding mode or logical indices");
+}
+
 void CheckSerialization() {
     ReflectParamInfo resource{ReflectParamInfo::SpirvParameterReflection{
         17,
@@ -329,6 +353,7 @@ int main() {
     try {
         CheckTypedAccess();
         CheckSerialization();
+        CheckBindingVariants();
         CheckCompilerReflection();
         std::cout << "Shader parameter types, reflection and cache: success; sizeof(ReflectParamInfo)="
                   << sizeof(ReflectParamInfo) << '\n';

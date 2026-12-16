@@ -85,6 +85,14 @@ ReflectParamInfo::BindlessArray ReadBindlessArray(InputStream& stream) {
 
 } // namespace
 
+OutputStream& ShaderResourceIndex::operator<<(OutputStream& stream) const {
+    return stream << name << kind << byte_offset << structure_stride;
+}
+
+InputStream& ShaderResourceIndex::operator>>(InputStream& stream) {
+    return stream >> name >> kind >> byte_offset >> structure_stride;
+}
+
 OutputStream& ReflectParamInfo::operator<<(OutputStream& stream) const {
     const auto* spirv_reflection = std::get_if<SpirvParameterReflection>(&backend_data);
     if (spirv_reflection == nullptr) {

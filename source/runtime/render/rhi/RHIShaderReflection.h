@@ -131,12 +131,38 @@ struct ReflectParamInfo {
     RENDER_API Moer::InputStream& operator>>(Moer::InputStream& stream);
 };
 
+enum class IndexedResourceKind : uint8 {
+    ByteAddressBuffer,
+    StructuredBuffer,
+    Texture2D,
+    Texture2DArray,
+    Texture3D,
+    TextureCube,
+    TextureCubeArray,
+    Sampler,
+    AccelerationStructure
+};
+
+// A logical C++ argument survives even when DXC only sees the index block.
+struct ShaderResourceIndex {
+    std::string         name;
+    IndexedResourceKind kind;
+    uint32              byte_offset;
+    uint32              structure_stride = 0;
+
+    bool operator==(const ShaderResourceIndex&) const = default;
+    RENDER_API Moer::OutputStream& operator<<(Moer::OutputStream& stream) const;
+    RENDER_API Moer::InputStream&  operator>>(Moer::InputStream& stream);
+};
+
 struct ShaderParametersInfoMap {
     friend class ::ShaderCompiler;
     friend class ::DXCompiler;
 
 public:
+    static constexpr std::string_view index_block_name = "moer_resource_indices";
     Moer::UnorderedMap<std::string, ReflectParamInfo> reflect_map;
+    Array<ShaderResourceIndex>                       resource_indices;
     uint3                                             compute_local_size{0, 0, 0};
 };
 

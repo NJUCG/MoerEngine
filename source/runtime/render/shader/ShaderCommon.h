@@ -77,7 +77,7 @@ struct Shader {
     Moer::OutputStream& operator<<(Moer::OutputStream& _stream) const {
         _stream << compiled_hash << type << mutation_id << shader_name_hash << entry_name << shader_path
                 << shader_key;
-        _stream << reflection.reflect_map;
+        _stream << reflection.reflect_map << reflection.resource_indices;
         _stream << reflection.compute_local_size.x << reflection.compute_local_size.y
                 << reflection.compute_local_size.z;
         _stream << source_dependencies;
@@ -87,7 +87,7 @@ struct Shader {
     Moer::InputStream& operator>>(Moer::InputStream& _stream) {
         _stream >> compiled_hash >> type >> mutation_id >> shader_name_hash >> entry_name >> shader_path >>
             shader_key;
-        _stream >> reflection.reflect_map;
+        _stream >> reflection.reflect_map >> reflection.resource_indices;
         _stream >> reflection.compute_local_size.x >> reflection.compute_local_size.y
                 >> reflection.compute_local_size.z;
         _stream >> source_dependencies;
@@ -203,8 +203,15 @@ concept MacroType = requires(TMaroType _type) {
         std::is_same_v<TMaroType, bool> || std::is_same_v<TMaroType, float> ||
         std::is_same_v<TMaroType, std::string>;
 };
+enum class ShaderBindingMode : uint8 {
+    Ordinary,
+    AutomaticBindless
+};
+
 struct ShaderCompilerEnvironment {
 public:
+    ShaderBindingMode binding_mode = ShaderBindingMode::Ordinary;
+
     ShaderCompilerEnvironment() {
         compiler_args.reserve(32);
     }
@@ -213,6 +220,8 @@ public:
         macro_defines.SetDefine(_key, _value);
     }
     void Merge(const ShaderCompilerEnvironment& _other) {
+        if (_other.binding_mode == ShaderBindingMode::AutomaticBindless)
+            binding_mode = _other.binding_mode;
         compiler_args.insert(_other.compiler_args.begin(), _other.compiler_args.end());
         macro_defines.Merge(_other.macro_defines);
     }
@@ -255,12 +264,12 @@ public:
     }
 
     Moer::OutputStream& operator<<(Moer::OutputStream& _stream) const {
-        _stream << compiler_args << macro_defines;
+        _stream << binding_mode << compiler_args << macro_defines;
         return _stream;
     }
 
     Moer::InputStream& operator>>(Moer::InputStream& _stream) {
-        _stream >> compiler_args >> macro_defines;
+        _stream >> binding_mode >> compiler_args >> macro_defines;
         return _stream;
     }
 
@@ -406,7 +415,8 @@ template<>
 struct hash<Moer::Render::ShaderCompilerInput> {
     size_t operator()(const Moer::Render::ShaderCompilerInput& _input) const {
         return std::hash<std::string_view>()(_input.relative_source_file_path) ^
-               std::hash<std::string_view>()(_input.entry_point) ^ std::hash<Moer::uint32>()(_input.mutation_id);
+               std::hash<std::string_view>()(_input.entry_point) ^ std::hash<Moer::uint32>()(_input.mutation_id) ^
+               static_cast<size_t>(_input.environment.binding_mode);
     }
 };
 } // namespace std
