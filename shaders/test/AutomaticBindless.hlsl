@@ -104,3 +104,13 @@ RWBuffer<uint> typed_output;
 void TypedViews() {
     typed_output[0] = (as_uint[0] >> 23) + uint(as_float[0] * 8.0);
 }
+
+struct UniformParams {
+    uint4 values;
+};
+ConstantBuffer<UniformParams> uniform_input;
+
+[numthreads(1, 1, 1)]
+void UniformView() {
+    result[0] = uniform_input.values.x + uniform_input.values.z;
+}

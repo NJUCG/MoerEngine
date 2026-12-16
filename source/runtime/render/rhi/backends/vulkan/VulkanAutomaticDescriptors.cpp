@@ -111,6 +111,7 @@ uint32 VulkanAutomaticDescriptors::Insert(
                     return heap.GetOrCreateImageDescriptor(&std::get<TextureView>(argument), image_layout);
                 case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
                 case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+                case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
                 case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
                     return heap.GetOrCreateBufferDescriptor(std::get<BufferView>(argument), type,
                                                             VulkanEnumTranslator::METoVKFormat(index.layout.format));
@@ -138,6 +139,7 @@ uint32 VulkanAutomaticDescriptors::Insert(
             CreateTexelView(device.GetDevice(), std::get<BufferView>(argument), index.layout.format, texel_views);
             write.pTexelBufferView = &texel_views.back();
             break;
+        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
             const auto& view  = std::get<BufferView>(argument);
             buffer            = {ResourceCast(view.buffer)->GetHandle(), view.byte_offset, view.GetByteSize()};

@@ -457,7 +457,7 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
             const bool             spirv = _input.target_info.shader_platform == SP_VULKAN_SM6;
             const std::string_view expanded{hlsl->GetStringPointer(), hlsl->GetStringLength()};
             generated = Moer::Render::GenerateBindlessHlsl(
-                expanded, spirv, _input.environment.GetDefines().contains("MOER_MANUAL_BINDLESS_TABLES"), indices
+                expanded, spirv, _input.environment, indices
             );
 #if defined(_WIN32)
             // Direct heap lookups do not retain a named DXIL resource. Reflect
@@ -465,7 +465,7 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
             using Kind = Moer::Render::IndexedResourceKind;
             const auto needs_layout = [](const auto& index) {
                 return index.kind == Kind::StructuredBuffer || index.kind == Kind::RWStructuredBuffer ||
-                       index.kind == Kind::TypedBuffer || index.kind == Kind::RWTypedBuffer;
+                       index.kind == Kind::TypedBuffer || index.kind == Kind::RWTypedBuffer || index.kind == Kind::ConstantBuffer;
             };
             if (!spirv && std::ranges::any_of(indices, needs_layout)) {
                 ComPtr<IDxcResult> layout;
@@ -490,8 +490,13 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
                     }
                     D3D12_SHADER_BUFFER_DESC desc{};
                     auto*                    block = reflection->GetConstantBufferByName(index.name.c_str());
-                    if (block && SUCCEEDED(block->GetDesc(&desc)))
+                    if (index.kind == Kind::ConstantBuffer) {
+                        auto layout = Moer::Render::D3D12::ReflectBufferLayout(block);
+                        index.layout.constant_size = layout.native_size;
+                        index.layout.constant_copies = std::move(layout.copies);
+                    } else if (block && SUCCEEDED(block->GetDesc(&desc))) {
                         index.layout.structure_stride = desc.Size;
+                    }
                 }
             }
 #endif

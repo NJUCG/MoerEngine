@@ -422,6 +422,7 @@ int main(int argc, char** argv) {
         Testing::CheckIndexedGraphicsReadback();
         Testing::CheckIndexedWrites();
         Testing::CheckIndexedFormats();
+        Testing::CheckIndexedUniform();
         Testing::CheckIndexedSlices();
         CheckIndexedTlasReadback();
         const auto& device_features = static_cast<VulkanDevice*>(RenderDevice::Get().GetImpl())->GetCoreFeatures();

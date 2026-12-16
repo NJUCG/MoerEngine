@@ -201,8 +201,10 @@ void Compute() {
         for (uint32 i = 0; i < 3; ++i)
             Require(Result(reads[i]).ReadValue<uint32>() == data[i].key, "Unbounded buffer/texture descriptor array indexing mismatch");
     }
-    {
-        auto             packing = ShaderManager::Get().Compute<PackingCompute>("test/D3D12ConstantPacking.hlsl");
+    for (auto mode : {ShaderBindingMode::Ordinary, ShaderBindingMode::AutomaticBindless}) {
+        ShaderAsset asset("test/D3D12ConstantPacking.hlsl");
+        asset.environment.binding_mode = mode;
+        auto packing = ShaderManager::Get().Compute<PackingCompute>(std::move(asset));
         auto             input   = RenderDevice::Get().CreateBuffer("packed constant buffer", BufferInfo{1, sizeof(D3D12PackingData), EBufferUsageFlags::CONSTANT_BUFFER});
         auto             output  = RenderDevice::Get().CreateBuffer<uint32>("packing results", 2, EBufferUsageFlags::UNORDERED_ACCESS);
         D3D12PackingData data{1, {1, 2, 5}, {1, 17, 3}, float4x4::Identity(), {2, 3, 13}};
@@ -634,6 +636,7 @@ int main() {
         Moer::Render::Testing::CheckIndexedGraphicsReadback();
         Moer::Render::Testing::CheckIndexedWrites();
         Moer::Render::Testing::CheckIndexedFormats();
+        Moer::Render::Testing::CheckIndexedUniform();
         Moer::Render::Testing::CheckIndexedSlices();
         SubresourcesAndClears();
         Raster();

@@ -1,5 +1,6 @@
 #include "AutomaticBindless.h"
 #include "rhi/ShaderResourceIndex.h"
+#include "shader/ShaderCommon.h"
 
 #include <algorithm>
 #include <cctype>
@@ -14,6 +15,7 @@ using Kind = IndexedResourceKind;
 
 std::optional<Kind> ResourceKind(std::string_view type) {
     static constexpr std::pair<std::string_view, Kind> kinds[] = {
+        {"ConstantBuffer", Kind::ConstantBuffer},
         {"Buffer", Kind::TypedBuffer},
         {"RWBuffer", Kind::RWTypedBuffer},
         {"ByteAddressBuffer", Kind::ByteAddressBuffer},
@@ -104,9 +106,11 @@ bool ReadDeclaration(Tokens& tokens, std::string_view& type, std::string_view& n
 std::string GenerateBindlessHlsl(
     std::string_view            source,
     bool                        spirv,
-    bool                        manual_tables,
+    const ShaderCompilerEnvironment& environment,
     Array<ShaderResourceIndex>& indices
 ) {
+    const auto& defines = environment.GetDefines();
+    const bool manual_tables = spirv && defines.contains("MOER_MANUAL_BINDLESS_TABLES");
     Tokens      tokens{source};
     int         depth    = 0;
     bool        at_start = true;
@@ -141,13 +145,18 @@ std::string GenerateBindlessHlsl(
         }
         const auto kind = at_start ? ResourceKind(type) : std::nullopt;
         at_start = type == ";";
-        if (!kind || (spirv && manual_tables && ResourceInfo(*kind).set <= 7))
+        if (!kind || (manual_tables && ResourceInfo(*kind).set <= 7))
             continue;
 
         std::string_view name;
         // DXIL's manual index table is itself a scalar StructuredBuffer.
         // Rewriting it would recursively require an automatic index to read handles.
         if (!ReadDeclaration(lookahead, type, name) || name.ends_with("_114514_bdls"))
+            continue;
+        // On DXIL the push-constant attribute expands to nothing. The C++
+        // argument layout still identifies standalone root constant blocks.
+        if (*kind == Kind::ConstantBuffer &&
+            (name == ReflectParamInfo::constants_name || defines.contains("MOER_PC_OFFSET_" + std::string(name))))
             continue;
         tokens   = lookahead;
         at_start = true;
@@ -165,7 +174,20 @@ std::string GenerateBindlessHlsl(
         } else {
             table = *kind == Kind::Sampler ? "SamplerDescriptorHeap" : "ResourceDescriptorHeap";
         }
-        body += std::format("static const {} {} = {}[{}{}];", type, name, table, resource_index_prefix, name);
+        if (!spirv && *kind == Kind::ConstantBuffer) {
+            // DXC can emit invalid DXIL for a static ConstantBuffer<T> heap
+            // alias passed by value as T (notably matrices and arrays). Load
+            // the descriptor locally and expose its implicit T conversion.
+            const size_t first = type.find('<') + 1;
+            const auto value_type = type.substr(first, type.rfind('>') - first);
+            body += std::format(
+                "{0} moer_load_{1}() {{ {0} cb = ResourceDescriptorHeap[{2}{1}]; return cb; }} "
+                "static const {3} {1} = moer_load_{1}();",
+                type, name, resource_index_prefix, value_type
+            );
+        } else {
+            body += std::format("static const {} {} = {}[{}{}];", type, name, table, resource_index_prefix, name);
+        }
         copied = tokens.position;
         body.append(std::ranges::count(source.substr(start, copied - start), '\n'), '\n');
     }

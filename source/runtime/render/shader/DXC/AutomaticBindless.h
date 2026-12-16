@@ -4,6 +4,8 @@
 
 namespace Moer::Render {
 
+struct ShaderCompilerEnvironment;
+
 inline constexpr std::string_view resource_index_prefix = "moer_index_";
 inline constexpr std::string_view resource_table_prefix = "moer_table_";
 
@@ -11,7 +13,7 @@ inline constexpr std::string_view resource_table_prefix = "moer_table_";
 std::string GenerateBindlessHlsl(
     std::string_view            source,
     bool                        spirv,
-    bool                        manual_tables,
+    const ShaderCompilerEnvironment& environment,
     Array<ShaderResourceIndex>& indices
 );
 

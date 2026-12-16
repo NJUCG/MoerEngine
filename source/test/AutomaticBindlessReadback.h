@@ -23,6 +23,15 @@ public:
     DEFINE_SHADER_ARGS(result, items, raw_input, color, filter_sampler);
 };
 
+class IndexedUniform : public ComputePipeline {
+public:
+    DEFINE_COMPUTE_PIPELINE_CLASS(IndexedUniform);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_BUFFER(uniform_input);
+    DEFINE_SHADER_BUFFER(result);
+    DEFINE_SHADER_ARGS(uniform_input, result);
+};
+
 class IndexedTyped : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(IndexedTyped);
@@ -143,6 +152,41 @@ inline void CheckAutomaticBindlessReadback() {
             throw std::runtime_error("Ordinary and automatic bindless results must both equal 57");
     }
     std::cout << "[PASS] Ordinary and automatic texture, sampler, raw and structured buffer reads equal 57\n";
+}
+
+inline void CheckIndexedUniform() {
+    auto& device = RenderDevice::Get();
+    auto pipeline = ShaderManager::Get().Compute<IndexedUniform>("test/AutomaticBindless.hlsl", "UniformView");
+    auto source = device.CreateBuffer<uint32>("UBO slices", 128, EBufferUsageFlags::CONSTANT_BUFFER | EBufferUsageFlags::TRANSFER_DST);
+    auto output = device.CreateBuffer<uint32>("uniform values", 128, EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_SRC);
+    std::array<uint32, 128> values{};
+    values[0] = 23;
+    values[2] = 7;
+    values[64] = 41;
+    values[66] = 19;
+    using Stage = ERHIPipelineStageFlags;
+    using Access = ERHIAccessFlags;
+    CommandList commands;
+    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    commands.CopyFrom({reinterpret_cast<const byte*>(values.data()), sizeof(values)}, source->GetView());
+    commands.Barriers({BarrierCreateInfo::Transition(
+        source->GetView(), BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_WRITE),
+        BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::UNIFORM_READ)
+    )});
+    for (uint32 offset : {0u, 256u})
+        commands.Compute(pipeline, source->GetView(offset, 16), output->GetView(offset, 4)).Dispatch(1);
+    commands.Barriers({BarrierCreateInfo::Transition(
+        output->GetView(), BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE),
+        BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ)
+    )});
+    auto future = commands.Readback(output->GetView());
+    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    if (!future.WaitFor(std::chrono::seconds(10)))
+        throw std::runtime_error("ConstantBuffer readback timed out");
+    const auto result = future.Get().CopyAs<uint32>();
+    if (!result || result->size() != 128 || (*result)[0] != 30 || (*result)[64] != 60)
+        throw std::runtime_error("Indexed ConstantBuffer offset mismatch");
+    std::cout << "[PASS] Indexed ConstantBuffer slices retain their offsets\n";
 }
 
 inline void CheckIndexedFormats() {
