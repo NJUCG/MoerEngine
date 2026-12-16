@@ -6,9 +6,8 @@
 #include "math/Transform.h"
 #include "scene/testcase/SceneTestCaseRunner.h"
 
-#include <algorithm>
-#include <bit>
 #include <cmath>
+#include <utility>
 
 namespace Moer {
 
@@ -41,28 +40,18 @@ Box3D TransformBounds(const Box3D& local_bounds, const float4x4& world_transform
     return bounds;
 }
 
-uint64 HashTransform(const float4x4& transform) {
-    uint64 hash = 14695981039346656037ull;
-    for (float component : transform.e) {
-        hash ^= static_cast<uint64>(std::bit_cast<uint32>(component));
-        hash *= 1099511628211ull;
-    }
-    return hash;
-}
-
 SceneGeometrySnapshot CaptureGeometrySnapshot(const Scene& scene) {
     SceneGeometrySnapshot snapshot;
     const auto& registry = scene.r();
 
     registry.view<const ecs::CRenderable, const ecs::CNode>().each(
-        [&](const auto renderable_entity, const ecs::CRenderable& renderable, const ecs::CNode& node) {
+        [&](const ecs::CRenderable& renderable, const ecs::CNode& node) {
             if (renderable.mesh_entt == entt::null || !registry.valid(renderable.mesh_entt) ||
                 !registry.all_of<ecs::CMesh>(renderable.mesh_entt)) {
                 ++snapshot.skipped_invalid_count;
                 return;
             }
 
-            ++snapshot.renderable_instance_count;
             const auto& mesh = registry.get<const ecs::CMesh>(renderable.mesh_entt);
             const uint32 leaf_count = mesh.num_leaf_clusters > 0u ?
                                           Min(
@@ -72,7 +61,6 @@ SceneGeometrySnapshot CaptureGeometrySnapshot(const Scene& scene) {
                                           static_cast<uint32>(mesh.primitive_entts.size());
             snapshot.leaf_primitive_count += leaf_count;
 
-            Box3D instance_bounds;
             for (uint32 primitive_index = 0u; primitive_index < leaf_count; ++primitive_index) {
                 const entt::entity primitive_entity = mesh.primitive_entts[primitive_index];
                 if (!registry.valid(primitive_entity) ||
@@ -89,28 +77,10 @@ SceneGeometrySnapshot CaptureGeometrySnapshot(const Scene& scene) {
                 }
 
                 snapshot.primitive_bounds.push_back(world_bounds);
-                instance_bounds.Expand(world_bounds);
-            }
-
-            if (instance_bounds.IsValid()) {
-                snapshot.instances.push_back(
-                    {
-                        static_cast<uint64>(entt::to_integral(renderable_entity)),
-                        instance_bounds,
-                        HashTransform(node.d_world_transform)
-                    }
-                );
             }
         }
     );
 
-    std::sort(
-        snapshot.instances.begin(),
-        snapshot.instances.end(),
-        [](const SceneGeometryInstanceSnapshot& lhs, const SceneGeometryInstanceSnapshot& rhs) {
-            return lhs.key < rhs.key;
-        }
-    );
     return snapshot;
 }
 
@@ -237,12 +207,11 @@ SceneUpdateBatch Scene::PrepareUpdateBatch(bool is_run_test_case, bool capture_g
 
     static bool s_logged_batch_boundary = false;
     if (!s_logged_batch_boundary) {
-        const size_t geometry_instance_count = batch.geometry ? batch.geometry->instances.size() : 0u;
         LOG_INFO(
-            "[Threading] SceneUpdateBatch prepared on {} Thread; initial_gpu_update={}, geometry_instances={}.",
+            "[Threading] SceneUpdateBatch prepared on {} Thread; initial_gpu_update={}, geometry_primitives={}.",
             IsCurrentlyGameThread() ? "Game" : "Render",
             batch.initial_gpu_update.has_value() ? 1 : 0,
-            geometry_instance_count
+            batch.geometry ? batch.geometry->primitive_bounds.size() : 0u
         );
         s_logged_batch_boundary = true;
     }

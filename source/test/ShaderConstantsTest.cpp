@@ -354,7 +354,7 @@ void CheckBindlessConstants(EShaderPlatform platform) {
     auto lighting_metadata = LightingConstants::GetArgumentMetadata();
     auto lighting = CompileBindlessTest(
         lighting_metadata, platform, ST_FRAGMENT, "main", false, false,
-        "pipelines/raster/deferred/lighting/RasterLightingPass.frag.hlsl"
+        "pipelines/raster/lighting/RasterLightingPass.frag.hlsl"
     );
     PipelineShaderInfo lighting_info{
         .shaders = {{.name = "lighting", .shader_type = ST_FRAGMENT, .shader_param_map = &lighting.parameter_map}},
@@ -371,7 +371,7 @@ void CheckBilateralResources(EShaderPlatform platform) {
             continue;
         const auto bilateral = CompileBindlessTest(
             bilateral_metadata, platform, ST_FRAGMENT, "main", false, false,
-            "pipelines/postprocess/denoise/BilateralFilterDenoiser.hlsl", mode
+            "pipelines/postprocess/filters/BilateralFilter.frag.hlsl", mode
         );
         const auto& map = bilateral.parameter_map;
         Require(!map.reflect_map.contains(std::string(ReflectParamInfo::bdls_name)),

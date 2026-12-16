@@ -91,7 +91,7 @@ processing_image = tonemapping_pass->Process(raster_context, raster_config, proc
      
              m_dof_pipeline = context.manager.Raster()
                                   .Vertex("core/utils/FullScreenQuad.hlsl")
-                                  .Pixel("pipelines/postprocess/color/Dof.hlsl")
+                                  .Pixel("pipelines/postprocess/filters/Dof.frag.hlsl")
                                   .Build<DofPipeline>(std::move(pso_full_screen_info));
          }
      
@@ -171,9 +171,9 @@ processing_image = tonemapping_pass->Process(raster_context, raster_config, proc
 
 4. 创建Shader
 
-   * 在 `shaders\pipelines\postprocess\color\` 目录下，创建 `Dof.hlsl`
+   * 在 `shaders\pipelines\postprocess\filters\` 目录下，创建 `Dof.frag.hlsl`
 
-   * 在 `Dof.hlsl` 中黏贴：
+   * 在 `Dof.frag.hlsl` 中黏贴：
 
      ```c++
      #include "core/common/Bindless.hlsl"
@@ -266,7 +266,7 @@ color = lerp(color, debug_color, param.debug_param);
 
 这个时候，我们已经可以进行一些比较有意思的修改了。比如，我们想实现一个 **检测边缘的十字算子**（就是机器学习课里学到的东西）。那么，我们就可以在Shader中对输入图像进行采样，并且实现这个功能。
 
-下面这段代码就是Cursor编写的一个检测边缘Shader。**你可以直接将Dof.hlsl的main函数替换为如下代码**：
+下面这段代码就是Cursor编写的一个检测边缘Shader。**你可以直接将Dof.frag.hlsl的main函数替换为如下代码**：
 
 ```c++
 // 可以直接替换原来的main函数
@@ -385,7 +385,7 @@ Shader可以实现无数种有趣、漂亮的动态效果。你可以在 [Shader
 
    * 如果你没有黏贴 边缘过滤的十字算子 代码，则可以跳过这一步
 
-   * 打开 `Dof.hlsl`，将main函数修改为：
+   * 打开 `Dof.frag.hlsl`，将main函数修改为：
 
      ```c++
      float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
@@ -438,7 +438,7 @@ $$虚化程度(COC, Circle\ of\ Confusion) = \Large\frac{像素到摄像机的�
   param.b_visualize_focus_plan = ui_config.b_visualize_focus_plan; // 可视化焦平面【新增代码】
   ```
 
-- 打开 `Dof.hlsl`，替换main函数为以下代码：
+- 打开 `Dof.frag.hlsl`，替换main函数为以下代码：
 
   ```c++
   float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
@@ -483,7 +483,7 @@ $$虚化程度(COC, Circle\ of\ Confusion) = \Large\frac{像素到摄像机的�
 3. Focus Plane Range：焦平面范围
 4. Visualize Focus Plane：一个bool值，勾选后则会在引擎中可视化焦平面区域
 
-我们修改 `Dof.hlsl` 的main函数为如下代码：
+我们修改 `Dof.frag.hlsl` 的main函数为如下代码：
 
 ```c++
 float4 main(float2 uv : TEXCOORD0) : SV_TARGET {

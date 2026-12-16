@@ -13,7 +13,7 @@ DirectionalShadowMaskPass::DirectionalShadowMaskPass(RasterContext& context) {
 
     pipeline = context.manager.Raster()
                    .Vertex("core/utils/FullScreenQuad.hlsl")
-                   .Pixel("pipelines/raster/deferred/lighting/shadows/ShadowMask.frag.hlsl")
+                   .Pixel("pipelines/raster/shadows/ShadowMask.frag.hlsl")
                    .Build<DirectionalShadowMaskPassPipeline>(std::move(pso_full_screen_info));
 }
 

@@ -1,98 +1,43 @@
-# 🎨 Shaders Architecture
+# Shader 目录与依赖
 
-## 🏗️ 目录结构总览
+找一个 Pass 时，先看它读取的资源由谁定义。依赖特定 GBuffer 编码或阴影数据布局的实现跟随对应渲染器。只处理图像、历史帧或曝光的实现按后处理功能归类。C++ 负责选择入口和编排帧内顺序，目录只描述代码归属。
 
-```mermaid
-graph TD
-    Root[Shaders] --> Core[Core: 基础设施]
-    Root --> Ext[External: 第三方库]
-    Root --> Feat[Features: 独立特性]
-    Root --> Mat[Materials: 材质定义]
-    Root --> Pipe[Pipelines: 渲染管线]
-    
-    Pipe --> Raster[Raster: 光栅化]
-    Pipe --> RT[Raytracing: 光线追踪]
-    Pipe --> PP[PostProcess: 后处理]
-    
-    RT --> Light[Lighting: 光照库*]
-```
+## 从一个反射像素看边界
 
-> **注意**：目前的 `lighting` 模块位于 `pipelines/raytracing` 下，虽然包含通用的光照定义（如 `Lighting.hlsl`），但目前主要供Raytracing pipeline使用。
+1. [几何阶段](pipelines/raster/geometry/GBuffer.hlsli)写出法线、金属度、粗糙度、材质 AO 等信息。普通几何和曲面细分共用这份编码。
+2. [延迟光照](pipelines/raster/lighting/RasterLightingPass.frag.hlsl)读取 GBuffer。开启 SSR 时，它把间接镜面反射留给后续的反射阶段。
+3. [SSR](pipelines/raster/reflections/Ssr.frag.hlsl)用同一份 GBuffer 追踪屏幕内的交点。射线离开屏幕时沿用[环境光](pipelines/raster/environment/EnvironmentLighting.hlsli)提供的预过滤天空。两种路径对间接镜面反射只计算一次权重。
+4. [追踪测试](test/ShaderSsrTraceRegression.hlsl)只需相机、射线和深度，直接复用 [SsrTrace.hlsli](pipelines/raster/reflections/SsrTrace.hlsli)，无需引入材质、环境纹理或像素入口。
 
-## 📂 详细目录字典
+SSR 因此放在 `raster/reflections/`。RTAO 虽然使用 Ray Query，但它和 SSAO、SSDO 共用光栅几何输入、运动矢量和合成约定，放在 `raster/ao/`。
 
-### 1. Core (核心层)
+## 目录速查
 
-**路径**: `shaders/core/`
-所有 Shader 的基石。这里的代码**严禁依赖**其他任何上层模块。
+以下路径从 `shaders/pipelines/` 起算。
 
-*   **`math/`**: 纯数学库（STL, Math）。
-*   **`common/`**: 引擎级通用定义（Bindless 宏, 全屏三角形 VS）。
-*   **`utils/`**: 工具函数（纹理拷贝, HiZ 构建）。
+| 目录 | 入口与职责 |
+| --- | --- |
+| [raster/culling](pipelines/raster/culling/) · [geometry](pipelines/raster/geometry/) | 可见性、Hi-Z、几何与 GBuffer。阴影深度复用 `GeometryPass.vert.hlsl` 和 `GeometryPass.frag.hlsl` 的 `SHADOW_DEPTH_PASS` 变体。 |
+| [raster/shadows](pipelines/raster/shadows/) · [lighting](pipelines/raster/lighting/) | 级联与过滤生成阴影遮罩。光照入口组合直射光、环境光和自发光，单独输出供 AO 使用的间接漫反射。 |
+| [raster/environment](pipelines/raster/environment/) · [reflections](pipelines/raster/reflections/) | 天空盒、环境预过滤、镜面反射权重、屏幕空间反射。 |
+| [raster/ao](pipelines/raster/ao/) | AO 输入、历史、SSAO、RTAO、SSDO、RTAO 降噪与合成。 |
+| [raster/gizmos](pipelines/raster/gizmos/) | 相机和级联阴影的辅助几何。 |
+| [raytracing/gbuffer](pipelines/raytracing/gbuffer/) · [lighting](pipelines/raytracing/lighting/) | 内联光追 GBuffer、光源准备与环境贴图处理。 |
+| [raytracing/restir_di](pipelines/raytracing/restir_di/) | `presample/` 预采样，随后生成初始样本、时域和空域重采样，最后着色。Reservoir 的存取与索引同在 `Reservoirs.hlsli`。 |
+| [raytracing/output](pipelines/raytracing/output/) · [basic](pipelines/raytracing/basic/) | 主管线的合成与可视化放在 `output/`。独立的 RayGen、Miss、ClosestHit 示例保留在 `basic/`。 |
+| [postprocess/aa](pipelines/postprocess/aa/) · [bloom](pipelines/postprocess/bloom/) · [filters](pipelines/postprocess/filters/) | FXAA、SMAA、TAA，辉光，双边滤波、上采样和标量拷贝。 |
+| [postprocess/tonemapping](pipelines/postprocess/tonemapping/) | `raster/` 和 `raytracing/` 各有直方图、曝光、色调映射三个入口。光栅侧用结构化直方图缓冲区，光追侧用带格式的缓冲区，各自保留参数布局。两边复用 [Histogram.hlsli](core/common/Histogram.hlsli) 的分桶权重。 |
 
-### 2. Pipelines (管线层)
+## 共享代码与入口
 
-**路径**: `shaders/pipelines/`
-具体的渲染流程实现。
+- [core](core/) 提供数学、资源访问与基础工具。例如光栅、阴影和 SMAA 都用 [ScreenSpace.hlsli](core/math/ScreenSpace.hlsli) 从深度重建世界位置。
+- [materials](materials/) 管理材质采样、切线空间和 BRDF。[RayHit.hlsli](materials/RayHit.hlsli) 供光追 GBuffer 和 ReSTIR DI 读取命中点材质。调用方先声明 Bindless 资源。
+- [features](features/) 放置高斯渲染、UI 和调试功能。[external](external/) 保存第三方库。
+- `pipelines/` 下的单阶段文件使用 `.vert.hlsl`、`.frag.hlsl` 或 `.comp.hlsl`。同一文件包含多个阶段时使用 `.hlsl`，由 C++ 指定入口名，例如 `TessellatedSurface.hlsl`、`SmaaPass.hlsl`。仅供包含的代码使用 `.hlsli`。`basic/` 的独立光追示例保留原有阶段扩展名。
+- 工程内的 `#include` 以 `shaders/` 或 `source/runtime/render/shaderheaders/` 为根。入口和测试复用头文件，避免互相包含可执行入口。`core/` 和 `materials/` 不依赖 `pipelines/`。
+- 移动文件时同步更新 C++ 加载路径、HLSL 引用和测试。
 
-*   **`raster/`**: 传统光栅化管线。
-    *   `deferred/`: 延迟渲染 GBuffer 和 Lighting Pass。
-    *   `forward/`: 前向渲染 Pass。目前没有实现。
-*   **`raytracing/`**: 光线追踪管线。
-    *   `basic/`: 基础光追入口 (RGen, RMiss, RChit)。
-    *   `passes/`: 具体的 RT Pass (如 GBufferRT, Composition)。
-    *   `restir_di/`: ReSTIR DI 算法的具体实现 Pass。
-    *   **`lighting/`**: 光追光照计算核心库（包含 ReSTIR 算法库、预计算逻辑）。
-*   **`postprocess/`**: 后处理特效。
-    *   `aa/`: 抗锯齿 (TAA, FXAA, SMAA)。
-    *   `denoise/`: 降噪器 (Bilateral, NRD 适配)。
-    *   `lighting_effects/`: 光照相关的后处理 (SSR, SSAO, SSDO)。
-
-### 3. Materials (材质层)
-
-**路径**: `shaders/materials/`
-定义表面的物理属性和材质模型。
-
-*   `Material.hlsl`: 材质数据结构定义。
-*   `PbrMaterial.frag.hlsl`: (Legacy) 包含 PBR 计算的 Pass。建议拆分为 `PBR.hlsli`。
-
-### 4. Features (特性层)
-
-**路径**: `shaders/features/`
-独立于主渲染管线的功能模块，即插即用。
-
-*   高斯渲染将在 P2 按当前架构重新实现；废弃的旧版 `3dgs/` Shader 已删除。
-*   `ui/`: 用户界面渲染 (Imgui 等)。
-*   `debug/`: 调试工具 (Meshlet Debug, Cull Debug)。
-
----
-
-## 📏 开发规范 (Guidelines)
-
-为了维护 Shader 代码的整洁和可维护性，请遵循以下规范：
-
-### 1. 文件命名约定
-
-*   **`.hlsl`**: **可编译的 Shader 源文件**。通常包含 `main`, `VSMain`, `raygen` 等入口函数。
-    *   *示例*: `GBufferVert.hlsl`, `ToneMappingPass.hlsl`
-*   **`.hlsli`**: **头文件/库文件**。仅包含结构体、函数定义，不包含入口点，不可单独编译。
-    *   *示例*: `Math.hlsli`, `Lighting.hlsl` (注: 建议库文件统一使用 `.hlsli` 后缀，目前部分历史文件仍为 `.hlsl`)。
-
-### 2. Include 路径规范
-
-*   **绝对路径优先**：所有 `#include` 必须基于 `shaders/` 根目录。
-*   **禁止相对回溯**：严禁使用 `../` 回溯路径。
-    *   ✅ 正确: `#include "core/math/Math.hlsli"`
-    *   ❌ 错误: `#include "../../core/math/Math.hlsli"`
-*   **第三方库例外**：`external/` 下的库可能包含其内部的相对引用，请勿随意修改其源码。
-
-### 3. 依赖原则
-
-*   **单向依赖**：`Pipelines` -> `Materials` -> `Core`。
-*   **禁止反向依赖**：`Core` 中的文件绝不能 include `Pipelines` 中的文件。
-*   **同层引用**：同一管线内的 Pass 可以互相引用（如 `raytracing/passes` 引用 `raytracing/inline`）。
-
-### 4. HLSL 资源绑定
+## HLSL 资源绑定
 
 普通资源直接声明，名称与 C++ 的 `DEFINE_SHADER_BUFFER`、`DEFINE_SHADER_TEX` 等参数一致。不要在业务 Shader 中填写 `register`、`space` 或 `vk::binding`。例如同一个 `surface_data` 可以被多个阶段读取。
 
@@ -124,7 +69,7 @@ Vulkan 按管线布局中最高的 Set 编号加一检查 `maxBoundDescriptorSet
 * 单独传递的常量块可使用 `core/common/ShaderAttributes.hlsli` 中的 `MOER_PUSH_CONSTANT ConstantBuffer<T> param;`。普通常量缓冲区直接声明为 `ConstantBuffer<T>`。有明确存储格式要求的 UAV 保留 `MOER_IMAGE_FORMAT(...)`。
 * 需要包含绘制起始偏移的顶点或实例编号时，使用 `core/common/DrawIndices.hlsli` 的 `Moer::DrawIndices` 和 `VertexIndex()`、`InstanceIndex()`。
 
-#### 自动 Bindless
+### 自动 Bindless
 
 同一条 Draw 或 Dispatch 的资源视图由 C++ 确定时，业务 HLSL 仍按名称声明资源。以 `core/utils/CopyTexture.cs.hlsl` 为例，`src_color` 和 `spl` 分别是纹理和采样器，`dst_color` 是输出 UAV。C++ 仍按原顺序传三个参数。只使用自动索引的着色器无需声明手动资源表，也无需传入 `bdls`。
 
@@ -156,7 +101,7 @@ static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
 
 资源数组、显式绑定、多变量声明、其他带属性的声明、`cbuffer` 块、`MOER_PUSH_CONSTANT` 和 `moer_constants` 继续使用原路径。Vulkan 对常量缓冲区直接生成按索引取块的表达式，遇到可能与局部变量或成员同名的情况会保留普通绑定。请为编译器保留 `moer_resource_indices`、`moer_index_*`、`moer_table_*` 和 `moer_load_*` 这些名称。
 
-#### 手动和自动路径如何共享资源
+### 手动和自动路径如何共享资源
 
 在 D3D12 和 Vulkan 上，两种写法只决定谁提供索引。每次绘制固定的参数由引擎生成索引块。若每个像素需要根据材质决定纹理，材质数据就要保存手动注册的索引。两者可以在同一个阶段使用，同一设备上同时有效的相同采样纹理视图或原始只读 buffer 视图共享槽位。Shader 直接用槽位访问描述符。
 
@@ -175,3 +120,15 @@ const uint32 decal = SampledTexture(texture, clamp);
 传入 `bdls` 时，命令保留已注册视图的快照。注销只移除本次注册，已录制的命令继续使用原槽位。跨帧材质必须持有注册，不能保存一次自动绑定临时取得的编号。替换视图时应更新后续使用的材质数据，还需保证在途命令能读取旧数据。RDG 仍须声明所有可能访问的候选资源。两种后端都无需额外提交 `UpdateBindlessArray`，Metal 的旧式 argument buffer 仍使用该命令。
 
 Vulkan 的 Set 5、6、7 分别存放 storage buffer、采样图像和采样器。Set 8～12 的自动绑定按提交分配。`tlas` 和 `prev_tlas` 分别按实参取索引。BLAS 由 TLAS 实例引用，构建顺序、前后帧切换以及 RDG 的加速结构依赖保持不变。
+
+## 维护与检查
+
+从仓库根目录运行以下只读检查。它直接读取源文件，能发现 Windows 上容易忽略的大小写错误和失效路径。CMake 会复制资源，旧构建目录里可能仍有已经迁走的文件。
+
+```powershell
+python -B tools/shaders/test_shader_paths.py
+```
+
+检查覆盖工程内 HLSL 的直接引用，以及渲染器、测试和回归脚本中直接写出的 `pipelines/` 入口路径。涉及宏变体或实际资源绑定时，还需编译对应入口、运行相关场景。
+
+`shaders/scripts/fix_hlsl_includes.ps1` 和 `fix_cpp_includes.ps1` 会改写文件，并跳过同名文件。两个 `Histogram.comp.hlsl` 应按各自的参数布局选择完整路径。删除旧实现前先核对入口、宏变体和调用方，历史版本可从 Git 查阅。

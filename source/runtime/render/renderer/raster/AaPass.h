@@ -159,7 +159,7 @@ public:
         };
 
         // smaa
-        constexpr std::string_view smaa_path = "pipelines/postprocess/aa/SmaaWrapper.hlsl";
+        constexpr std::string_view smaa_path = "pipelines/postprocess/aa/SmaaPass.hlsl";
         create_fullscreen_pipeline(
             smaa_edge_detection_pipeline, smaa_path, smaa_path, "SMAAEdgeDetectionVS_Wrapper", "SMAALumaEdgeDetectionPS_Wrapper"
         );
@@ -175,10 +175,10 @@ public:
 
         // fxaa
         create_fullscreen_pipeline(
-            fxaa_precompute_pipeline, "core/utils/FullScreenQuad.hlsl", "pipelines/postprocess/aa/FxaaPrecompute.hlsl"
+            fxaa_precompute_pipeline, "core/utils/FullScreenQuad.hlsl", "pipelines/postprocess/aa/FxaaPrecompute.frag.hlsl"
         );
         create_fullscreen_pipeline(
-            fxaa_pipeline, "core/utils/FullScreenQuad.hlsl", "pipelines/postprocess/aa/Fxaa.hlsl"
+            fxaa_pipeline, "core/utils/FullScreenQuad.hlsl", "pipelines/postprocess/aa/Fxaa.frag.hlsl"
         );
 
         // Other resources initialization

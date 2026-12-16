@@ -2,37 +2,20 @@
 #define FRAMEWORK_MATERIAL_HLSLI
 
 #include "core/common/Bindless.hlsl"
+#include "materials/SurfaceFrame.hlsli"
 
-template <typename T>
-T SampleTextureAndApplyFactor(int bindless_handle, float2 uv, T factor, T missing_value) {
-  T sample_value = 1.0;
-
-  if (bindless_handle >= 0) {
-    // 可以通过禁用mipmap来消除mesh之间的描边
-    sample_value = TextureHandle(bindless_handle).Sample2D<T>(uv);
-    // sample_value = TextureHandle(bindless_handle).SampleLevel<T>(uv, 0.0);
-
-  } else if (bindless_handle < -1) {
-    // assert bindless_handle == -2
-    // use -2 presents missing texture
-    sample_value = missing_value;
-  }
-
-  return sample_value * factor;
+// Base color and emissive use sRGB textures, all factors are linear.
+float4 SampleMaterialTexture(uint handle, float2 uv) {
+    return int(handle) >= 0 ? TextureHandle(handle).Sample2D<float4>(uv) : 1.0.xxxx;
 }
 
-float3 GetNormalFromNormalMap(int normal_map, float2 uv, float3 normal, float3 tangent) {
-  if (normal_map >= 0) {
-    float3 normal_in_tbn = normalize((TextureHandle(normal_map).Sample2D<float3>(uv) * 2.0) - 1.0); // Mipmap采样后的法线需要normalize
-    float3 bitangent = cross(normal, tangent);
-    float3x3 tbn = float3x3(tangent, bitangent, normal);
-    return normalize(mul(normal_in_tbn, tbn)); // TBN变换不保证长度不变，所以需要normalize
-  } else {
-    return normal;
-  }
+float3 GetNormalFromNormalMap(uint normal_map, float2 uv, float3 normal, float3 tangent, float3 world_position) {
+    if (int(normal_map) < 0)
+        return normal;
+
+    float3 local = TextureHandle(normal_map).Sample2D<float3>(uv) * 2.0 - 1.0;
+    return ApplyTangentNormal(local, normal, tangent, ddx(world_position), ddy(world_position), ddx(uv), ddy(uv));
 }
-
-
 
 #define Material_Standard_PBR 0
 

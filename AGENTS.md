@@ -124,36 +124,39 @@ source/
 ```
 
 ```
-shaders/                                # HLSL shader sources
+shaders/                                # HLSL shader sources (see shaders/README.md)
   core/
     common/
-      Bindless.hlsl                     # ★ Bindless heap definition (ArrayBuffer, TextureHandle, BINDLESS_BINDINGS)
-      Common.hlsl                       #   Shared utilities (WorldPosFromDepth, packing, etc.)
+      Bindless.hlsl                     # Bindless heap and resource access
+      Common.hlsl                       # Shared utilities (packing, etc.)
+    math/ScreenSpace.hlsli              # WorldPosFromDepth
   materials/
     Brdf.hlsli                          # PBR BRDF (GGX, multi-scatter)
     Material.hlsli                      # Material fetching
+    RayHit.hlsli                        # Ray hit attributes and materials for GBuffer and ReSTIR DI
   pipelines/
-    RasterCommon.hlsli                  # Raster shared helpers
-    raster/deferred/
-      geometry/                         # GBuffer shaders
+    raster/
+      culling/                          # Cull and Hi-Z
+      geometry/                         # GBuffer and shadow depth variants
       lighting/
-        Lighting.hlsli                  # Light accumulation
+        DirectLighting.hlsli            # Light accumulation
         RasterLightingPass.frag.hlsl    # Deferred lighting entry point
-        shadows/                        # ★ SHADOW SYSTEM
-          ShadowMask.frag.hlsl          #   Shadow mask entry (full-screen pass)
-          Shadows.hlsli                 #   Shadow dispatch (CSM / point)
-          CSM.hlsli                     #   Cascade selection, blend ratio
-          PCSS.hlsli                    #   PCSS blocker search + penumbra
-          PCF.hlsli                     #   PCF filtering
-          ShadowCore.hlsli              #   Bias, blocker stats
-          ShadowSampling.hlsli          #   Poisson disk, rotation, sampling utils
-      env_and_atmo/                     # Skybox shaders
+      shadows/                          # ShadowMask.frag.hlsl, CSM, PCF, PCSS
+      environment/                      # Skybox, prefilter, environment lighting
+      reflections/                      # SSR and shared SsrTrace.hlsli
+      ao/                               # SSAO, RTAO, SSDO, history, denoise, composite
+      gizmos/                           # Camera and cascades
+    raytracing/
+      gbuffer/                          # Ray queries and GBuffer processing
+      lighting/                         # Light and environment preparation
+      restir_di/                        # Presampling, reservoirs, resampling, shading
+      output/                           # Composition and visualization
+      basic/                            # Standalone ray stage examples
     postprocess/
-      lighting_effects/                 # AO (SSAO, RTAO, SSDO), SSR
-      aa/                               # SMAA, FXAA
-      denoise/                          # Bilateral, RTAO denoiser
-      color/                            # Tonemapping, bloom
-      common/                           # Upsample, copy pass
+      aa/                               # SMAA, FXAA, TAA
+      bloom/                            # Prefilter, downsample, upsample, apply
+      filters/                          # Bilateral filter, upsample and scalar copy
+      tonemapping/                      # Separate raster/ and raytracing/ bindings
 ```
 
 ## Key Patterns

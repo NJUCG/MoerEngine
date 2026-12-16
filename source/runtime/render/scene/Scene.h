@@ -361,18 +361,10 @@ private:
     uint64 m_gaussian_revision = 0;
 };
 
-struct SceneGeometryInstanceSnapshot {
-    uint64 key            = 0u;
-    Box3D  bounds{};
-    uint64 transform_hash = 0u;
-};
-
 struct SceneGeometrySnapshot {
-    Array<Box3D>                         primitive_bounds;
-    Array<SceneGeometryInstanceSnapshot> instances;
-    uint32                               renderable_instance_count = 0u;
-    uint32                               leaf_primitive_count      = 0u;
-    uint32                               skipped_invalid_count     = 0u;
+    Array<Box3D> primitive_bounds;
+    uint32       leaf_primitive_count  = 0u;
+    uint32       skipped_invalid_count = 0u;
 };
 
 struct SceneUpdateBatch {

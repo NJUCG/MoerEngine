@@ -6,6 +6,7 @@
 #include "renderer/Renderer.h"
 #include "rhi/RHIResource.h"
 
+#include <optional>
 #include <string>
 #include <unordered_set>
 
@@ -21,8 +22,6 @@ class GeometryPass;
 class TessellatedSurfacePass;
 class CsmGizmoPass;
 class DirectionalShadowMaskPass;
-class ProbeUpdatePass;
-class ProbeGizmoPass;
 class CameraGizmoPass;
 class LightingPass;
 class SkyboxPass;
@@ -85,9 +84,7 @@ private:
     UniquePtr<HiZBuildPass>                hiz_build_pass;
     UniquePtr<ShadowDepthPass>             shadow_depth_pass;
     UniquePtr<DirectionalShadowMaskPass>   directional_shadow_mask_pass;
-    UniquePtr<ProbeUpdatePass>             probe_update_pass;
     UniquePtr<CsmGizmoPass>                csm_gizmo_pass;
-    UniquePtr<ProbeGizmoPass>              probe_gizmo_pass;
     UniquePtr<CameraGizmoPass>             camera_gizmo_pass;
     UniquePtr<GeometryPass>                geometry_pass;
     UniquePtr<TessellatedSurfacePass>      tessellated_surface_pass;
@@ -110,7 +107,14 @@ private:
     // Cross-frame scheduling history; each pass still owns its temporal resources.
     bool m_had_visible_gaussians        = false; // Visibility transitions invalidate AA history.
     bool m_had_mesh_pipeline_work       = true;  // Mesh stage transitions invalidate Hi-Z and RTAO.
-    bool m_was_gaussian_display_context = false; // Entering this context resets exposure adaptation.
+    struct ExposureSource {
+        EShadingMode shading_mode;
+        bool         ao_only;
+        bool         gaussian;
+
+        bool operator==(const ExposureSource&) const = default;
+    };
+    std::optional<ExposureSource> m_last_exposure_source;
 
     Camera scene_view_camera;
     bool   scene_view_camera_initialized = false;

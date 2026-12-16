@@ -89,6 +89,8 @@ struct AoCompositeParam {
     float2 ao_resolution;
     uint   ao_mode;
     uint   is_half_resolution;
+    uint   include_bounce;
+    uint   indirect_only;
 };
 
 struct BilateralFilterDenoiserPipelineParam {
@@ -115,6 +117,7 @@ struct SsrPipelineParam {
     uint  ssr_sample_count;
     uint  ssr_is_enable_jitter;
     uint  ssr_is_force_ground_enable_ssr;
+    float3 ibl_scale;
 };
 
 struct SmaaSharedPipelineParam {
@@ -166,7 +169,7 @@ struct AutoExposureParam {
     uint enabled;
     uint debug_visualize;
     uint aces_tonemapping_enabled;
-    uint padding;
+    uint reset_history;
 };
 
 struct TonemappingPipelineParam {

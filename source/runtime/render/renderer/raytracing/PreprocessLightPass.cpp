@@ -97,7 +97,7 @@ void RequireBufferCapacity(const BufferRef& buffer, size_t required_elements, st
 PrepareLightPass::PrepareLightPass(ShaderManager& manager, BindlessArrayRef bindless_array) :
     bindless_array(std::move(bindless_array)),
     prepare_light_pipeline(manager.Compute<PrepareLightShaderPipeline>(
-        "pipelines/raytracing/lighting/precompute/PrepareLights.hlsl"
+        "pipelines/raytracing/lighting/PrepareLights.comp.hlsl"
     )) {}
 
 PrepareLightPass::RecordResources PrepareLightPass::CaptureResources(const RTContext& rt_ctx) const {

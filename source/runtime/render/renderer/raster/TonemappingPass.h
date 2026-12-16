@@ -80,7 +80,7 @@ public:
     ) const;
     void AddToGraph(
         RenderGraph& graph, const RasterContext& context, const RasterConfig& config,
-        RasterTexture input_image, float frame_time, GraphResources resources
+        RasterTexture input_image, float frame_time, bool reset_history, GraphResources resources
     );
     // The histogram handle can extend its graph lifetime for diagnostic readback;
     // its physical allocation never escapes the declaring record callbacks.
@@ -89,7 +89,6 @@ public:
     );
 
     [[nodiscard]] const BufferRef& GetExposureBuffer() const { return exposure_buffer; }
-    void ResetExposure(CommandList& commands);
 
 private:
     static void RecordClear(CommandList& commands, BufferView histogram);

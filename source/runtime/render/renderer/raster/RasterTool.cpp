@@ -1,14 +1,10 @@
 // 实现各独立 Raster Pass 共用的小型工具函数。
 
 #include "RasterTool.h"
-#include "log/LogSystem.h"
-#include "misc/Timer.h"
 #include "misc/Types.h"
 #include "rhi/RHICommon.h"
 
 #include <cassert>
-#include <source_location>
-#include <sstream>
 
 namespace Moer::Render::Raster {
 
@@ -125,32 +121,6 @@ std::string_view RasterTool::GetPointShadowCullingProfileScopeName(uint32 face) 
 std::string_view RasterTool::GetPointShadowDrawProfileScopeName(uint32 face) {
     assert(face < CUBE_FACE_Num);
     return s_point_shadow_draw_scope_names[face];
-}
-
-bool RasterTool::ShouldLogDebugEverySeconds(
-    double               seconds,
-    std::source_location location
-) {
-#if SPDLOG_ACTIVE_LEVEL > SPDLOG_LEVEL_DEBUG
-    (void)seconds;
-    (void)location;
-    return false;
-#else
-    const auto* logger = spdlog::default_logger_raw();
-    if (!logger->should_log(spdlog::level::debug) && !logger->should_backtrace()) {
-        return false;
-    }
-    if (seconds <= 0.0) {
-        return true;
-    }
-
-    static UnorderedMap<std::string, LoopedTimer> s_debug_log_timers;
-
-    std::ostringstream site_key;
-    site_key << location.file_name() << ':' << location.line();
-    auto timer_it = s_debug_log_timers.try_emplace(site_key.str(), seconds, true).first;
-    return timer_it->second.Tick();
-#endif
 }
 
 } // namespace Moer::Render::Raster

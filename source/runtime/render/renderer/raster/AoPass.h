@@ -56,10 +56,12 @@ public:
     DEFINE_SHADER_TEX(normal_tex);
     DEFINE_SHADER_TEX(depth_tex);
     DEFINE_SHADER_TEX(input_image);
+    DEFINE_SHADER_TEX(base_color_tex);
+    DEFINE_SHADER_TEX(mra_tex);
     DEFINE_SHADER_BUFFER(camera_mv_data);
     DEFINE_SHADER_SAMPLER(surface_sampler);
     DEFINE_SHADER_CONSTANT(SsdoPipelineParam, param);
-    DEFINE_SHADER_ARGS(normal_tex, depth_tex, input_image, camera_mv_data, surface_sampler, param);
+    DEFINE_SHADER_ARGS(normal_tex, depth_tex, input_image, base_color_tex, mra_tex, camera_mv_data, surface_sampler, param);
 };
 
 class AoCompositePipeline : public ComputePipeline {
@@ -71,11 +73,12 @@ public:
     DEFINE_SHADER_TEX(depth_tex);
     DEFINE_SHADER_TEX(normal_tex);
     DEFINE_SHADER_TEX(indirect_tex);
+    DEFINE_SHADER_TEX(diffuse_tex);
     DEFINE_SHADER_TEX(rw_output);
     DEFINE_SHADER_SAMPLER(ao_sampler);
     DEFINE_SHADER_SAMPLER(color_sampler);
     DEFINE_SHADER_CONSTANT(AoCompositeParam, param);
-    DEFINE_SHADER_ARGS(ao_tex, color_tex, depth_tex, normal_tex, indirect_tex, rw_output, ao_sampler, color_sampler, param);
+    DEFINE_SHADER_ARGS(ao_tex, color_tex, depth_tex, normal_tex, indirect_tex, diffuse_tex, rw_output, ao_sampler, color_sampler, param);
 };
 
 /**
@@ -91,6 +94,8 @@ public:
         RenderGraph::TextureHandle normal{};
         RenderGraph::TextureHandle depth{};
         RenderGraph::TextureHandle lighting_output{};
+        RenderGraph::TextureHandle base_color{};
+        RenderGraph::TextureHandle metal_rough_ao{};
         RenderGraph::TextureHandle ao_only{};
         RenderGraph::TextureHandle camera_motion_vector{};
         RenderGraph::BufferHandle  motion_vector_data{};
@@ -104,6 +109,7 @@ public:
         RenderGraph::TextureHandle depth{};
         RenderGraph::TextureHandle normal{};
         RenderGraph::TextureHandle ao_output{};
+        RenderGraph::TextureHandle indirect_diffuse{};
         RenderGraph::TextureHandle indirect{};
     };
 
@@ -115,6 +121,8 @@ public:
         DepthBufferRef            depth;
         TextureRef                noise;
         TextureRef                lighting;
+        TextureRef                base_color;
+        TextureRef                metal_rough_ao;
         BufferRef                 motion_vector_data{};
         CameraMotionVectorData    motion_vector_upload{};
         RaytracingTlasRef         tlas{};
@@ -131,6 +139,7 @@ public:
         DepthBufferRef    depth;
         TextureRef        normal;
         TextureRef        indirect;
+        TextureRef        diffuse;
         uint3             groups{};
     };
 
@@ -153,30 +162,30 @@ public:
 
         ao_pipeline = context.manager.Raster()
                           .Vertex("core/utils/FullScreenQuad.hlsl")
-                          .Pixel("pipelines/postprocess/lighting_effects/Ao.hlsl")
+                          .Pixel("pipelines/raster/ao/Ao.frag.hlsl")
                           .Build<AoPipeline>(std::move(create_pso_func()));
 
         {
             RtaoSampleModeMacros uniform_macros{};
             uniform_macros.SetMutation<RtaoPipeline::RTAO_COSINE_WEIGHTED>(false);
             rtao_pipeline_uniform = context.manager.Compute<RtaoPipeline>(
-                "pipelines/postprocess/lighting_effects/Rtao.hlsl", uniform_macros
+                "pipelines/raster/ao/Rtao.comp.hlsl", uniform_macros
             );
 
             RtaoSampleModeMacros cosine_macros{};
             cosine_macros.SetMutation<RtaoPipeline::RTAO_COSINE_WEIGHTED>(true);
             rtao_pipeline_cosine = context.manager.Compute<RtaoPipeline>(
-                "pipelines/postprocess/lighting_effects/Rtao.hlsl", cosine_macros
+                "pipelines/raster/ao/Rtao.comp.hlsl", cosine_macros
             );
         }
 
         ssdo_pipeline = context.manager.Raster()
                             .Vertex("core/utils/FullScreenQuad.hlsl")
-                            .Pixel("pipelines/postprocess/lighting_effects/Ssdo.hlsl")
+                            .Pixel("pipelines/raster/ao/Ssdo.frag.hlsl")
                             .Build<SsdoPipeline>(create_pso_func(true));
 
         ao_composite_pipeline = context.manager.Compute<AoCompositePipeline>(
-            "pipelines/postprocess/lighting_effects/AoComposite.hlsl"
+            "pipelines/raster/ao/AoComposite.comp.hlsl"
         );
 
         CreateMotionVectorData(context);
@@ -240,6 +249,8 @@ public:
         parameters.depth                                = context.textures.depth;
         parameters.noise                                = context.textures.noise_tex.tex;
         parameters.lighting                             = context.textures.lighting_output.tex;
+        parameters.base_color                           = context.textures.base_color.tex;
+        parameters.metal_rough_ao                       = context.textures.metal_rough_ao.tex;
         parameters.motion_vector_data                   = camera_mv_data_in_gpu;
         parameters.motion_vector_upload.world2clip_prev = Transpose(
             accepted_frame ? accepted_frame->view_projection : camera.GetViewProjectionMatrix()
@@ -323,7 +334,9 @@ public:
 
         if (parameters.mode == EAoMode::SSDO || parameters.mode == EAoMode::SSDO_AO_ONLY) {
             cmd_list.Gfx(
-                        ssdo_pipeline, parameters.normal, parameters.depth->GetView(), parameters.lighting, parameters.motion_vector_data, Sampler(SF_LINEAR, SAM_REPEAT), parameters.ssdo
+                        ssdo_pipeline, parameters.normal, parameters.depth->GetView(), parameters.lighting,
+                        parameters.base_color, parameters.metal_rough_ao, parameters.motion_vector_data,
+                        Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE), parameters.ssdo
             )
                 .Draw(
                     "SSDO Pass",
@@ -366,6 +379,11 @@ public:
         CompositeRecordParameters parameters{};
         auto&                     param = parameters.shader;
         param.ao_mode                   = static_cast<uint32>(ui_config.ao_mode);
+        param.indirect_only             = ui_config.IsSsdoDiffuseView();
+        param.include_bounce            = ui_config.ao_mode == EAoMode::SSDO &&
+            (ui_config.shading_mode == EShadingMode::DEFAULT_PBR ||
+             ui_config.shading_mode == EShadingMode::INDIRECT_DIFFUSE) &&
+            !ui_config.shadow_csm_visualize_cascade;
         param.is_half_resolution        = frame.half_resolution ? 1u : 0u;
         param.full_resolution           = float2(context.textures.ao_output.GetSize());
         param.inv_full_resolution       = float2(1.0f) / param.full_resolution;
@@ -373,6 +391,7 @@ public:
         parameters.output               = context.textures.ao_output;
         parameters.ao                   = frame.Output().tex;
         parameters.color                = context.textures.lighting_output.tex;
+        parameters.diffuse              = context.textures.indirect_diffuse.tex;
         parameters.depth                = context.textures.depth;
         parameters.normal               = context.textures.normal.tex;
         // A non-SSDO dispatch never samples indirect light. Bind an already declared input.
@@ -390,6 +409,7 @@ public:
                     parameters.depth->GetView(),
                     parameters.normal,
                     parameters.indirect,
+                    parameters.diffuse,
                     parameters.output.tex,
                     Sampler(SF_LINEAR, parameters.shader.is_half_resolution ? SAM_CLAMP_TO_EDGE : SAM_REPEAT),
                     Sampler(SF_LINEAR, SAM_REPEAT),

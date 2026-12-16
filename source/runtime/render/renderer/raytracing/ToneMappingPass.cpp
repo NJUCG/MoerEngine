@@ -36,11 +36,11 @@ ToneMappingPass::ToneMappingPass(
     auto owner = MakeShared<RecordingOwner>();
     owner->histogram_pipeline =
         manager.Compute<HistogramPipeline>(
-            "pipelines/raytracing/postprocess/Histogram.hlsl"
+            "pipelines/postprocess/tonemapping/raytracing/Histogram.comp.hlsl"
         );
     owner->exposure_pipeline =
         manager.Compute<ExposurePipeline>(
-            "pipelines/raytracing/postprocess/Exposure.hlsl"
+            "pipelines/postprocess/tonemapping/raytracing/Exposure.comp.hlsl"
         );
 
     VertexStream     stream{};
@@ -52,7 +52,7 @@ ToneMappingPass::ToneMappingPass(
     owner->tone_mapping =
         manager.Raster()
             .Vertex("core/utils/FullScreenQuad.hlsl")
-            .Pixel("pipelines/raytracing/postprocess/ToneMappingPass.hlsl")
+            .Pixel("pipelines/postprocess/tonemapping/raytracing/Tonemapping.frag.hlsl")
             .Build<ToneMappingPassPipeline>(std::move(pso_info));
 
     owner->constants = device.CreateBuffer<Moer::byte>(

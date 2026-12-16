@@ -16,9 +16,10 @@ namespace Moer::Render::Raster {
 
 // Full-resolution only textures
 #define RASTER_TEXTURES_TABLE                                                                       \
-    X(base_color, Tex2DTag, TexConfig::Default(PF_R8G8B8A8_UNORM).Usage(E_SAMPLED_COLOR))           \
+    X(base_color, Tex2DTag, TexConfig::Default(PF_R8G8B8A8_SRGB).Usage(E_SAMPLED_COLOR))           \
     X(normal, Tex2DTag, TexConfig::Default(PF_A2B10G10R10_UNORM_PACK32).Usage(E_SAMPLED_COLOR))     \
     X(metal_rough_ao, Tex2DTag, TexConfig::Default(PF_R8G8B8A8_UNORM).Usage(E_SAMPLED_COLOR))       \
+    X(emissive, Tex2DTag, TexConfig::Default(PF_B10G11R11_UFLOAT_PACK32).Usage(E_SAMPLED_COLOR))      \
     X(shadow_mask, Tex2DTag, TexConfig::Default(PF_R8_UNORM).Usage(E_SAMPLED_COLOR))                \
     X(lighting_output, Tex2DTag, TexConfig::Default(PF_R16G16B16A16_SFLOAT).Usage(E_SAMPLED_COLOR)) \
     X(ao_output,                                                                                    \
@@ -26,7 +27,7 @@ namespace Moer::Render::Raster {
       TexConfig::Default(PF_R16G16B16A16_SFLOAT)                                                    \
           .Usage(E_SAMPLED_COLOR | ETextureUsageFlags::UNORDERED_ACCESS))                           \
     X(denoiser_output, Tex2DTag, TexConfig::Default(PF_R16G16B16A16_SFLOAT).Usage(E_SAMPLED_COLOR)) \
-    X(upsample_output, Tex2DTag, TexConfig::Default(PF_R16G16B16A16_SFLOAT).Usage(E_SAMPLED_COLOR)) \
+    X(indirect_diffuse, Tex2DTag, TexConfig::Default(PF_R16G16B16A16_SFLOAT).Usage(E_SAMPLED_COLOR)) \
     X(ssr_output, Tex2DTag, TexConfig::Default(PF_R16G16B16A16_SFLOAT).Usage(E_SAMPLED_COLOR))      \
     X(aa_texture_1, Tex2DTag, TexConfig::Default(PF_R16G16B16A16_SFLOAT).Usage(E_SAMPLED_COLOR))    \
     X(aa_texture_2, Tex2DTag, TexConfig::Default(PF_R16G16B16A16_SFLOAT).Usage(E_SAMPLED_COLOR))    \
@@ -68,7 +69,7 @@ namespace Moer::Render::Raster {
     X(cubemap_tex,                                                                                  \
       TexCubeTag,                                                                                   \
       TexConfig::Asset("Skybox/WaterScene")                                                         \
-          .Format(PF_R8G8B8A8_UNORM)                                                                \
+          .Format(PF_R8G8B8A8_SRGB)                                                                 \
           .Usage(E_S_TRANSFER))
 
 // Textures that also have a half-resolution (size/2) variant (NAME_half)
@@ -111,6 +112,20 @@ struct RasterTextures {
 #undef X
 
     DepthBufferRef depth;
+
+    // Built once from the static sky. Independent of viewport size and frame history.
+    TextureRef sky_diffuse;
+    TextureRef sky_specular;
+    TextureRef env_brdf;
+
+    Array<RHIColorAttachmentInfo> GBufferAttachments() const {
+        return {
+            RHIColorAttachmentInfo::Preset(base_color.tex->GetFormat()),
+            RHIColorAttachmentInfo::Preset(normal.tex->GetFormat()),
+            RHIColorAttachmentInfo::Preset(metal_rough_ao.tex->GetFormat()),
+            RHIColorAttachmentInfo::Preset(emissive.tex->GetFormat())
+        };
+    }
 
     struct HiZTexture : RasterTexture {
         Array<uint32> mip_handles;

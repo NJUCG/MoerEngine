@@ -46,11 +46,6 @@ struct SceneViewGizmoConfig {
     bool show_csm_bounding_spheres = true;
     uint32 csm_cascade_visibility_mask = (1u << CSM_MAX_CASCADES) - 1u;
 
-    bool show_probe_gi                = false;
-    bool show_probe_gi_probes         = true;
-    bool show_probe_gi_volume_bounds  = true;
-    bool show_probe_gi_adaptive_cells = false;
-
     float line_thickness = 0.004f;
 };
 

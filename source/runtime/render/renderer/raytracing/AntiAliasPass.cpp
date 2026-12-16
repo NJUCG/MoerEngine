@@ -15,7 +15,7 @@ namespace Moer::Render::Raytracing {
 AntialiasPass::AntialiasPass(RenderDevice& _device, ShaderManager& _manager) {
     auto owner = MakeShared<RecordingOwner>();
     owner->pipeline =
-        _manager.Compute<TAAPipeline>("pipelines/raytracing/postprocess/TAAPass.hlsl");
+        _manager.Compute<TAAPipeline>("pipelines/postprocess/aa/Taa.comp.hlsl");
     owner->constants = _device.CreateBuffer<Moer::byte>(
         "PostProcess::TAAConstantBuffer", sizeof(TAAParams), EBufferUsageFlags::CONSTANT_BUFFER
     );

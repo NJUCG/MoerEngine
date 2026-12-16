@@ -47,7 +47,7 @@ public:
 
         pipeline = context.manager.Raster()
                        .Vertex("core/utils/FullScreenQuad.hlsl")
-                       .Pixel("pipelines/postprocess/denoise/BilateralFilterDenoiser.hlsl")
+                       .Pixel("pipelines/postprocess/filters/BilateralFilter.frag.hlsl")
                        .Build<BilateralFilterDenoiserPipeline>(std::move(pipeline_info));
     }
 

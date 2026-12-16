@@ -19,8 +19,6 @@
 #include "TessellatedSurfacePass.h"
 #include "HiZBuildPass.h"
 #include "LightingPass.h"
-#include "ProbeGizmoPass.h"
-#include "ProbeUpdatePass.h"
 #include "RasterResource.h"
 #include "RasterTextures.h"
 #include "RasterTool.h"
@@ -43,7 +41,6 @@
 #include <algorithm>
 #include <chrono>
 #include <optional>
-#include <sstream>
 #include <string_view>
 #include <utility>
 
@@ -89,10 +86,8 @@ RasterRenderer::RasterRenderer(
     render_graph_debug_dump    = graph_config.debug_dump;
     parallel_recording_enabled = graph_config.parallel_recording;
     if (device.GetRHIType() == ERHIType::Metal) {
-        auto& raster_config = config->raster_config;
-        ApplyMetalAoFallback(raster_config);
-        raster_config.probe_gi_enabled = false;
-        LOG_INFO("[Metal][Raster] RTAO requests use SSAO; Probe GI is disabled by default");
+        ApplyMetalAoFallback(config->raster_config);
+        LOG_INFO("[Metal][Raster] RTAO requests use SSAO");
     }
     LOG_INFO(
         "[RenderGraph] Raster execution mode: compiled, upper recording: {}",
@@ -121,9 +116,7 @@ RasterRenderer::RasterRenderer(
     hiz_build_pass               = MakeUnique<HiZBuildPass>(raster_context);
     shadow_depth_pass            = MakeUnique<ShadowDepthPass>(raster_context);
     directional_shadow_mask_pass = MakeUnique<DirectionalShadowMaskPass>(raster_context);
-    probe_update_pass            = MakeUnique<ProbeUpdatePass>(raster_context);
     csm_gizmo_pass               = MakeUnique<CsmGizmoPass>(raster_context);
-    probe_gizmo_pass             = MakeUnique<ProbeGizmoPass>(raster_context);
     camera_gizmo_pass            = MakeUnique<CameraGizmoPass>(raster_context);
     geometry_pass                = MakeUnique<GeometryPass>(raster_context);
     tessellated_surface_pass     = MakeUnique<TessellatedSurfacePass>(raster_context);
@@ -194,213 +187,6 @@ void RasterRenderer::Run(const SharedPtr<EditorConfig> editor_config, const Engi
         }
     }
 }
-
-struct LightingUploadRecordParameters {
-    LightingData data{};
-    BufferRef    output{};
-};
-
-[[nodiscard]] static LightingUploadRecordParameters PrepareGlobalLightingData(
-    RasterContext&      context,
-    const SceneUpdateBatch& updates,
-    const RasterConfig& ui_config,
-    const Camera&       camera
-) {
-    const uint32  cascade_count = ui_config.shadow_csm_num_of_cascades;
-    LightingData  prepared_data = context.lighting_data;
-    LightingData* lighting_data = &prepared_data;
-
-    lighting_data->clip2world      = Transpose(camera.GetViewProjectionMatrixInv());
-    lighting_data->light_count     = updates.light_count;
-    lighting_data->camera_position = camera.GetPosition();
-
-    // Shadow Parameters
-    lighting_data->shadow_map_mode              = static_cast<int>(ui_config.shadow_map_mode);
-    lighting_data->shadow_sampling_mode         = ui_config.shadow_sampling_mode;
-    lighting_data->shadow_csm_num_of_cascades   = cascade_count;
-    lighting_data->shadow_csm_sm_size           = ui_config.shadow_csm_sm_size;
-    lighting_data->shadow_csm_visualize_cascade = ui_config.shadow_csm_visualize_cascade;
-
-    // Shadow Map
-    for (uint32 cascade_index = 0; cascade_index < cascade_count; ++cascade_index) {
-        lighting_data->cascade_shadow_map[cascade_index] =
-            context.csm_data.shadow_map_textures[cascade_index].hdl;
-    }
-    lighting_data->point_shadow_map = context.point_shadow_data.shadow_cubes[0].handle;
-    lighting_data->light_pos        = context.point_shadow_data.shadow_cubes[0].light_pos;
-    lighting_data->light_radius     = context.point_shadow_data.shadow_cubes[0].far_plane;
-
-    // Shadow Transform
-    for (uint32 cascade_index = 0; cascade_index < cascade_count; ++cascade_index) {
-        lighting_data->world2shadow_clip[cascade_index] =
-            Transpose(lighting_data->world2shadow_clip[cascade_index]);
-    }
-    lighting_data->world2view = Transpose(camera.GetViewMatrix());
-    lighting_data->near_clip  = camera.GetNearClip();
-    lighting_data->far_clip   = camera.GetFarClip();
-
-    lighting_data->is_csm_blend_enabled = ui_config.shadow_csm_blend_option ? 1 : 0;
-    // Shader 仅使用有效前缀，未启用的级联槽位保持不变。
-
-    // PCSS
-    lighting_data->light_size_world = ui_config.shadow_pcss_light_size_world;
-    lighting_data->pcss_enabled     = ui_config.shadow_pcss_enabled ? 1 : 0;
-
-    // BRDF
-
-    lighting_data->brdf_enable_multi_scatter = ui_config.shading_brdf_enable_multi_scatter ? 1 : 0;
-    lighting_data->brdf_NDF_mode             = static_cast<uint32>(ui_config.shading_brdf_NDF_mode);
-    lighting_data->brdf_G_mode               = static_cast<uint32>(ui_config.shading_brdf_G_mode);
-    lighting_data->brdf_G_is_ibl             = ui_config.shading_brdf_G_is_ibl ? 1 : 0;
-
-    context.probe_volume.FillLightingData(*lighting_data);
-
-    if (ui_config.probe_gi_enabled && RasterTool::ShouldLogDebugEverySeconds(2.0)) {
-        const uint32       resident_bricks  = context.probe_volume.GetResidentBrickCount();
-        const uint32       scheduled_bricks = context.probe_volume.GetScheduledBrickCount();
-        const uint32       deferred_bricks  = resident_bricks > scheduled_bricks ? resident_bricks - scheduled_bricks : 0u;
-        std::ostringstream stream;
-        stream << "[ProbeGI] Runtime lighting params: enabled=" << lighting_data->probe_system_config.x
-               << " debug=" << lighting_data->probe_system_config.y
-               << " probe_buffer=" << lighting_data->probe_system_config.z
-               << " volume_buffer=" << lighting_data->probe_system_config.w
-               << " visibility_atlas=" << lighting_data->probe_system_atlas.x
-               << " irradiance_atlas=" << lighting_data->probe_system_atlas.y
-               << " irradiance_texture=" << lighting_data->probe_system_atlas.z
-               << " visibility_texture=" << lighting_data->probe_system_atlas.w
-               << " volumes=" << lighting_data->probe_system_counts.x
-               << " probes=" << lighting_data->probe_system_counts.y
-               << " brick_buffer=" << lighting_data->probe_system_counts.z
-               << " page_table=" << lighting_data->probe_system_counts.w
-               << " cell_buffer=" << lighting_data->probe_system_hierarchy.x
-               << " cells=" << lighting_data->probe_system_hierarchy.y
-               << " max_level=" << lighting_data->probe_system_hierarchy.z
-               << " layout_generation=" << lighting_data->probe_system_hierarchy.w
-               << " base_probes=" << context.probe_volume.GetProbeCount()
-               << " hierarchy_probes=" << context.probe_volume.GetHierarchyProbeCount()
-               << " requested_bricks=" << context.probe_volume.GetRequestedBrickCount() << "/"
-               << context.probe_volume.GetBrickCount()
-               << " requested_probes=" << context.probe_volume.GetRequestedProbeCount() << "/"
-               << context.probe_volume.GetHierarchyProbeCount()
-               << " resident_bricks=" << resident_bricks << "/"
-               << context.probe_volume.GetBrickCount()
-               << " resident_probes=" << context.probe_volume.GetResidentProbeCount() << "/"
-               << context.probe_volume.GetHierarchyProbeCount()
-               << " published_bricks=" << context.probe_volume.GetPublishedBrickCount()
-               << " pending_load_bricks=" << context.probe_volume.GetPendingLoadBrickCount()
-               << " cached_bricks=" << context.probe_volume.GetCachedBrickCount()
-               << " physical_allocations=" << context.probe_volume.GetPhysicalAllocationCount()
-               << " physical_probes=" << context.probe_volume.GetAllocatedPhysicalProbeCount() << "/"
-               << context.probe_volume.GetPhysicalAllocatorCapacity()
-               << " target_physical_capacity=" << context.probe_volume.GetPhysicalProbeCapacity()
-               << " free_physical_probes=" << context.probe_volume.GetFreePhysicalProbeCount()
-               << " retiring_allocations=" << context.probe_volume.GetRetiringAllocationCount()
-               << " retiring_probes=" << context.probe_volume.GetRetiringProbeCount()
-               << " capacity_evicted_bricks=" << context.probe_volume.GetCapacityEvictedBrickCount()
-               << " streaming=" << (ui_config.probe_gi_streaming_enabled ? 1 : 0)
-               << " stream_budgets=(" << ui_config.probe_gi_streaming_load_budget << ", "
-               << ui_config.probe_gi_streaming_eviction_budget << ")"
-               << " loaded_bricks=" << context.probe_volume.GetStreamingLoadedBrickCount()
-               << " evicted_bricks=" << context.probe_volume.GetStreamingEvictedBrickCount()
-               << " reclaimed_allocations="
-               << context.probe_volume.GetStreamingReclaimedAllocationCount()
-               << " allocation_stalls=" << context.probe_volume.GetStreamingAllocationStallCount()
-               << " clipmap_volumes=" << context.probe_volume.GetClipmapVolumeCount()
-               << " clipmap_scrolled=" << context.probe_volume.GetClipmapScrolledVolumeCount()
-               << " prefetched_bricks=" << context.probe_volume.GetPrefetchedBrickCount()
-               << " reused_l0_bricks=" << context.probe_volume.GetClipmapReusedBrickCount()
-               << " prefetch=" << (ui_config.probe_gi_motion_prefetch_enabled ? 1 : 0)
-               << " prefetch_threshold=" << ui_config.probe_gi_motion_prefetch_threshold
-               << " prefetch_keep_frames=" << ui_config.probe_gi_motion_prefetch_keep_frames
-               << " scheduler=" << (ui_config.probe_gi_update_scheduler_enabled ? 1 : 0)
-               << " update_budget=" << ui_config.probe_gi_update_brick_budget
-               << " scheduled_bricks=" << scheduled_bricks << "/" << resident_bricks
-               << " scheduled_probes=" << context.probe_volume.GetScheduledProbeCount() << "/"
-               << context.probe_volume.GetResidentProbeCount()
-               << " deferred_bricks=" << deferred_bricks
-               << " dirty_tracking=" << (ui_config.probe_gi_dirty_tracking_enabled ? 1 : 0)
-               << " dirty_regions=" << context.probe_volume.GetDirtyRegionCount()
-               << " global_dirty=0x" << std::hex << context.probe_volume.GetGlobalDirtyReasons() << std::dec
-               << " dirty_bricks=" << context.probe_volume.GetDirtyBrickCount()
-               << " scheduled_dirty=" << context.probe_volume.GetScheduledDirtyBrickCount()
-               << " deferred_dirty=" << context.probe_volume.GetDeferredDirtyBrickCount()
-               << " dirty_influence_scale=" << ui_config.probe_gi_dirty_influence_scale
-               << " intensity=" << ui_config.probe_gi_intensity
-               << " hit_lights=" << lighting_data->light_count
-               << " trace_distance=" << ui_config.probe_gi_trace_distance
-               << " trace_rays=" << ui_config.probe_gi_trace_ray_count
-               << " ray_sequence=rotated_fibonacci"
-               << " placement=history_iterative(16x3+verify)"
-               << " visibility=(" << ui_config.probe_gi_visibility_bias << ", "
-               << ui_config.probe_gi_visibility_power << ", "
-               << ui_config.probe_gi_visibility_min_weight << ", "
-               << ui_config.probe_gi_visibility_strength << ")"
-               << " sky=" << ui_config.probe_gi_sky_intensity;
-        LOG_DEBUG("{}", stream.str());
-    }
-
-    return LightingUploadRecordParameters{
-        .data = std::move(prepared_data),
-        .output = context.lighting_data_buffer
-    };
-}
-
-static void RecordGlobalLightingData(
-    CommandList& cmd_list,
-    const LightingUploadRecordParameters& parameters
-) {
-    cmd_list.CopyFrom(
-        std::span<const byte>(
-            reinterpret_cast<const byte*>(&parameters.data), sizeof(LightingData)
-        ),
-        parameters.output->GetView()
-    );
-}
-
-class LightingUploadPass {
-public:
-    struct GraphResources {
-        RenderGraph::BufferHandle lighting_data{};
-    };
-
-    void AddToGraph(
-        RenderGraph&                                  graph,
-        RasterContext&                                context,
-        const SceneUpdateBatch&                       updates,
-        const RasterConfig&                           config,
-        const Camera&                                 camera,
-        GraphResources                                resources,
-        std::span<const RenderGraph::SetupPassHandle> setup_dependencies = {}
-    ) const {
-        auto prepared = graph.AddSetupPass(
-            "UploadLightingData.Prepare",
-            uint8{0},
-            [&context, &updates, &config, &camera](const uint8&) {
-                return PrepareGlobalLightingData(context, updates, config, camera);
-            },
-            setup_dependencies
-        );
-        if (!prepared.IsValid()) {
-            return;
-        }
-
-        graph.AddRecordPass(
-            "UploadLightingData",
-            [resources](RenderGraph::PassBuilder& builder) {
-                builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Transfer)
-                    .Write(resources.lighting_data, RenderGraph::BufferAccessType::TransferDestination)
-                    .SideEffect();
-            },
-            [prepared](CommandList& cmd_list) {
-                ScopedGpuMarker marker(
-                    cmd_list, "Pass: UploadLightingData", GpuMarkerPalette::Pass()
-                );
-                RecordGlobalLightingData(cmd_list, prepared.Get());
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
-        );
-    }
-};
 
 RasterFramePacket
 RasterRenderer::PrepareFrame(const SharedPtr<EditorConfig> editor_config, const EngineHooks& hooks) {
@@ -798,6 +584,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
     bool       raster_pipeline_recorded = false;
     Matrix4x4f raster_commit_view_proj  = Matrix4x4f::Identity();
     std::optional<AoFrameResources> raster_ao_frame;
+    std::optional<ExposureSource> exposure_source;
     EAaMode raster_commit_aa_mode{EAaMode::NONE};
     uint8      raster_commit_aa_phase   = 0u;
 
@@ -843,6 +630,15 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
         }
 
         auto& raster_config = frame_packet.raster_config;
+#if WITH_CUDA
+        raster_config.ai_is_cuda_enabled = raster_config.ai_is_cuda_enabled && tensor_rt_pass &&
+            raster_config.shading_mode == EShadingMode::DEFAULT_PBR && !raster_config.IsAoOnly();
+#else
+        raster_config.ai_is_cuda_enabled = false;
+#endif
+        // One radiance scale for the visible sky, diffuse lighting and reflection misses.
+        const float3 sky_scale = SkyboxPass::RadianceScale(scene_updates, raster_config);
+        const float3 ibl_scale = sky_scale * raster_config.ibl_intensity;
 
         const auto& scene_tick_state = scene_updates.tick_state;
         if (scene_updates.tick_gpu_update) {
@@ -882,8 +678,9 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             aa_pass->ResetHistory();
         const bool gaussian_display_context =
             has_visible_gaussians || (frame_packet.has_gaussian_assets && !has_meshes);
-        const bool reset_exposure = gaussian_display_context && !m_was_gaussian_display_context;
-        m_was_gaussian_display_context = gaussian_display_context;
+        exposure_source = ExposureSource{raster_config.shading_mode, raster_config.IsAoOnly(), gaussian_display_context};
+        const bool reset_exposure = exposure_source != m_last_exposure_source || scene_updates.initial_gpu_update ||
+                                    (scene_updates.tick_gpu_update && scene_updates.tick_gpu_update->full_rebuild);
         m_had_visible_gaussians        = has_visible_gaussians;
         if (has_visible_gaussians && raster_config.aa_mode == EAaMode::SMAA_T2X)
             raster_config.aa_mode = EAaMode::SMAA_1X;
@@ -976,11 +773,12 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
 
         struct RasterGraphResources {
             RenderGraph::TokenHandle   shadow_maps;
-            RenderGraph::TokenHandle   probe_volume;
             RenderGraph::BufferHandle  lighting_data;
             RenderGraph::TextureHandle base_color;
             RenderGraph::TextureHandle normal;
             RenderGraph::TextureHandle metal_rough_ao;
+            RenderGraph::TextureHandle emissive;
+            RenderGraph::TextureHandle indirect_diffuse;
             RenderGraph::TextureHandle depth;
             RenderGraph::TextureHandle cubemap;
             RenderGraph::TextureHandle hiz_current;
@@ -1103,8 +901,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 };
 
                 graph_resources.shadow_maps = graph.ImportToken("shadow_maps", &raster_context.csm_data);
-                graph_resources.probe_volume =
-                    graph.ImportToken("probe_volume", &raster_context.probe_volume);
                 auto* lighting_data_buffer = raster_context.lighting_data_buffer.Get();
                 assert(lighting_data_buffer != nullptr);
                 graph_resources.lighting_data =
@@ -1119,6 +915,9 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 graph_resources.normal = import_texture("normal", raster_context.textures.normal.tex);
                 graph_resources.metal_rough_ao =
                     import_texture("metal_rough_ao", raster_context.textures.metal_rough_ao.tex);
+                graph_resources.emissive = import_texture("emissive", raster_context.textures.emissive.tex);
+                graph_resources.indirect_diffuse =
+                    import_texture("indirect_diffuse", raster_context.textures.indirect_diffuse.tex);
                 graph_resources.depth =
                     import_texture("depth", raster_context.textures.depth);
                 graph_resources.cubemap = import_texture("cubemap", raster_context.textures.cubemap_tex.tex);
@@ -1196,133 +995,10 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
 
             {
                 MOER_PROFILE_SCOPE("Raster.DeclareMainPasses");
-                if (reset_exposure) {
-                    graph.AddRecordPass(
-                        "Exposure.Reset",
-                        [&](RenderGraph::PassBuilder& builder) {
-                            builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Transfer)
-                                .Write(graph_resources.tonemapping_exposure, RenderGraph::BufferAccessType::TransferDestination);
-                        },
-                        [this](CommandList& commands) {
-                            tonemapping_pass->ResetExposure(commands);
-                        },
-                        RenderGraph::PassRecordPolicy::ParallelAllowed
-                    );
-                }
-                if (has_meshes) {
-                    shadow_depth_handle = shadow_depth_pass->AddToGraph(
-                        graph, raster_context, scene_updates, raster_config, camera, {.shadow_maps = graph_resources.shadow_maps}
-                    );
-                    probe_update_pass->AddToGraph(
-                        graph,
-                        raster_context,
-                        scene_updates,
-                        raster_config,
-                        camera,
-                        time,
-                        {.probe_volume = graph_resources.probe_volume}
-                    );
-
-                    LightingUploadPass{}.AddToGraph(
-                        graph,
-                        raster_context,
-                        scene_updates,
-                        raster_config,
-                        camera,
-                        {.lighting_data = graph_resources.lighting_data}
-                    );
-
-                    geometry_pass->AddToGraph(
-                        graph,
-                        raster_context,
-                        raster_config,
-                        camera,
-                        {.hiz_previous   = graph_resources.hiz_previous,
-                         .base_color     = graph_resources.base_color,
-                         .normal         = graph_resources.normal,
-                         .metal_rough_ao = graph_resources.metal_rough_ao,
-                         .depth          = graph_resources.depth},
-                        status.culling_stats
-                    );
-                    tessellated_surface_pass->AddToGraph(
-                        graph,
-                        raster_context,
-                        raster_config,
-                        camera,
-                        {
-                            .base_color = graph_resources.base_color,
-                            .normal = graph_resources.normal,
-                            .metal_rough_ao = graph_resources.metal_rough_ao,
-                            .depth = graph_resources.depth
-                        }
-                    );
-                    hiz_build_pass->AddToGraph(
-                        graph,
-                        raster_context,
-                        {.depth = graph_resources.depth, .hiz_current = graph_resources.hiz_current}
-                    );
-                    directional_shadow_mask_pass->AddToGraph(
-                        graph,
-                        raster_context,
-                        {.normal        = graph_resources.normal,
-                         .depth         = graph_resources.depth,
-                         .lighting_data = graph_resources.lighting_data,
-                         .shadow_maps   = graph_resources.shadow_maps,
-                         .shadow_mask   = graph_resources.shadow_mask}
-                    );
-                    lighting_pass->AddToGraph(
-                        graph,
-                        raster_context,
-                        raster_config,
-                        {
-                            .base_color = graph_resources.base_color,
-                            .normal = graph_resources.normal,
-                            .metal_rough_ao = graph_resources.metal_rough_ao,
-                            .depth = graph_resources.depth,
-                            .shadow_mask = graph_resources.shadow_mask,
-                            .lighting_data = graph_resources.lighting_data,
-                            .probe_volume = graph_resources.probe_volume,
-                            .lighting_output = graph_resources.lighting_output,
-                            .scene_lights = graph_resources.scene_lights,
-                            .gaussian_shadow_textures = gaussian_parameters.shadow_maps,
-                            .gaussian_shadow_data = gaussian_parameters.shadow_data
-                        }
-                    );
-                }
-                skybox_pass->AddToGraph(
-                    graph,
-                    raster_context,
-                        scene_updates,
-                    raster_config,
-                    camera,
-                    {
-                        .depth = graph_resources.depth,
-                        .cubemap = graph_resources.cubemap,
-                        .lighting_output = graph_resources.lighting_output
-                    },
-                    !has_meshes
-                );
-
-                if (has_meshes && draw_scene_gizmos && scene_gizmos.show_probe_gi) {
-                    RasterConfig probe_gizmo_config = raster_config;
-                    probe_gizmo_config.probe_gi_gizmo_enabled =
-                        scene_gizmos.show_probe_gi_probes;
-                    probe_gizmo_config.probe_gi_volume_bounds_enabled =
-                        scene_gizmos.show_probe_gi_volume_bounds;
-                    if (scene_gizmos.show_probe_gi_adaptive_cells) {
-                        probe_gizmo_config.probe_gi_debug_mode = 9;
-                    }
-                    probe_gizmo_pass->AddToGraph(
-                        graph,
-                        raster_context,
-                        std::move(probe_gizmo_config),
-                        camera,
-                        {.probe_volume    = graph_resources.probe_volume,
-                         .lighting_output = graph_resources.lighting_output}
-                    );
-                }
-
-                if (has_meshes) {
+                // Only SSDO samples the shaded scene to estimate a bounce.
+                const bool ao_needs_lighting = raster_config.ao_mode == EAoMode::SSDO ||
+                                               raster_config.ao_mode == EAoMode::SSDO_AO_ONLY;
+                const auto add_occlusion = [&] {
                     const auto& ao_frame = *raster_ao_frame;
                     ao_pass->AddToGraph(
                         graph,
@@ -1335,6 +1011,8 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                             .normal = graph_resources.normal,
                             .depth = graph_resources.depth,
                             .lighting_output = graph_resources.lighting_output,
+                            .base_color = graph_resources.base_color,
+                            .metal_rough_ao = graph_resources.metal_rough_ao,
                             .ao_only = graph_resources.ao_only,
                             .camera_motion_vector = graph_resources.camera_motion_vector,
                             .motion_vector_data = graph_resources.motion_vector_data,
@@ -1356,6 +1034,106 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                             .history_geometry = graph_resources.ao_geometry_read
                         }
                     );
+                };
+
+                if (has_meshes) {
+                    shadow_depth_handle = shadow_depth_pass->AddToGraph(
+                        graph, raster_context, scene_updates, raster_config, camera, {.shadow_maps = graph_resources.shadow_maps}
+                    );
+
+                    lighting_pass->AddUploadToGraph(
+                        graph,
+                        raster_context,
+                        scene_updates,
+                        raster_config,
+                        camera,
+                        graph_resources.lighting_data
+                    );
+
+                    geometry_pass->AddToGraph(
+                        graph,
+                        raster_context,
+                        raster_config,
+                        camera,
+                        {.hiz_previous   = graph_resources.hiz_previous,
+                         .base_color     = graph_resources.base_color,
+                         .normal         = graph_resources.normal,
+                         .metal_rough_ao = graph_resources.metal_rough_ao,
+                         .emissive       = graph_resources.emissive,
+                         .depth          = graph_resources.depth},
+                        status.culling_stats
+                    );
+                    tessellated_surface_pass->AddToGraph(
+                        graph,
+                        raster_context,
+                        raster_config,
+                        camera,
+                        {
+                            .base_color = graph_resources.base_color,
+                            .normal = graph_resources.normal,
+                            .metal_rough_ao = graph_resources.metal_rough_ao,
+                            .emissive = graph_resources.emissive,
+                            .depth = graph_resources.depth
+                        }
+                    );
+                    hiz_build_pass->AddToGraph(
+                        graph,
+                        raster_context,
+                        {.depth = graph_resources.depth, .hiz_current = graph_resources.hiz_current}
+                    );
+                    directional_shadow_mask_pass->AddToGraph(
+                        graph,
+                        raster_context,
+                        {.normal        = graph_resources.normal,
+                         .depth         = graph_resources.depth,
+                         .lighting_data = graph_resources.lighting_data,
+                         .shadow_maps   = graph_resources.shadow_maps,
+                         .shadow_mask   = graph_resources.shadow_mask}
+                    );
+                    if (!ao_needs_lighting) {
+                        add_occlusion();
+                    }
+                    lighting_pass->AddToGraph(
+                        graph,
+                        raster_context,
+                        raster_config,
+                        ibl_scale,
+                        {
+                            .base_color = graph_resources.base_color,
+                            .normal = graph_resources.normal,
+                            .metal_rough_ao = graph_resources.metal_rough_ao,
+                            .emissive = graph_resources.emissive,
+                            .depth = graph_resources.depth,
+                            .shadow_mask = graph_resources.shadow_mask,
+                            .lighting_data = graph_resources.lighting_data,
+                            .lighting_output = graph_resources.lighting_output,
+                            .indirect_diffuse = graph_resources.indirect_diffuse,
+                            .scene_lights = graph_resources.scene_lights,
+                            .gaussian_shadow_textures = gaussian_parameters.shadow_maps,
+                            .gaussian_shadow_data = gaussian_parameters.shadow_data
+                        }
+                    );
+                }
+                if (!has_meshes || raster_config.shading_mode == EShadingMode::DEFAULT_PBR) {
+                    skybox_pass->AddToGraph(
+                        graph,
+                        raster_context,
+                        sky_scale,
+                        camera,
+                        {
+                            .depth = graph_resources.depth,
+                            .cubemap = graph_resources.cubemap,
+                            .lighting_output = graph_resources.lighting_output
+                        },
+                        !has_meshes
+                    );
+                }
+
+                if (has_meshes) {
+                    if (ao_needs_lighting) {
+                        add_occlusion();
+                    }
+                    const auto& ao_frame = *raster_ao_frame;
                     ao_pass->AddCompositeToGraph(
                         graph,
                         raster_context,
@@ -1367,6 +1145,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                             .depth = graph_resources.depth,
                             .normal = graph_resources.normal,
                             .ao_output = graph_resources.ao_output,
+                            .indirect_diffuse = graph_resources.indirect_diffuse,
                             .indirect = graph_resources.ao_indirect
                         }
                     );
@@ -1419,15 +1198,17 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                         graph,
                         raster_context,
                         raster_config,
+                        ibl_scale,
                         camera,
                         processing_image,
                         {.input          = processing_image_resource,
                          .normal         = graph_resources.normal,
                          .depth          = graph_resources.depth,
                          .metal_rough_ao = graph_resources.metal_rough_ao,
+                         .base_color     = graph_resources.base_color,
                          .ssr_output     = graph_resources.ssr_output}
                     );
-                    if (raster_config.ssr_is_ssr_enabled != 0) {
+                    if (raster_config.UseScreenSpaceReflections()) {
                         processing_image          = raster_context.textures.ssr_output;
                         processing_image_resource = graph_resources.ssr_output;
                     }
@@ -1486,6 +1267,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                     raster_config,
                     processing_image,
                     frame_time,
+                    reset_exposure,
                     {.input              = processing_image_resource,
                      .exposure           = graph_resources.tonemapping_exposure,
                      .tonemapping_output = graph_resources.tonemapping_output}
@@ -1647,9 +1429,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 "claimed; preserving the slots and skipping this frame's presents."
             );
         }
-
-        raster_context.probe_volume.TrackFrameSubmission(cmd_list, time);
-
     };
     const bool tail_profile_bound = ensure_profile_source(
         cmd_list, graphics_profile_binding, tail_source_order
@@ -1743,6 +1522,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
         frame_native_accepted = timeline->WaitSubmitted(time);
     }
     if (frame_native_accepted && raster_pipeline_recorded) {
+        m_last_exposure_source = exposure_source;
         if (raster_ao_frame) {
             raster_context.CommitHiZHistory(raster_commit_view_proj);
             ao_pass->CommitFrame(*raster_ao_frame, raster_commit_view_proj);

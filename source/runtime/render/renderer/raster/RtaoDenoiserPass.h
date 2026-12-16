@@ -53,7 +53,7 @@ public:
         );
         rtao_denoiser_pso = context.manager.Raster()
                                 .Vertex("core/utils/FullScreenQuad.hlsl")
-                                .Pixel("pipelines/postprocess/denoise/RtaoDenoiser.hlsl")
+                                .Pixel("pipelines/raster/ao/RtaoDenoiser.frag.hlsl")
                                 .Build<RtaoDenoiserPassPipeline>(std::move(info));
     }
 

@@ -22,7 +22,7 @@ BloomPass::BloomPass(ShaderManager& manager, EPixelFormat scene_format) {
     );
     prefilter_pipeline = manager.Raster()
                              .Vertex("core/utils/FullScreenQuad.hlsl")
-                             .Pixel("pipelines/postprocess/color/BloomPrefilter.frag.hlsl")
+                             .Pixel("pipelines/postprocess/bloom/BloomPrefilter.frag.hlsl")
                              .Build<BloomPassPrefilterPipeline>(std::move(prefilter_info));
 
     GfxPsoCreateInfo downsample_info(
@@ -30,7 +30,7 @@ BloomPass::BloomPass(ShaderManager& manager, EPixelFormat scene_format) {
     );
     downsample_pipeline = manager.Raster()
                               .Vertex("core/utils/FullScreenQuad.hlsl")
-                              .Pixel("pipelines/postprocess/color/BloomDownSample.frag.hlsl")
+                              .Pixel("pipelines/postprocess/bloom/BloomDownSample.frag.hlsl")
                               .Build<BloomPassDownSamplePipeline>(std::move(downsample_info));
 
     GfxPsoCreateInfo upsample_info(
@@ -38,7 +38,7 @@ BloomPass::BloomPass(ShaderManager& manager, EPixelFormat scene_format) {
     );
     upsample_pipeline = manager.Raster()
                             .Vertex("core/utils/FullScreenQuad.hlsl")
-                            .Pixel("pipelines/postprocess/color/BloomUpSample.frag.hlsl")
+                            .Pixel("pipelines/postprocess/bloom/BloomUpSample.frag.hlsl")
                             .Build<BloomPassUpSamplePipeline>(std::move(upsample_info));
 
     GfxPsoCreateInfo apply_info(
@@ -48,7 +48,7 @@ BloomPass::BloomPass(ShaderManager& manager, EPixelFormat scene_format) {
     );
     apply_pipeline = manager.Raster()
                          .Vertex("core/utils/FullScreenQuad.hlsl")
-                         .Pixel("pipelines/postprocess/color/BloomApply.frag.hlsl")
+                         .Pixel("pipelines/postprocess/bloom/BloomApply.frag.hlsl")
                          .Build<BloomApplyPipeline>(std::move(apply_info));
 }
 

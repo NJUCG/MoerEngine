@@ -511,12 +511,6 @@ if (NOT APPLE AND MOER_VULKAN_TEST_SUPPORT)
     set_target_properties(${test_target} PROPERTIES FOLDER ${moer_test_folder})
 endif()
 
-foreach(probe IN ITEMS PhysicalAllocator AdaptiveLayout GeometryClassifier DirtyTracker Clipmap Streaming)
-    add_executable(TestProbe${probe} "Probe${probe}Test.cpp")
-    target_link_libraries(TestProbe${probe} PRIVATE Moer::Render)
-    set_target_properties(TestProbe${probe} PROPERTIES FOLDER ${moer_test_folder})
-endforeach()
-
 set(test_target TestTaskGraph)
 add_executable(${test_target} "TaskGraphTest.cpp")
 target_include_directories(${test_target}

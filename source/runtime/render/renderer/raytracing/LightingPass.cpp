@@ -17,23 +17,23 @@ LightingPass::LightingPass(ShaderManager& _manager, BindlessArrayRef bindless_ar
     bindless_array(std::move(bindless_array)) {
 
     presample_light_pipeline      = std::move(_manager.Compute<PresampleLightPipeline>(
-        "pipelines/raytracing/lighting/precompute/PresampleLight.hlsl"
+        "pipelines/raytracing/restir_di/presample/PresampleLight.comp.hlsl"
     ));
     presample_env_map_pipeline    = std::move(_manager.Compute<PresampleEnvMapPipeline>(
-        "pipelines/raytracing/lighting/precompute/PresampleEnvmap.hlsl"
+        "pipelines/raytracing/restir_di/presample/PresampleEnvmap.comp.hlsl"
     ));
     presample_light_grid_pipeline = std::move(_manager.Compute<PresampleLightGridPipeline>(
-        "pipelines/raytracing/lighting/precompute/PresampleLightGrid.hlsl"
+        "pipelines/raytracing/restir_di/presample/PresampleLightGrid.comp.hlsl"
     ));
 
     generate_initial_sample_pipeline = std::move(_manager.Compute<GenerateInitialSamplePipeline>(
-        "pipelines/raytracing/restir_di/GenerateInitialSamples.hlsl"
+        "pipelines/raytracing/restir_di/GenerateInitialSamples.comp.hlsl"
     ));
     temporal_resample_pipeline       = std::move(
-        _manager.Compute<TemporalResamplePipeline>("pipelines/raytracing/restir_di/TemporalResampling.hlsl")
+        _manager.Compute<TemporalResamplePipeline>("pipelines/raytracing/restir_di/TemporalResampling.comp.hlsl")
     );
     spatial_resample_pipeline = std::move(
-        _manager.Compute<SpatialResamplePipeline>("pipelines/raytracing/restir_di/SpatialResampling.hlsl")
+        _manager.Compute<SpatialResamplePipeline>("pipelines/raytracing/restir_di/SpatialResampling.comp.hlsl")
     );
 
     int with_nrd = WITH_NRD;
@@ -44,7 +44,7 @@ LightingPass::LightingPass(ShaderManager& _manager, BindlessArrayRef bindless_ar
 #pragma pop_macro("WITH_NRD")
 
     di_shade_sample_pipeline = std::move(
-        _manager.Compute<DIShadeSamplePipeline>("pipelines/raytracing/restir_di/Shading.hlsl", mutation_set)
+        _manager.Compute<DIShadeSamplePipeline>("pipelines/raytracing/restir_di/Shading.comp.hlsl", mutation_set)
     );
 
     auto& device    = RenderDevice::Get();

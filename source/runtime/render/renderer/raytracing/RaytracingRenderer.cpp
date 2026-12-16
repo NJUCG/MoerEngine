@@ -783,10 +783,9 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                 Box3D scene_bounds{};
                 scene_bounds.min = float3(0.f);
                 scene_bounds.max = float3(0.f);
-                for (const auto& instance : frame_packet.scene_updates.geometry->instances) {
-                    if (instance.bounds.IsValid()) {
-                        scene_bounds.Expand(instance.bounds);
-                    }
+                // CaptureGeometrySnapshot already filtered invalid world-space bounds.
+                for (const auto& bounds : frame_packet.scene_updates.geometry->primitive_bounds) {
+                    scene_bounds.Expand(bounds);
                 }
 
                 const float3 extent     = scene_bounds.max - scene_bounds.min;

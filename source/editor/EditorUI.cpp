@@ -846,14 +846,6 @@ void EditorUI::ShowViewportWindow(
                 }
                 ImGui::Separator();
 
-                ImGui::Checkbox("Probe GI", &gizmos.show_probe_gi);
-                ImGui::BeginDisabled(!gizmos.show_probe_gi);
-                ImGui::Checkbox("Probe Points", &gizmos.show_probe_gi_probes);
-                ImGui::Checkbox("Probe Volumes", &gizmos.show_probe_gi_volume_bounds);
-                ImGui::Checkbox("Adaptive Cells", &gizmos.show_probe_gi_adaptive_cells);
-                ImGui::EndDisabled();
-                ImGui::Separator();
-
                 ImGui::SliderFloat("Line Thickness", &gizmos.line_thickness, 0.001f, 0.02f);
                 ImGui::EndMenu();
             }
