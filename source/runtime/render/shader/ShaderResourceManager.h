@@ -13,6 +13,7 @@
 #include "shader/ShaderMutation.h"
 #include <condition_variable>
 #include <filesystem>
+#include <optional>
 #include <string_view>
 #include <type_traits>
 
@@ -124,21 +125,18 @@ struct RasterPipelineConstructor {
     template<typename TPipeline>
         requires std::is_base_of_v<RasterPipeline, TPipeline>
     TPipeline Build(GfxPsoCreateInfo&& _pso_info) {
-        if constexpr (requires { TPipeline::binding_mode; }) {
-            for (auto* source : {&vertex_shader_source, &hull_shader_source, &domain_shader_source,
-                                 &geometry_shader_source, &task_shader_source, &mesh_shader_source,
-                                 &pixel_shader_source}) {
-                if (auto* asset = std::get_if<ShaderAsset>(source))
-                    asset->environment.binding_mode = TPipeline::binding_mode;
-            }
-        }
-        PipelineHandle handle = CreatePipeline(std::move(_pso_info), TPipeline::GetArgumentMetadata());
-        return TPipeline(handle);
+        std::optional<ShaderBindingMode> binding_mode;
+        if constexpr (requires { TPipeline::binding_mode; })
+            binding_mode = TPipeline::binding_mode;
+        return TPipeline(CreatePipeline(std::move(_pso_info), TPipeline::GetArgumentMetadata(), binding_mode));
     };
 
 private:
-    RENDER_API PipelineHandle
-    CreatePipeline(GfxPsoCreateInfo&& _pso_info, PipelineArgumentMetadata&& argument_metadata);
+    RENDER_API PipelineHandle CreatePipeline(
+        GfxPsoCreateInfo&&               pso_info,
+        PipelineArgumentMetadata&&       argument_metadata,
+        std::optional<ShaderBindingMode> binding_mode
+    );
 
     ShaderSource vertex_shader_source;
     ShaderSource pixel_shader_source;

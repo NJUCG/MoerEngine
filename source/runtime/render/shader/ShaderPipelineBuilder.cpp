@@ -126,8 +126,9 @@ RasterPipelineConstructor::RasterPipelineConstructor(Render::RenderDevice& _devi
     shader_manager(_manager) {}
 
 PipelineHandle RasterPipelineConstructor::CreatePipeline(
-    GfxPsoCreateInfo&&         pso_info,
-    PipelineArgumentMetadata&& argument_metadata
+    GfxPsoCreateInfo&&               pso_info,
+    PipelineArgumentMetadata&&       argument_metadata,
+    std::optional<ShaderBindingMode> binding_mode
 ) {
     const ShaderStageSource candidates[] = {
         {ST_VERTEX, &vertex_shader_source},
@@ -151,6 +152,8 @@ PipelineHandle RasterPipelineConstructor::CreatePipeline(
     pipeline_shader_info.shaders.reserve(stage_sources.size());
     for (const ShaderStageSource& stage : stage_sources) {
         ShaderSource source = *stage.source;
+        if (auto* asset = std::get_if<ShaderAsset>(&source); asset && binding_mode)
+            asset->environment.binding_mode = *binding_mode;
         ApplyGraphicsShaderDefines(source, stage.shader_type, platform, uses_tessellation);
         Shader& shader = shader_manager.ResolvePipelineShader(
             std::move(source), stage.shader_type, pipeline_shader_info.argument_metadata
