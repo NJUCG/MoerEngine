@@ -1,4 +1,5 @@
 #include "Core.h"
+#include "TessellationGeometryReadback.h"
 #include "config/ConfigManager.h"
 #include "log/LogSystem.h"
 #include "misc/RAII.h"
@@ -337,6 +338,13 @@ int main(int argc, char** argv) {
         device  = true;
         shaders = true;
         RunDescriptorReadback(pressure);
+        const auto& device_features = static_cast<VulkanDevice*>(RenderDevice::Get().GetImpl())->GetCoreFeatures();
+        const auto& features = device_features.GetCore10Features();
+        if (features.tessellationShader && features.geometryShader) {
+            Testing::CheckTessellationGeometryReadback();
+        } else {
+            std::cout << "[SKIP] Combined tessellation and geometry stages unavailable\n";
+        }
     } catch (const std::exception& error) {
         std::cerr << "[FAIL] " << error.what() << '\n';
         result = 1;

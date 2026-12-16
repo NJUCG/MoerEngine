@@ -1,3 +1,4 @@
+#include "TessellationGeometryReadback.h"
 #include "config/ConfigManager.h"
 #include "rhi/RHI.h"
 #include "rhi/RHICommand.h"
@@ -380,10 +381,10 @@ void Raster() {
         CommandList      task_commands;
         DrawBatch        task_batch;
         task_batch.Emplace<Triangle>(task_pipeline.handle).RegisterMeshDispatch(DispatchMeshData::Dispatch({1, 1, 1}));
-        task_commands.Gfx("amplification shader", Rect2D(0, 0, 7, 5), ColorAttachment{.target = texture.Get()}).AcceptDrawBatch(std::move(task_batch)).Dispatch();
+        task_commands.Gfx("task shader", Rect2D(0, 0, 7, 5), ColorAttachment{.target = texture.Get()}).AcceptDrawBatch(std::move(task_batch)).Dispatch();
         auto task_read = task_commands.Readback(texture->GetView());
         Submit(task_commands);
-        Require(std::memcmp(Result(task_read).Bytes().data(), pixels.Bytes().data(), pixels.ByteSize()) == 0, "Amplification shader payload dispatch mismatch");
+        Require(std::memcmp(Result(task_read).Bytes().data(), pixels.Bytes().data(), pixels.ByteSize()) == 0, "Task shader payload dispatch mismatch");
     }
     GfxPsoCreateInfo      offset_info(RHIRasterizeInfo::Preset<Rast::CULL_NONE>(), VertexStream{}, {RHIColorAttachmentInfo::Preset<>(PF_R8G8B8A8_UNORM)});
     auto                  offset_pipeline = ShaderManager::Get().Raster().Vertex("test/D3D12Backend.hlsl", "OffsetVertexMain").Pixel("test/D3D12Backend.hlsl", "PixelMain").Build<DrawOffsets>(std::move(offset_info));
@@ -623,6 +624,7 @@ int main() {
         Compute();
         SubresourcesAndClears();
         Raster();
+        Moer::Render::Testing::CheckTessellationGeometryReadback();
         Multiview();
         Raytracing();
         IndirectAndRecovery();
