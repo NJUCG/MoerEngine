@@ -247,34 +247,41 @@ void CheckSerialization() {
 }
 
 void CheckStageBindings() {
-    // All four entries use the same C++ argument, but each is compiled independently.
+    constexpr auto surface  = "pipelines/raster/deferred/geometry/TessellatedSurface.hlsl";
+    constexpr auto graphics = "test/GraphicsStages.hlsl";
     constexpr struct {
         EShaderType stage;
+        const char* source;
         const char* entry;
+        const char* parameter;
         uint32      set;
     } stages[] = {
-        {ST_VERTEX, "SurfaceVS", 1},
-        {ST_HULL, "SurfaceHS", 2},
-        {ST_DOMAIN, "SurfaceDS", 3},
-        {ST_FRAGMENT, "SurfacePS", 0},
+        {ST_VERTEX, surface, "SurfaceVS", "surface_data", 1},
+        {ST_HULL, surface, "SurfaceHS", "surface_data", 2},
+        {ST_DOMAIN, surface, "SurfaceDS", "surface_data", 3},
+        {ST_FRAGMENT, surface, "SurfacePS", "surface_data", 0},
+        {ST_HULL, graphics, "HullMain", "work_count", 2},
+        {ST_GEOMETRY, graphics, "GeometryMain", "draw_color", 4},
+        {ST_AMPLIFICATION, graphics, "TaskMain", "work_count", 2},
+        {ST_MESH, graphics, "MeshMain", "draw_color", 1},
     };
-    for (const auto& [stage, entry, set] : stages) {
+    for (const auto& [stage, source, entry, parameter, set] : stages) {
         ShaderCompilerInput input{};
         input.target_info               = {stage, SP_VULKAN_SM6};
         input.entry_point               = entry;
-        input.relative_source_file_path = "pipelines/raster/deferred/geometry/TessellatedSurface.hlsl";
+        input.relative_source_file_path = source;
         input.shader_name               = entry;
         const auto spirv = ShaderCompiler::Compile(ShaderCompilerInput(input));
-        Require(spirv.b_succeeded, "Failed to compile the Vulkan tessellation shader");
+        Require(spirv.b_succeeded, "Failed to compile a Vulkan graphics stage");
         const auto* resource =
-            spirv.parameter_map.reflect_map.at("surface_data").GetSpirvReflection().TryGetResource();
+            spirv.parameter_map.reflect_map.at(parameter).GetSpirvReflection().TryGetResource();
         Require(resource && resource->set == set && resource->binding == 0 && resource->custom_flag.active,
-                "Shared constant buffer did not get its stage-local Vulkan binding");
+                "Constant buffer did not get its stage-local Vulkan binding");
 #if defined(_WIN32)
         input.target_info.shader_platform = SP_WIN_D3D_SM6;
         const auto dxil = ShaderCompiler::Compile(std::move(input));
-        Require(dxil.b_succeeded, "Failed to compile the D3D12 tessellation shader");
-        const auto& cb = dxil.parameter_map.reflect_map.at("surface_data").GetDxilReflection();
+        Require(dxil.b_succeeded, "Failed to compile a D3D12 graphics stage");
+        const auto& cb = dxil.parameter_map.reflect_map.at(parameter).GetDxilReflection();
         Require(cb.space == 0 && cb.slot == 0, "Vulkan stage numbering leaked into DXIL");
 #endif
     }

@@ -54,4 +54,14 @@ void NoBindlessMain() {
 void IndexOnlyMain() {
     result[0] = LoadBindlessIndex(TEST_INDEX);
 }
+
+// Keep the fourth table active for the Vulkan reflection test.
+[numthreads(1, 1, 1)]
+void AccelerationStructureMain() {
+    RayDesc ray = {float3(0, 0, 0), 0.0, float3(0, 0, 1), 1.0};
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+    query.TraceRayInline(gaccelg__114514_bdls[LoadBindlessIndex(TEST_INDEX)], 0, 0xff, ray);
+    while (query.Proceed()) {}
+    result[0] = float(query.CommittedStatus());
+}
 #endif

@@ -54,8 +54,8 @@ using ShaderFileDependency      = Moer::Render::ShaderFileDependency;
 using ReflectParamInfo          = Moer::Render::ReflectParamInfo;
 
 namespace {
-// ValidateGraphicsShaderStages excludes mesh + vertex and geometry + tessellation.
-// These mutually exclusive stages can reuse the same descriptor set.
+// The mesh path replaces the vertex, tessellation and geometry stages.
+// Mesh and Task can therefore reuse the Vertex and Hull sets respectively.
 constexpr Moer::uint32 VulkanStageSet(EShaderType stage) {
     switch (stage) {
         case ST_VERTEX:
@@ -63,12 +63,13 @@ constexpr Moer::uint32 VulkanStageSet(EShaderType stage) {
         case ST_RAY_MISS:
             return 1;
         case ST_HULL:
-        case ST_GEOMETRY:
         case ST_AMPLIFICATION:
         case ST_RAY_CLOSESTHIT:
             return 2;
         case ST_DOMAIN:
             return 3;
+        case ST_GEOMETRY:
+            return 4;
         default:
             return 0; // Pixel and compute, and the default space for library profiles.
     }

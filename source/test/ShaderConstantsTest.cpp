@@ -305,7 +305,7 @@ void CheckBindlessAddress(EShaderPlatform platform) {
         Require(bindings && bindings->buffer && bindings->image && bindings->sampler,
                 "Bindless descriptor arrays disappeared");
         Require(bindings->buffer->binding == (vulkan ? 0 : 1), "Wrong buffer descriptor binding");
-        Require(bindings->buffer->set == 4 && bindings->image->set == 5 && bindings->sampler->set == 6,
+        Require(bindings->buffer->set == 5 && bindings->image->set == 6 && bindings->sampler->set == 7,
                 "Bindless resources must stay above the stage descriptor sets");
         const auto* result = output.parameter_map.reflect_map.at("result").GetSpirvReflection().TryGetResource();
         Require(result && result->set == 0, "Compute output must use the default set");
@@ -354,6 +354,16 @@ void CheckBindlessAddress(EShaderPlatform platform) {
     Require(ValidatePipelineConstants(graphics, 8) == 8, "Unused address consumed push constant capacity");
     if (vulkan) {
         const auto only_metadata = BindlessOnly::GetArgumentMetadata();
+        const auto ray = CompileBindlessTest(
+            only_metadata, platform, ST_COMPUTE, "AccelerationStructureMain", false, true
+        );
+        const auto* ray_tables = ray.parameter_map.reflect_map.at(std::string(ReflectParamInfo::bdls_name))
+            .GetSpirvReflection().TryGetBindlessArray();
+        Require(ray_tables && ray_tables->acceleration_structure &&
+                ray_tables->acceleration_structure->custom_flag.active &&
+                ray_tables->acceleration_structure->set == 8 && ray_tables->acceleration_structure->binding == 0,
+                "The bindless acceleration structure must use set 8, binding 0");
+
         auto index_only = CompileBindlessTest(only_metadata, platform, ST_COMPUTE, "IndexOnlyMain", false, true);
         const auto& bindings = *index_only.parameter_map.reflect_map.at(std::string(ReflectParamInfo::bdls_name))
             .GetSpirvReflection().TryGetBindlessArray();
