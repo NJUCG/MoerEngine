@@ -175,33 +175,3 @@ const uint32 decal = SampledTexture(texture, clamp);
 传入 `bdls` 时，命令保留已注册视图的快照。注销只移除本次注册，已录制的命令继续使用原槽位。跨帧材质必须持有注册，不能保存一次自动绑定临时取得的编号。替换视图时应更新后续使用的材质数据，还需保证在途命令能读取旧数据。RDG 仍须声明所有可能访问的候选资源。两种后端都无需额外提交 `UpdateBindlessArray`，Metal 的旧式 argument buffer 仍使用该命令。
 
 Vulkan 的 Set 5、6、7 分别存放 storage buffer、采样图像和采样器。Set 8～12 的自动绑定按提交分配。`tlas` 和 `prev_tlas` 分别按实参取索引。BLAS 由 TLAS 实例引用，构建顺序、前后帧切换以及 RDG 的加速结构依赖保持不变。
-
-### 5. 废弃代码
-
-*   不要直接删除不再使用的 Shader。
-*   将其移动到 **`shaders/deprecated/`** 目录下，保持原有的目录结构，以便未来查阅或恢复。
-
----
-
-### 🛠️ 常用维护指令
-
-* 这几个脚本，在./shaders目录下直接就行。会从零扫描所有文件，修正引用路径（多执行不会出错，放心用）
-
-**修正hlsl中的 Shader 路径：**
-
-```
-./scripts/fix_hlsl_includes.ps1
-```
-
-**修正 C++ 中的 Shader 路径:**
-
-```powershell
-./scripts/fix_cpp_includes.ps1
-```
-
-**查找并移动未引用的 Shader (僵尸代码):**
-
-```powershell
-./scripts/isolate_unused_shaders.ps1
-```
-
