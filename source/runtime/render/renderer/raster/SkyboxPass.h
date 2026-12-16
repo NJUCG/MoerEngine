@@ -30,7 +30,7 @@ public:
 
     struct RecordParameters {
         bool clear_depth = false;
-        SkyboxPassParam pass_param{};
+        SkyboxPassParam         pass_param{};
         TextureRef              cubemap{};
         DepthBufferRef          depth_owner{};
         TextureRef              output{};

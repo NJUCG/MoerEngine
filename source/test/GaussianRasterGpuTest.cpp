@@ -473,8 +473,7 @@ void RunInFlightResize(ShaderManager& manager) {
     scene.ApplyUpdate(snapshot, upload);
     RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::None);
     Raster::GaussianSplatPass     pass(manager);
-    auto                          bindless = RenderDevice::Get().CreateBindlessArray();
-    Raster::GaussianCompositePass composite(manager, bindless);
+    Raster::GaussianCompositePass composite(manager);
     Camera                        camera;
     camera.Initialize(float3(0), -90, 0, 60, 1, .01f, 100.f);
     std::vector<ReadbackFuture> results;
@@ -499,7 +498,7 @@ void RunInFlightResize(ShaderManager& manager) {
             );
             RecordNewTextureClear(commands, background, float4(.1f, .2f, .3f, 1));
             auto parameters_composite = composite.Prepare(
-                TextureWithHandle{.tex = background},
+                Raster::RasterTexture{.tex = background},
                 pass.GetColor(),
                 pass.GetTransmittance(),
                 BufferRef(pass.GetStatusBuffer().GetBuffer()),
@@ -697,7 +696,7 @@ void RunHybrid(
         }
     auto                          bindless = device.CreateBindlessArray();
     Raster::GaussianSplatPass     splats(manager, {.tile_pair_capacity = 1024});
-    Raster::GaussianCompositePass composite(manager, bindless);
+    Raster::GaussianCompositePass composite(manager);
     CommandList                   commands(EQueueType::Graphics);
     scene.ApplyUpdate(snapshot, commands);
     RecordNewGraphicsTextureUpload(commands, std::as_bytes(std::span(depths)), depth->GetView());
@@ -756,7 +755,7 @@ void RunHybrid(
             parameters.settings.debug_view = EGaussianDebugView::ShadowVisibility;
     }
     auto merge = composite.Prepare(
-        TextureWithHandle{.tex = mesh},
+        Raster::RasterTexture{.tex = mesh},
         splats.GetColor(),
         splats.GetTransmittance(),
         BufferRef(splats.GetStatusBuffer().GetBuffer()),

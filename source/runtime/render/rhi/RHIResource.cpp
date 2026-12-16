@@ -12,31 +12,6 @@ void RHIResource::Destroy() {
 }
 namespace Moer::Render {
 
-uint2 TextureWithHandle::GetSize(uint32 mip) const {
-    return uint2(std::max(1u, tex->GetExtent().x >> mip), std::max(1u, tex->GetExtent().y >> mip));
-}
-uint32 TextureWithHandle::GetSizeX(uint32 mip) const {
-    return std::max(1u, tex->GetExtent().x >> mip);
-}
-uint32 TextureWithHandle::GetSizeY(uint32 mip) const {
-    return std::max(1u, tex->GetExtent().y >> mip);
-}
-Rect2D TextureWithHandle::GetRect2D(uint32 mip) const {
-    uint2 size = GetSize(mip);
-    return Rect2D(0, 0, size.x, size.y);
-}
-
-uint32 TextureWithHandle::GetMipHandle(uint32 mip) const {
-    if (mip_handles.size() > mip) {
-        return mip_handles[mip];
-    }
-    return hdl;
-}
-
-uint2 DepthBufferWithHandle::GetSize() {
-    return uint2(tex->GetWidth(), tex->GetHeight());
-}
-
 TextureView::TextureView(Texture* _texture) :
     texture(_texture),
     offset(0),

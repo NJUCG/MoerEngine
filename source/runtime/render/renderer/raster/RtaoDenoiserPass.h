@@ -43,7 +43,7 @@ public:
     };
 
     struct RecordParameters {
-        AoFrameResources frame{};
+        AoFrameResources      frame{};
         RtaoDenoiserPassParam denoise{};
     };
 
@@ -63,7 +63,7 @@ public:
         const AoFrameResources& frame
     ) const {
         RecordParameters parameters{};
-        parameters.frame = frame;
+        parameters.frame                 = frame;
         auto& param                      = parameters.denoise;
         param.camera_position            = camera.GetPosition();
         param.inv_resolution             = float2(1.0f) / float2(frame.Output().GetSize());
@@ -80,10 +80,8 @@ public:
     void RecordDenoise(CommandList& cmd_list, const RecordParameters& parameters) {
         const auto& frame = parameters.frame;
         cmd_list.Gfx(
-                rtao_denoiser_pso, frame.PreviousOutput().tex, frame.EvaluationOutput().tex, frame.camera_motion.tex,
-                frame.CurrentGeometry().tex, frame.PreviousGeometry().tex,
-                Sampler(SF_LINEAR, frame.half_resolution ? SAM_CLAMP_TO_EDGE : SAM_REPEAT), parameters.denoise
-            )
+                    rtao_denoiser_pso, frame.PreviousOutput().tex, frame.EvaluationOutput().tex, frame.camera_motion.tex, frame.CurrentGeometry().tex, frame.PreviousGeometry().tex, Sampler(SF_LINEAR, frame.half_resolution ? SAM_CLAMP_TO_EDGE : SAM_REPEAT), parameters.denoise
+        )
             .Draw(
                 "RtaoDenoiser Pass",
                 frame.Output().GetRect2D(),
@@ -94,7 +92,6 @@ public:
 
     void AddToGraph(
         RenderGraph&        graph,
-        RasterContext&      context,
         const RasterConfig& ui_config,
         const Camera&       camera,
         AoFrameResources    frame,

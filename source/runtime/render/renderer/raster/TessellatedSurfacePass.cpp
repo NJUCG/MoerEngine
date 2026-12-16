@@ -84,7 +84,7 @@ TessellatedSurfacePass::TessellatedSurfacePass(RasterContext& context) {
             RHIColorAttachmentInfo::Preset(PF_R8G8B8A8_UNORM)
         },
         RHIDepthStencilStateInfo::Preset<DepthStencil::DEPTH_WRITE_GREATER>(),
-        context.textures.depth_linear_sampler.tex->GetFormat(),
+        context.textures.depth->GetFormat(),
         EPrimitiveTopology::PATCH_LIST
     );
     pipeline_info.patch_control_points = 3;
@@ -195,7 +195,7 @@ TessellatedSurfacePass::RecordParameters TessellatedSurfacePass::Prepare(
     parameters.base_color     = context.textures.base_color;
     parameters.normal         = context.textures.normal;
     parameters.metal_rough_ao = context.textures.metal_rough_ao;
-    parameters.depth          = context.textures.depth_linear_sampler.tex->GetView();
+    parameters.depth          = context.textures.depth->GetView();
     parameters.render_area    = parameters.base_color.GetRect2D();
     parameters.instance_count = grid_resolution * grid_resolution;
     return parameters;

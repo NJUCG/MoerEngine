@@ -68,10 +68,10 @@ public:
 
     struct RecordParameters {
         CullingPass::RecordParameters culling{};
-        GeometryPassParam      shader{};
-        GeometryBuffers                 geometry;
-        BufferRef                       normals;
-        BufferRef                       tangents;
+        GeometryPassParam              shader{};
+        GeometryBuffers                geometry;
+        BufferRef                      normals;
+        BufferRef                      tangents;
         BindlessArrayRef               bindless{};
         BufferView                     index_buffer{};
         BufferView                     draw_commands{};
@@ -98,7 +98,7 @@ public:
                 RHIColorAttachmentInfo::Preset(PF_R8G8B8A8_UNORM)            // metal_rough_ao
             },
             depth_stencil_info,
-            context.textures.depth_linear_sampler.tex->GetFormat()
+            context.textures.depth->GetFormat()
         );
 
         GeometryPassPipeline::MutationSet mutation_set{};
@@ -159,22 +159,22 @@ public:
 
         const auto& visibility = context.gpu_culling_buffers.geometry;
         return RecordParameters{
-            .culling = std::move(culling),
-            .shader = param,
-            .geometry = GeometryBuffers(gpu_scene_res),
-            .normals = gpu_scene_res.packed_normal_buf.buf ? gpu_scene_res.packed_normal_buf.buf : gpu_scene_res.position_buf.buf,
-            .tangents = gpu_scene_res.packed_tangent_buf.buf ? gpu_scene_res.packed_tangent_buf.buf : gpu_scene_res.position_buf.buf,
-            .bindless = context.bdls,
-            .index_buffer = gpu_scene_res.index_buf.buf->GetView(),
-            .draw_commands = visibility.draw_cmd_buf->GetView(),
-            .draw_count = visibility.GetDrawCountView(),
+            .culling             = std::move(culling),
+            .shader              = param,
+            .geometry            = GeometryBuffers(gpu_scene_res),
+            .normals             = gpu_scene_res.packed_normal_buf.buf ? gpu_scene_res.packed_normal_buf.buf : gpu_scene_res.position_buf.buf,
+            .tangents            = gpu_scene_res.packed_tangent_buf.buf ? gpu_scene_res.packed_tangent_buf.buf : gpu_scene_res.position_buf.buf,
+            .bindless            = context.bdls,
+            .index_buffer        = gpu_scene_res.index_buf.buf->GetView(),
+            .draw_commands       = visibility.draw_cmd_buf->GetView(),
+            .draw_count          = visibility.GetDrawCountView(),
             .draw_command_stride = visibility.draw_cmd_buf->GetStride(),
-            .max_draw_count = visibility.max_draw_count,
-            .render_area = render_area,
-            .depth = context.textures.depth_linear_sampler.tex,
-            .base_color = context.textures.base_color.tex,
-            .normal = context.textures.normal.tex,
-            .metal_rough_ao = context.textures.metal_rough_ao.tex
+            .max_draw_count      = visibility.max_draw_count,
+            .render_area         = render_area,
+            .depth               = context.textures.depth,
+            .base_color          = context.textures.base_color.tex,
+            .normal              = context.textures.normal.tex,
+            .metal_rough_ao      = context.textures.metal_rough_ao.tex
         };
     }
 

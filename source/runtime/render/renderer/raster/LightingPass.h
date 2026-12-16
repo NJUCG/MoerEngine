@@ -50,7 +50,7 @@ public:
     };
 
     struct RecordParameters {
-        LightingPassParam pass_param{};
+        LightingPassParam         pass_param{};
         float                     extra_ambient_intensity = 0.0f;
         BufferRef                 lighting_data{};
         BufferRef                 light_buffer{};
@@ -90,17 +90,17 @@ public:
 
         const auto& gpu_scene_res     = context.GetGpuSceneRes();
 
-        parameters.lighting_data        = context.lighting_data_buffer.buf;
+        parameters.lighting_data = context.lighting_data_buffer;
         // No light buffer is allocated for an unlit scene. A zero light count skips all reads.
-        parameters.light_buffer = gpu_scene_res.light_buf.buf ? gpu_scene_res.light_buf.buf : gpu_scene_res.instance_buf.buf;
-        parameters.lut_ggx_emu = context.textures.lut_ggx_emu.tex;
-        parameters.lut_ggx_eavg = context.textures.lut_ggx_eavg.tex;
+        parameters.light_buffer         = gpu_scene_res.light_buf.buf ? gpu_scene_res.light_buf.buf : gpu_scene_res.instance_buf.buf;
+        parameters.lut_ggx_emu          = context.textures.lut_ggx_emu.tex;
+        parameters.lut_ggx_eavg         = context.textures.lut_ggx_eavg.tex;
         parameters.bindless             = context.bdls;
-        parameters.base_color     = context.textures.base_color.tex;
-        parameters.normal         = context.textures.normal.tex;
-        parameters.metal_rough_ao = context.textures.metal_rough_ao.tex;
-        parameters.depth          = context.textures.depth_nearest_sampler.tex;
-        parameters.shadow_mask    = context.textures.shadow_mask.tex;
+        parameters.base_color           = context.textures.base_color.tex;
+        parameters.normal               = context.textures.normal.tex;
+        parameters.metal_rough_ao       = context.textures.metal_rough_ao.tex;
+        parameters.depth                = context.textures.depth;
+        parameters.shadow_mask          = context.textures.shadow_mask.tex;
         parameters.output               = context.textures.lighting_output.tex;
         parameters.render_area          = context.textures.lighting_output.GetRect2D();
         return parameters;

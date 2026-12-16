@@ -42,8 +42,8 @@ public:
     };
 
     struct RecordParameters {
-        BufferView probe_buffer{};
-        TextureWithHandle output{};
+        BufferView       probe_buffer{};
+        RasterTexture    output{};
         Array<DrawBatch> batches{};
     };
 
@@ -69,7 +69,7 @@ public:
         const Camera&        camera
     ) const {
         RecordParameters parameters{};
-        parameters.probe_buffer = context.probe_volume.GetProbeBufferView();
+        parameters.probe_buffer       = context.probe_volume.GetProbeBufferView();
         parameters.output   = context.textures.lighting_output;
         const uint32 probe_count      = context.probe_volume.GetPhysicalAllocatorCapacity();
         const uint32 gizmo_color_mode = static_cast<uint32>(Clamp(
@@ -77,7 +77,7 @@ public:
             int(RASTER_PROBE_GIZMO_COLOR_FIXED),
             int(RASTER_PROBE_GIZMO_COLOR_APV_LEVEL)
         ));
-        const bool draw_probes = config.probe_gi_enabled && config.probe_gi_gizmo_enabled &&
+        const bool   draw_probes      = config.probe_gi_enabled && config.probe_gi_gizmo_enabled &&
                                  context.probe_volume.GetResidentProbeCount() != 0 &&
                                  parameters.probe_buffer.GetBuffer() != nullptr;
         const bool draw_bounds = config.probe_gi_enabled && config.probe_gi_volume_bounds_enabled &&

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RasterTexture.h"
 #include "misc/Types.h"
 #include "rendergraph/RenderGraphUpload.h"
 #include "rhi/RHICommand.h"
@@ -11,30 +12,17 @@
 namespace Moer::Render::Raster {
 struct Tex2DTag {};
 struct TexCubeTag {};
-struct TexDepthTag {};
 
-template<typename...>
-inline constexpr bool always_false = false;
 
 struct TexConfig {
 
     EPixelFormat       format;
     ETextureUsageFlags usage;
-    Sampler            sampler{ESamplerFilter::SF_LINEAR, ESamplerAddressMode::SAM_REPEAT};
     uint32             mip_cnt    = 1;
 
     std::string asset_path_relative;
-    void*       alias_ptr          = nullptr;
     bool        is_asset           = false;
-    bool        b_create_mip_views = false;
     bool        b_output_size      = false;
-
-    //为Depth设计，共用一张纹理
-    template<typename T>
-    TexConfig& From(T& master) {
-        alias_ptr = &master;
-        return *this;
-    }
 
     // 资源纹理配置
     static TexConfig Asset(const std::string& path) {
@@ -51,19 +39,9 @@ struct TexConfig {
         return cfg;
     }
 
-    static TexConfig Depth(EPixelFormat pf) {
-        return Default(pf);
-    }
-
     //设定Mip层级数量
     TexConfig& Mips(uint32 m) {
         mip_cnt = m;
-        return *this;
-    }
-
-    //只为我们需要显式访问不同Mip的纹理开启
-    TexConfig& IndividualMips() {
-        b_create_mip_views = true;
         return *this;
     }
 
@@ -82,26 +60,10 @@ struct TexConfig {
         return *this;
     }
 
-    TexConfig& SamplerConfig(ESamplerFilter filter, ESamplerAddressMode address_mode) {
-        sampler.filter       = filter;
-        sampler.address_mode = address_mode;
-        return *this;
-    }
 };
 
 class AssetTool {
 public:
-    //为了让DepthBuffer编译通过
-    template<typename Tag>
-        requires(std::is_same_v<Tag, TexDepthTag>)
-    static void LoadTexture(
-        RenderDevice&          device,
-        CommandList&           cmd_list,
-        DepthBufferRef&        out_tex,
-        const TexConfig&       cfg,
-        const std::string_view name = "defaultname"
-    ) {}
-
     template<typename Tag>
         requires(std::is_same_v<Tag, Tex2DTag>)
     static void LoadTexture(
@@ -176,91 +138,15 @@ public:
         }
     }
 
-    template<typename IntentTag, typename T_Holder>
     static void CreateRasterResource(
-        T_Holder&        target,
+        RasterTexture&   target,
         RenderDevice&    device,
         std::string_view name,
         const uint2&     size,
-        const TexConfig& cfg,
-        bool             is_verbose = false // 如果需要debug，请将此设置为true，以打印资源创建日志
+        const TexConfig& cfg
     ) {
-        if (cfg.is_asset) {
-            // 资源纹理不在这里创建
-            return;
-        }
-        if (cfg.alias_ptr) {
-            target.tex = static_cast<T_Holder*>(cfg.alias_ptr)->tex;
-        } else {
-            if constexpr (std::is_same_v<IntentTag, TexDepthTag>) {
-                target.tex =
-                    device.CreateDepthBuffer(name, Extent2D(size.x, size.y), cfg.format, 1, cfg.usage);
-            } else if constexpr (std::is_same_v<IntentTag, TexCubeTag>) {
-                target.tex =
-                    device.CreateCubeMap(name, Extent2D(size.x, size.y), cfg.format, cfg.usage, cfg.mip_cnt);
-            } else if constexpr (std::is_same_v<IntentTag, Tex2DTag>) {
-                target.tex =
-                    device.CreateTexture(name, Extent2D(size.x, size.y), cfg.format, cfg.usage, cfg.mip_cnt);
-            } else {
-                static_assert(always_false<T_Holder>, "Unsupported Tex IntentTag");
-            }
-
-            if (is_verbose) {
-                LOG_DEBUG("tex {}, size {} x {}", name, size.x, size.y);
-            }
-        }
-    }
-
-    template<typename T>
-        requires requires(T t) {
-            t.hdl;
-            t.tex;
-        }
-    static void
-    AllocateRasterResourceHandle(BindlessArrayRef& bindless_array, T& target, const TexConfig& cfg) {
-        // Main Handle
-        target.hdl = bindless_array->AllocateSampledTexture(target.tex->GetView(), cfg.sampler);
-
-        // Mip Handles
-        if constexpr (requires { target.mip_handles; }) {
-            if (cfg.b_create_mip_views) {
-                target.mip_handles.resize(cfg.mip_cnt);
-                for (uint32 mip = 0; mip < cfg.mip_cnt; ++mip) {
-                    target.mip_handles[mip] = bindless_array->AllocateSampledTexture(
-                        target.tex->GetView(static_cast<uint8>(mip), 1), cfg.sampler
-                    );
-                }
-            }
-        }
-    }
-
-    // Callers choose the release boundary; resize paths retain fixed-size asset textures.
-    template<typename T>
-        requires requires(T t) {
-            t.hdl;
-            t.tex;
-        }
-    static void FreeRasterResourceHandle(BindlessArrayRef& bindless_array, T& target) {
-        //Main Handle
-        if (target.hdl != 0) {
-            bindless_array->UnbindTexture(target.hdl);
-            target.hdl = 0;
-            target.tex = nullptr;
-        } else {
-            LOG_WARNING("Trying to free a texture handle that is already zeroed.");
-        }
-
-        // Mip Handles
-        if constexpr (requires { target.mip_handles; }) {
-            for (uint32& hdl : target.mip_handles) {
-                if (hdl != 0) {
-                    bindless_array->UnbindTexture(hdl);
-                    hdl = 0;
-                } else {
-                    LOG_WARNING("Trying to free a mip texture handle that is already zeroed.");
-                }
-            }
-            target.mip_handles.clear();
+        if (!cfg.is_asset) {
+            target.tex = device.CreateTexture(name, Extent2D(size.x, size.y), cfg.format, cfg.usage, cfg.mip_cnt);
         }
     }
 

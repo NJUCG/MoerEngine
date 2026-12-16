@@ -40,7 +40,7 @@ TonemappingPass::TonemappingPass(RenderDevice& device, ShaderManager& manager, E
 
 TonemappingPass::RecordParameters TonemappingPass::Prepare(
     const RasterContext& context, const RasterConfig& ui_config,
-    TextureWithHandle input_image, float frame_time
+    RasterTexture input_image, float frame_time
 ) const {
     RecordParameters parameters{};
     parameters.input     = std::move(input_image);
@@ -99,12 +99,12 @@ TonemappingPass::RecordParameters TonemappingPass::Prepare(
 
 void TonemappingPass::AddToGraph(
     RenderGraph& graph, const RasterContext& context, const RasterConfig& config,
-    TextureWithHandle input_image, float frame_time, GraphResources resources
+    RasterTexture input_image, float frame_time, GraphResources resources
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.TonemappingPass");
     auto prepared = graph.AddSetupPass(
         "Tonemapping.Prepare", std::move(input_image),
-        [this, &context, &config, frame_time](const TextureWithHandle& input) {
+        [this, &context, &config, frame_time](const RasterTexture& input) {
             return Prepare(context, config, input, frame_time);
         }
     );

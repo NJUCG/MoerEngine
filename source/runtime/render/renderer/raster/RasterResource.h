@@ -57,7 +57,7 @@ public:
 
     // MARK: Hold ownership
     RasterTextures   textures;
-    BufferWithHandle lighting_data_buffer; //帧级别光照数据
+    BufferRef            lighting_data_buffer; //帧级别光照数据
     LightingData         lighting_data;
     ProbeVolumeResource  probe_volume;
 
@@ -213,12 +213,11 @@ public:
         //CPU Side 在Render循环中填充数据
 
         //GPU Side
-        lighting_data_buffer.buf = device.CreateBuffer<byte>(
+        lighting_data_buffer = device.CreateBuffer<byte>(
             "Raster::LightData",
             sizeof(LightingData),
             EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::CONSTANT_BUFFER
         );
-        lighting_data_buffer.hdl = bdls->AllocateBuffer(lighting_data_buffer.buf->GetView());
     }
 
     // MARK: Frame Buffers
@@ -237,6 +236,7 @@ public:
             create_output_resources
         );
         if (create_scene_resources) {
+            textures.RegisterHiZMips(cmd_list, bdls);
             scene_resolution       = new_scene_resolution;
             hiz_data.previous_valid = false;
             hiz_data.mip_count =
@@ -250,15 +250,6 @@ public:
     //功能：加载外部纹理并在这一步Create它们的buffer
     void UploadExternalFrameBuffers() {
         textures.LoadAndUploadAssets(device, cmd_list);
-    }
-
-    void AllocateFrameBuffers(
-        bool allocate_scene_resources = true,
-        bool allocate_output_resources = true
-    ) {
-        textures.AllocateFrameBuffers(
-            cmd_list, bdls, allocate_scene_resources, allocate_output_resources
-        );
     }
 
     void FreeFrameBuffers(

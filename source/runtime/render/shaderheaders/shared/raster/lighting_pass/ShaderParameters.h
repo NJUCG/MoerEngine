@@ -236,10 +236,10 @@ struct ProbeUpdateParam {
     float4 probe_volume_spacing; // xyz = cell spacing, w = visibility history weight
     float4 probe_sky_color;      // rgb = sky tint, w = sky intensity
     float4 probe_ground_color;   // rgb = fallback lower-hemisphere tint, w = reserved
-    uint light_count;
-    uint brick_index;
-    uint has_environment;
-    uint padding;
+    uint   light_count;
+    uint   brick_index;
+    uint   has_environment;
+    uint   padding;
     float4 probe_ray_rotation;   // xyzw = world-space ray rotation quaternion
     float4 probe_trace_config;   // x = max ray distance, y = trace bias, z = ray count, w = ray query enabled
 };
@@ -268,8 +268,8 @@ struct CsmGizmoCascadeData {
 
 struct CsmGizmoParam {
     float4x4 world2clip;
-    uint cascade_count;
-    uint draw_flags;
+    uint     cascade_count;
+    uint     draw_flags;
     float4   camera_position_thickness; // xyz = scene camera position, w = world-space line thickness
 };
 

@@ -62,7 +62,7 @@ public:
 
     struct DrawBatch {
         CullingPass::RecordParameters culling{};
-        GeometryPassParam      shader{};
+        GeometryPassParam              shader{};
         Rect2D                         rect{};
         TextureView                    depth_view{};
         std::string                    pass_name{};
@@ -73,7 +73,7 @@ public:
     };
 
     struct RecordParameters {
-        GeometryBuffers geometry{};
+        GeometryBuffers                                     geometry{};
         BindlessArrayRef bindless{};
         BufferView       index_buffer{};
         BufferRef        point_shadow_view_matrices{};
@@ -140,8 +140,9 @@ private:
         RecordParameters& parameters
     );
     [[nodiscard]] GeometryPassParam BuildDrawParameters(
-        const RasterConfig& config, const float4x4& world2clip,
-        bool already_transposed
+        const RasterConfig& config,
+        const float4x4&     world2clip,
+        bool                already_transposed
     ) const;
     void RecordShadowDraw(CommandList& cmd_list, const RecordParameters& parameters, const DrawBatch& batch);
     void RecordPointShadowMultiviewDraw(

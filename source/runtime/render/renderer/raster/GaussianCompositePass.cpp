@@ -35,11 +35,10 @@ public:
 struct GaussianCompositePass::Impl {
     GaussianCompositePipeline pipeline;
     GaussianDebugPipeline     debug_pipeline;
-    BindlessArrayRef          bindless;
-    TextureWithHandle         output{};
+    RasterTexture             output{};
     QueryFuture               timing{};
     double                    gpu_ms = 0;
-    Impl(ShaderManager& manager, BindlessArrayRef array) : bindless(std::move(array)) {
+    explicit Impl(ShaderManager& manager) {
         pipeline = manager.Compute<GaussianCompositePipeline>("features/gaussian/Composite.comp.hlsl");
         GfxPsoCreateInfo info(
             RHIRasterizeInfo::Preset(), {}, {RHIColorAttachmentInfo::Preset(PF_R8G8B8A8_UNORM)}
@@ -49,13 +48,9 @@ struct GaussianCompositePass::Impl {
                              .Pixel("features/gaussian/Debug.frag.hlsl")
                              .Build<GaussianDebugPipeline>(std::move(info));
     }
-    ~Impl() {
-        if (output.tex)
-            bindless->UnbindTexture(output.hdl);
-    }
 };
-GaussianCompositePass::GaussianCompositePass(ShaderManager& manager, BindlessArrayRef bindless) :
-    m_impl(std::make_unique<Impl>(manager, std::move(bindless))) {}
+GaussianCompositePass::GaussianCompositePass(ShaderManager& manager) :
+    m_impl(std::make_unique<Impl>(manager)) {}
 GaussianCompositePass::~GaussianCompositePass() = default;
 double GaussianCompositePass::GetGpuTime() {
     auto& state = *m_impl;
@@ -67,11 +62,11 @@ double GaussianCompositePass::GetGpuTime() {
     }
     return state.gpu_ms;
 }
-const TextureWithHandle& GaussianCompositePass::GetOutput() const {
+const RasterTexture& GaussianCompositePass::GetOutput() const {
     return m_impl->output;
 }
 GaussianCompositePass::RecordParameters GaussianCompositePass::Prepare(
-    TextureWithHandle    input,
+    RasterTexture        input,
     TextureRef           color,
     TextureRef           transmittance,
     BufferRef            status,
@@ -81,8 +76,6 @@ GaussianCompositePass::RecordParameters GaussianCompositePass::Prepare(
 ) {
     auto& state = *m_impl;
     if (!state.output.tex || state.output.GetSize() != input.GetSize()) {
-        if (state.output.tex)
-            state.bindless->UnbindTexture(state.output.hdl);
         const auto size  = input.GetSize();
         state.output.tex = RenderDevice::Get().CreateTexture(
             "Gaussian scene composite",
@@ -92,9 +85,6 @@ GaussianCompositePass::RecordParameters GaussianCompositePass::Prepare(
                 ETextureUsageFlags::TRANSFER_SRC
         );
         InitializeGraphicsTexture(state.output.tex);
-        state.output.hdl = state.bindless->AllocateSampledTexture(
-            state.output.tex->GetView(), Sampler{SF_LINEAR, SAM_CLAMP_TO_EDGE}
-        );
     }
     return {
         std::move(input),
@@ -158,22 +148,10 @@ RenderGraph::PassHandle GaussianCompositePass::AddToGraph(
     RenderGraph::BufferHandle  ranges,
     RenderGraph::TextureHandle output
 ) {
-    const auto table = graph.ImportToken("Raster.bindless", m_impl->bindless.Get());
-    graph.AddRecordPass(
-        "GaussianComposite.Publish",
-        [=](RenderGraph::PassBuilder& builder) {
-            builder.Write(table).TranslateSerialControl();
-        },
-        [bindless = m_impl->bindless](CommandList& commands) {
-            commands.UpdateBindlessArray(bindless);
-        },
-        RenderGraph::PassRecordPolicy::Serial
-    );
     return graph.AddRecordPass(
         "GaussianComposite",
         [=](RenderGraph::PassBuilder& builder) {
             builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Compute)
-                .Read(table)
                 .Read(input, RenderGraph::TextureAccessType::Sampled)
                 .Read(color, RenderGraph::TextureAccessType::Sampled)
                 .Read(transmittance, RenderGraph::TextureAccessType::Sampled)

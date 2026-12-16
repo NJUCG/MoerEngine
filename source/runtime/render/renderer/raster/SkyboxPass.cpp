@@ -14,7 +14,7 @@ SkyboxPass::SkyboxPass(RasterContext& context) {
         {},
         {RHIColorAttachmentInfo::Preset(context.textures.lighting_output.tex->GetFormat())},
         depth_stencil_info,
-        context.textures.depth_linear_sampler.tex->GetFormat()
+        context.textures.depth->GetFormat()
     );
 
     skybox_pipeline = context.manager.Raster()
@@ -41,8 +41,8 @@ SkyboxPass::RecordParameters SkyboxPass::Prepare(
     skybox_param.camera_pos = camera.GetPosition();
     skybox_param.clip2world = Transpose(camera.GetViewProjectionMatrixInv());
 
-    parameters.cubemap = context.textures.cubemap_tex.tex;
-    parameters.depth_owner   = context.textures.depth_linear_sampler.tex;
+    parameters.cubemap       = context.textures.cubemap_tex.tex;
+    parameters.depth_owner   = context.textures.depth;
     parameters.output        = context.textures.lighting_output.tex;
     parameters.render_area   = context.textures.lighting_output.GetRect2D();
     return parameters;

@@ -2509,7 +2509,7 @@ void RunCompiledBloom(ShaderManager& manager, bool parallel) {
         auto up = device.CreateTexture(
             "bloom_up", Extent3D(width, height, 1), PF_B10G11R11_UFLOAT_PACK32, usage, mip_count
         );
-        auto                  params = bloom.Prepare(true, {input, 0, {}}, {down, 0, {}}, {up, 0, {}});
+        auto                  params = bloom.Prepare(true, {input}, {down}, {up});
         Array<ReadbackFuture> readbacks;
         auto                  readback = [&](CommandList& commands) {
             readbacks.push_back(commands.Readback(input->GetView()));
@@ -2664,8 +2664,8 @@ void RunCompiledTonemapping(ShaderManager& manager, bool parallel, bool with_blo
         std::array<float4, width * height> pixels{};
         pixels.fill(with_bloom ? float4(32.0f, 24.0f, 12.0f, 1.0f) : float4(0.25f, 0.5f, 0.75f, 1.0f));
         TonemappingPass::RecordParameters params{};
-        params.input                 = {input, 0, {}};
-        params.output                = {output, 0, {}};
+        params.input                 = {input};
+        params.output                = {output};
         params.exposure              = pass.GetExposureBuffer();
         params.histogram_groups      = uint3(1, 1, 1);
         params.shader.resolution     = uint2(width, height);
@@ -2756,7 +2756,7 @@ void RunCompiledTonemapping(ShaderManager& manager, bool parallel, bool with_blo
             );
             auto bloom_prepared = graph.AddSetupPass(
                 "Bloom.Prepare",
-                bloom->Prepare(true, params.input, {down, 0, {}}, {up, 0, {}}),
+                bloom->Prepare(true, params.input, {down}, {up}),
                 [](const auto& parameters) {
                     return parameters;
                 }

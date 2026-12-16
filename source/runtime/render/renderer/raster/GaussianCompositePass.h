@@ -1,4 +1,5 @@
 #pragma once
+#include "RasterTexture.h"
 #include "rendergraph/RenderGraph.h"
 #include "rhi/RHICommand.h"
 #include "scene/gaussian/GaussianRenderSettings.h"
@@ -7,17 +8,17 @@ namespace Moer::Render::Raster {
 class RENDER_API GaussianCompositePass {
 public:
     struct RecordParameters {
-        TextureWithHandle    input{}, output{};
+        RasterTexture        input{}, output{};
         TextureRef           color{}, transmittance{};
         BufferRef            status{}, ranges{};
         EGaussianDebugView   debug_view = EGaussianDebugView::Color;
         GaussianViewSettings settings{};
         bool                 is_shadow_depth_valid = false;
     };
-    GaussianCompositePass(ShaderManager& manager, BindlessArrayRef bindless);
+    explicit GaussianCompositePass(ShaderManager& manager);
     ~GaussianCompositePass();
     RecordParameters Prepare(
-        TextureWithHandle    input,
+        RasterTexture        input,
         TextureRef           color,
         TextureRef           transmittance,
         BufferRef            status,
@@ -38,7 +39,7 @@ public:
     );
     void RecordDebug(CommandList& commands, const RecordParameters& parameters, TextureRef output);
     double                   GetGpuTime();
-    const TextureWithHandle& GetOutput() const;
+    const RasterTexture&     GetOutput() const;
 
 private:
     void RecordCompositeCommands(CommandList& commands, const RecordParameters& parameters);

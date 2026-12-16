@@ -32,12 +32,12 @@ public:
 
     struct RecordParameters {
         bool                                              enabled{false};
-        BufferRef                                  cascade_buffer{};
+        BufferRef                                          cascade_buffer{};
         StaticArray<CsmGizmoCascadeData, CSM_MAX_CASCADES> cascade_data{};
         uint32                                             cascade_count{0};
         uint32                                             vertex_count{0};
         CsmGizmoParam                                     shader{};
-        TextureWithHandle                                 output{};
+        RasterTexture                                      output{};
     };
 
     CsmGizmoPass(RasterContext& context) {
@@ -123,7 +123,7 @@ public:
         auto& param = parameters.shader;
         param.world2clip = Transpose(scene_camera.GetViewProjectionMatrix());
         param.cascade_count = valid_cascade_count;
-        param.draw_flags = draw_flags;
+        param.draw_flags    = draw_flags;
 
         const Vector3f scene_camera_position = scene_camera.GetPosition();
         param.camera_position_thickness      = float4(
@@ -226,7 +226,7 @@ private:
     }
 
     CsmGizmoPipeline m_pipeline;
-    BufferRef m_cascade_data_buffer;
+    BufferRef        m_cascade_data_buffer;
 };
 
 } // namespace Moer::Render::Raster

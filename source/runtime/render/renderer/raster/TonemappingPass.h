@@ -61,7 +61,7 @@ public:
 
     struct RecordParameters {
         TonemappingPipelineParam shader{};
-        TextureWithHandle                input{}, output{};
+        RasterTexture                input{}, output{};
         BufferRef                        exposure{};
         uint3                            histogram_groups{};
     };
@@ -76,11 +76,11 @@ public:
 
     [[nodiscard]] RecordParameters Prepare(
         const RasterContext& context, const RasterConfig& config,
-        TextureWithHandle input_image, float frame_time
+        RasterTexture input_image, float frame_time
     ) const;
     void AddToGraph(
         RenderGraph& graph, const RasterContext& context, const RasterConfig& config,
-        TextureWithHandle input_image, float frame_time, GraphResources resources
+        RasterTexture input_image, float frame_time, GraphResources resources
     );
     // The histogram handle can extend its graph lifetime for diagnostic readback;
     // its physical allocation never escapes the declaring record callbacks.

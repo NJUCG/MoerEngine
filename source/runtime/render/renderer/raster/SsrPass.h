@@ -52,12 +52,12 @@ public:
 
     struct RecordParameters {
         bool                         enabled{false};
-        SsrPipelineParam     shader{};
+        SsrPipelineParam             shader{};
         TextureRef                   normal;
         TextureRef                   metal_rough_ao;
         DepthBufferRef               depth;
-        TextureWithHandle            input{};
-        TextureWithHandle            output{};
+        RasterTexture                input{};
+        RasterTexture                output{};
     };
 
     SsrPass(RasterContext& context) {
@@ -75,9 +75,9 @@ public:
 
     [[nodiscard]] RecordParameters Prepare(
         const RasterContext& context,
-        const RasterConfig& ui_config,
-        const Camera&       camera,
-        TextureWithHandle   input_image
+        const RasterConfig&  ui_config,
+        const Camera&        camera,
+        RasterTexture        input_image
     ) const {
         RecordParameters parameters{};
         parameters.enabled  = ui_config.ssr_is_ssr_enabled != 0;
@@ -87,9 +87,9 @@ public:
             return parameters;
         }
 
-        parameters.normal = context.textures.normal.tex;
-        parameters.metal_rough_ao = context.textures.metal_rough_ao.tex;
-        parameters.depth = context.textures.depth_linear_sampler.tex;
+        parameters.normal                    = context.textures.normal.tex;
+        parameters.metal_rough_ao            = context.textures.metal_rough_ao.tex;
+        parameters.depth                     = context.textures.depth;
         auto& param = parameters.shader;
         param.clip2world                     = Transpose(camera.GetViewProjectionMatrixInv());
         param.world2clip                     = Transpose(camera.GetViewProjectionMatrix());
@@ -111,10 +111,8 @@ public:
             return;
         }
         cmd_list.Gfx(
-                ssr_pipeline, parameters.input.tex, parameters.normal, parameters.depth->GetView(),
-                parameters.metal_rough_ao, Sampler(SF_LINEAR, SAM_REPEAT), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE),
-                parameters.shader
-            )
+                    ssr_pipeline, parameters.input.tex, parameters.normal, parameters.depth->GetView(), parameters.metal_rough_ao, Sampler(SF_LINEAR, SAM_REPEAT), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE), parameters.shader
+        )
             .Draw(
                 "SSR Pass",
                 parameters.output.GetRect2D(),
@@ -124,12 +122,12 @@ public:
     }
 
     void AddToGraph(
-        RenderGraph& graph,
+        RenderGraph&         graph,
         const RasterContext& context,
-        const RasterConfig& ui_config,
-        const Camera& camera,
-        TextureWithHandle input_image,
-        GraphResources resources
+        const RasterConfig&  ui_config,
+        const Camera&        camera,
+        RasterTexture        input_image,
+        GraphResources       resources
     );
 
 private:

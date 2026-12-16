@@ -68,7 +68,7 @@ public:
             return parameters;
         }
 
-        parameters.source_owner      = context.textures.depth_nearest_sampler.tex;
+        parameters.source_owner      = context.textures.depth;
         parameters.destination_owner = context.textures.hiz_current.tex;
         parameters.dispatches.reserve(mip_count);
 

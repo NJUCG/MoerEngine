@@ -50,22 +50,8 @@ using RaytracingSceneRef    = CountableRef<RaytracingScene>;
 using RaytracingTlasRef     = CountableRef<RaytracingTlas>;
 
 struct TextureWithHandle {
-    TextureRef  tex;
-    uint32        hdl;         //主Handle
-    Array<uint32> mip_handles; //每个Mip的Handle
-
-    uint2  GetSize(uint32 mip = 0) const;
-    uint32 GetSizeX(uint32 mip = 0) const;
-    uint32 GetSizeY(uint32 mip = 0) const;
-    Rect2D GetRect2D(uint32 mip = 0) const;
-    uint32 GetMipHandle(uint32 mip) const;
-};
-
-struct DepthBufferWithHandle {
-    DepthBufferRef tex;
-    uint32         hdl = 0;
-
-    uint2 GetSize();
+    TextureRef tex;
+    uint32     hdl = 0;
 };
 
 struct BufferWithHandle {

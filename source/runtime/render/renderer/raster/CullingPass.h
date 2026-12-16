@@ -126,7 +126,6 @@ public:
         uint32           draw_command_stride   = 0;
         uint32           max_draw_count        = 0;
         bool             use_hiz               = false;
-        bool             update_bindless_array = false;
         std::string      profile_scope_name{};
     };
 
@@ -175,7 +174,7 @@ public:
 
         FillHiZOcclusionParams(context, options, params, data);
 
-        const float viewport_height = static_cast<float>(context.textures.depth_linear_sampler.GetSize().y);
+        const float viewport_height = static_cast<float>(context.textures.depth->GetHeight());
         FillClusterLodParams(camera, gpu_scene_res, options, viewport_height, params, data);
 
         return Prepare(
@@ -249,9 +248,6 @@ public:
 
     // Records only commands from the immutable packet produced by Prepare.
     void RecordInitialize(CommandList& cmd_list, const RecordParameters& parameters) {
-        if (parameters.update_bindless_array) {
-            cmd_list.UpdateBindlessArray(parameters.bindless);
-        }
         cmd_list.ClearResource(parameters.counters, 0u);
         if (parameters.dispatch_count != 0) {
             cmd_list.CopyFrom(
@@ -328,10 +324,6 @@ public:
                 if (parameters.dispatch_count) {
                     builder.Write(cull_data, BS::TransferDestination);
                 }
-                if (parameters.update_bindless_array) {
-                    builder.Write(table);
-                }
-                // Bindless publication is a table operation; target accesses are declared below.
                 builder.SideEffect();
             },
             [this, parameters](CommandList& commands) {
@@ -448,7 +440,7 @@ private:
         params.hiz_mip_count = hiz_mip_count;
 
         for (uint32 mip = 0; mip < hiz_mip_count; ++mip) {
-            params.hiz_mip_handles[mip] = context.textures.hiz_previous.GetMipHandle(mip);
+            params.hiz_mip_handles[mip] = context.textures.hiz_previous.mip_handles[mip];
         }
 
         data.previous_view_proj = Transpose(context.hiz_data.previous_view_proj);
@@ -546,8 +538,8 @@ private:
         const uint32 instance_count =
             static_cast<uint32>(gpu_scene_res.instance_buf.buf->GetByteSize() / sizeof(GInstance));
 
-        const bool update_bindless_array = visibility_set.EnsureCapacity(
-            context.device, context.bdls, "Raster::GpuCulling", draw_count, instance_count
+        visibility_set.EnsureCapacity(
+            context.device, "Raster::GpuCulling", draw_count, instance_count
         );
 
         ConsumeCounterReadback();
@@ -563,7 +555,7 @@ private:
             .source_draw_commands = gpu_scene_res.draw_cmd_buf.buf->GetView(),
             .primitives = gpu_scene_res.primitive_buf.buf->GetView(),
             .instances = gpu_scene_res.instance_buf.buf->GetView(),
-            .visible_instance_ids = visibility_set.visible_instance_id_buf.buf->GetView(),
+            .visible_instance_ids = visibility_set.visible_instance_id_buf->GetView(),
             .draw_commands = visibility_set.draw_cmd_buf->GetView(),
             .counters = visibility_set.counter_buf->GetView(),
             .draw_count = visibility_set.GetDrawCountView(),
@@ -576,7 +568,6 @@ private:
             .draw_command_stride = visibility_set.draw_cmd_buf->GetStride(),
             .max_draw_count = visibility_set.max_draw_count,
             .use_hiz = (params.flags & CULL_FLAG_ENABLE_HIZ_OCCLUSION) != 0u,
-            .update_bindless_array = update_bindless_array,
             .profile_scope_name = std::string(profile_scope_name)
         };
     }

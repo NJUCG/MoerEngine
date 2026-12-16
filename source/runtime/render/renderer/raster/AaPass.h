@@ -108,8 +108,6 @@ public:
  * 
  * 关于SMAA实现的一些说明
  *   SMAA是通过直接集成论文仓库中的代码实现的（https://github.com/iryoku/smaa）
- *   shader部分和bindless rhi的耦合性特别高，如果修改bindless框架的话，大概率shader也要一起修改
- * Imporant: 所以如果修改了bindless框架，然后画面黑屏的话，请先将抗锯齿设置为FXAA(aa_mode = 2)，可以快速解决问题
  * 
  * 关于SMAA T2x的说明
  *   1. T2x使用了Temporal Supersampling，需要让相机抖动。可以通过camera->SetJitteredMatrix()来设置JitteredMatrix，这个矩阵会作用在ViewMatrix上
@@ -126,14 +124,14 @@ public:
 
     struct RecordParameters {
         EAaMode                              mode{EAaMode::NONE};
-        TextureWithHandle                    input{};
-        TextureWithHandle                    output{};
-        TextureWithHandle                    texture_1{};
-        TextureWithHandle                    texture_2{};
-        TextureWithHandle                    temporal_output{};
+        RasterTexture                        input{};
+        RasterTexture                        output{};
+        RasterTexture                        texture_1{};
+        RasterTexture                        texture_2{};
+        RasterTexture                        temporal_output{};
         TextureRef                           previous_color{};
-        FxaaPipelineParam            fxaa{};
-        SmaaSharedPipelineParam       smaa{};
+        FxaaPipelineParam                    fxaa{};
+        SmaaSharedPipelineParam              smaa{};
     };
 
     AaPass(RasterContext& context) {
@@ -242,7 +240,7 @@ public:
         const RasterContext& context,
         const RasterConfig&  ui_config,
         const Camera&        camera,
-        TextureWithHandle    input_image,
+        RasterTexture        input_image,
         uint8                smaa_t2x_phase
     ) const {
         RecordParameters parameters{};
@@ -277,66 +275,57 @@ public:
         parameters.temporal_output       = *aa_texture_34[phase];
 
         parameters.previous_color = aa_texture_34[had_valid_history ? phase ^ 1u : phase]->tex;
-        auto& param = parameters.smaa;
-        param.clip2world = Transpose(camera.GetViewProjectionMatrixInv());
-        param.clip2prev_clip = Transpose(previous * camera.GetViewProjectionMatrixInv());
-        param.aa_mode = static_cast<uint32>(ui_config.aa_mode);
-        param.frame_index = phase;
-        const auto resolution = float2(parameters.output.GetSize());
-        param.rt_metrics = float4(1.f / resolution.x, 1.f / resolution.y, resolution.x, resolution.y);
+        auto& param               = parameters.smaa;
+        param.clip2world          = Transpose(camera.GetViewProjectionMatrixInv());
+        param.clip2prev_clip      = Transpose(previous * camera.GetViewProjectionMatrixInv());
+        param.aa_mode             = static_cast<uint32>(ui_config.aa_mode);
+        param.frame_index         = phase;
+        const auto resolution     = float2(parameters.output.GetSize());
+        param.rt_metrics          = float4(1.f / resolution.x, 1.f / resolution.y, resolution.x, resolution.y);
 
         return parameters;
     }
 
     void RecordEdgesOrLuma(CommandList& cmd_list, const RecordParameters& parameters) {
         if (parameters.mode <= EAaMode::FXAA_QUALITY) {
-            cmd_list.Gfx(fxaa_precompute_pipeline, parameters.input.tex, Sampler(SF_LINEAR, SAM_REPEAT))
-                .Draw("FXAA Precompute Pass", parameters.texture_1.GetRect2D(),
-                      RasterTool::GetFullScreenDrawDatas(), ColorAttachment(parameters.texture_1.tex));
+            cmd_list.Gfx(fxaa_precompute_pipeline, parameters.input.tex, Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE))
+                .Draw("FXAA Precompute Pass", parameters.texture_1.GetRect2D(), RasterTool::GetFullScreenDrawDatas(), ColorAttachment(parameters.texture_1.tex));
         } else {
             cmd_list.Gfx(smaa_edge_detection_pipeline, parameters.input.tex, Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE), parameters.smaa)
-                .Draw("SMAA Edge Detection Pass", parameters.texture_1.GetRect2D(),
-                      RasterTool::GetFullScreenDrawDatas(), ColorAttachment(parameters.texture_1.tex));
+                .Draw("SMAA Edge Detection Pass", parameters.texture_1.GetRect2D(), RasterTool::GetFullScreenDrawDatas(), ColorAttachment(parameters.texture_1.tex));
         }
     }
 
     void RecordWeights(CommandList& cmd_list, const RecordParameters& parameters) {
-        cmd_list.Gfx(smaa_blending_weight_pipeline, parameters.texture_1.tex, smaa_area_tex, smaa_search_tex,
-                     Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE), parameters.smaa)
-            .Draw("SMAA Blending Weight Calculation Pass", parameters.texture_2.GetRect2D(),
-                  RasterTool::GetFullScreenDrawDatas(), ColorAttachment(parameters.texture_2.tex));
+        cmd_list.Gfx(smaa_blending_weight_pipeline, parameters.texture_1.tex, smaa_area_tex, smaa_search_tex, Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE), parameters.smaa)
+            .Draw("SMAA Blending Weight Calculation Pass", parameters.texture_2.GetRect2D(), RasterTool::GetFullScreenDrawDatas(), ColorAttachment(parameters.texture_2.tex));
     }
 
     void RecordBlend(CommandList& cmd_list, const RecordParameters& parameters) {
         if (parameters.mode <= EAaMode::FXAA_QUALITY) {
             cmd_list.Gfx(fxaa_pipeline, parameters.texture_1.tex, Sampler(SF_LINEAR, SAM_REPEAT), parameters.fxaa)
-                .Draw("FXAA Pass", parameters.output.GetRect2D(), RasterTool::GetFullScreenDrawDatas(),
-                      ColorAttachment(parameters.output.tex));
+                .Draw("FXAA Pass", parameters.output.GetRect2D(), RasterTool::GetFullScreenDrawDatas(), ColorAttachment(parameters.output.tex));
         } else {
-            const bool temporal = parameters.mode == EAaMode::SMAA_T2X;
-            const auto& target = temporal ? parameters.temporal_output : parameters.output;
-            cmd_list.Gfx(smaa_neighborhood_blending_pipeline, parameters.input.tex, parameters.texture_2.tex,
-                         Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE), parameters.smaa)
-                .Draw(temporal ? "SMAA T2x Neighborhood Blending Pass" : "SMAA Neighborhood Blending Pass",
-                      target.GetRect2D(), RasterTool::GetFullScreenDrawDatas(), ColorAttachment(target.tex));
+            const bool  temporal = parameters.mode == EAaMode::SMAA_T2X;
+            const auto& target   = temporal ? parameters.temporal_output : parameters.output;
+            cmd_list.Gfx(smaa_neighborhood_blending_pipeline, parameters.input.tex, parameters.texture_2.tex, Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE), parameters.smaa)
+                .Draw(temporal ? "SMAA T2x Neighborhood Blending Pass" : "SMAA Neighborhood Blending Pass", target.GetRect2D(), RasterTool::GetFullScreenDrawDatas(), ColorAttachment(target.tex));
         }
     }
 
     void RecordResolve(CommandList& cmd_list, const RecordParameters& parameters) {
-        cmd_list.Gfx(smaa_t2x_resolve_pipeline, parameters.temporal_output.tex, parameters.previous_color,
-                     Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE))
-            .Draw("SMAA T2x Resolve Pass", parameters.output.GetRect2D(), RasterTool::GetFullScreenDrawDatas(),
-                  ColorAttachment(parameters.output.tex));
+        cmd_list.Gfx(smaa_t2x_resolve_pipeline, parameters.temporal_output.tex, parameters.previous_color, Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE))
+            .Draw("SMAA T2x Resolve Pass", parameters.output.GetRect2D(), RasterTool::GetFullScreenDrawDatas(), ColorAttachment(parameters.output.tex));
     }
 
     void AddToGraph(
-        RenderGraph& graph,
+        RenderGraph&         graph,
         const RasterContext& context,
-        const RasterConfig& ui_config,
-        const Camera& camera,
-        TextureWithHandle input_image,
-        uint8 smaa_phase,
-        GraphResources resources
+        const RasterConfig&  ui_config,
+        const Camera&        camera,
+        RasterTexture        input_image,
+        uint8                smaa_phase,
+        GraphResources       resources
     );
 
     void CommitFrame(EAaMode mode, uint8 smaa_t2x_phase, const Matrix4x4f& view_proj) {
@@ -353,7 +342,7 @@ private:
     SmaaT2xResolvePipeline              smaa_t2x_resolve_pipeline;
 
     // smaa resources
-    StaticArray<TextureWithHandle*, 2> aa_texture_34;
+    StaticArray<RasterTexture*, 2>     aa_texture_34;
     uint8                              frame_parity = 0;
     bool                               history_valid = false;
     Matrix4x4f                         current_view_proj = Matrix4x4f::Identity();

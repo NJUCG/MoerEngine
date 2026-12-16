@@ -20,9 +20,9 @@ DirectionalShadowMaskPass::DirectionalShadowMaskPass(RasterContext& context) {
 DirectionalShadowMaskPass::RecordParameters
 DirectionalShadowMaskPass::Prepare(const RasterContext& context) const {
     RecordParameters parameters{
-        .normal  = context.textures.normal.tex,
-        .depth   = context.textures.depth_nearest_sampler.tex,
-        .lighting_data = context.lighting_data_buffer.buf,
+        .normal        = context.textures.normal.tex,
+        .depth         = context.textures.depth,
+        .lighting_data = context.lighting_data_buffer,
         .bindless      = context.bdls,
         .output        = context.textures.shadow_mask.tex,
         .render_area   = context.textures.shadow_mask.GetRect2D(),

@@ -711,7 +711,6 @@ void AoPass::AddCompositeToGraph(
 
 void RtaoDenoiserPass::AddToGraph(
     RenderGraph&        graph,
-    RasterContext&      context,
     const RasterConfig& ui_config,
     const Camera&       camera,
     AoFrameResources    frame,
@@ -753,17 +752,16 @@ void RtaoDenoiserPass::AddToGraph(
 
 void BilateralFilterDenoiserPass::AddToGraph(
     RenderGraph& graph,
-    const RasterContext& context,
     const RasterConfig& ui_config,
-    TextureWithHandle input_image,
+    RasterTexture input_image,
     GraphResources resources
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.BilateralFilterDenoiserPass");
     auto prepared = graph.AddSetupPass(
         "BilateralDenoise.Prepare",
         std::move(input_image),
-        [this, &context, &ui_config](const TextureWithHandle& input) {
-            return Prepare(context, ui_config, input);
+        [this, &ui_config](const RasterTexture& input) {
+            return Prepare(ui_config, input);
         }
     );
     if (!prepared.IsValid()) {
@@ -790,14 +788,14 @@ void SsrPass::AddToGraph(
     const RasterContext& context,
     const RasterConfig& ui_config,
     const Camera& camera,
-    TextureWithHandle input_image,
+    RasterTexture input_image,
     GraphResources resources
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.SsrPass");
     auto prepared = graph.AddSetupPass(
         "ScreenSpaceReflection.Prepare",
         std::move(input_image),
-        [this, &context, &ui_config, &camera](const TextureWithHandle& input) {
+        [this, &context, &ui_config, &camera](const RasterTexture& input) {
             return Prepare(context, ui_config, camera, input);
         }
     );
@@ -828,7 +826,7 @@ void AaPass::AddToGraph(
     const RasterContext& context,
     const RasterConfig& ui_config,
     const Camera& camera,
-    TextureWithHandle input_image,
+    RasterTexture input_image,
     uint8 smaa_phase,
     GraphResources resources
 ) {
@@ -836,7 +834,7 @@ void AaPass::AddToGraph(
     auto prepared = graph.AddSetupPass(
         "AntiAliasing.Prepare",
         std::move(input_image),
-        [this, &context, &ui_config, &camera, smaa_phase](const TextureWithHandle& input) {
+        [this, &context, &ui_config, &camera, smaa_phase](const RasterTexture& input) {
             return Prepare(context, ui_config, camera, input, smaa_phase);
         }
     );
@@ -845,7 +843,7 @@ void AaPass::AddToGraph(
     }
 
     using State       = RenderGraph::TextureAccessType;
-    const auto import = [&](std::string_view name, const TextureWithHandle& texture) {
+    const auto import = [&](std::string_view name, const RasterTexture& texture) {
         return ImportRasterTexture(graph, name, texture.tex.Get());
     };
     const auto texture_1 = import("AA.edges_or_luma", context.textures.aa_texture_1);
@@ -926,7 +924,7 @@ void BloomPass::AddToGraph(
     RenderGraph& graph,
     const RasterContext& context,
     const RasterConfig& raster_config,
-    TextureWithHandle input_texture,
+    RasterTexture input_texture,
     GraphResources resources
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.BloomPass");
@@ -936,7 +934,7 @@ void BloomPass::AddToGraph(
     auto prepared = graph.AddSetupPass(
         "Bloom.Prepare",
         std::move(input_texture),
-        [this, &context, &raster_config](const TextureWithHandle& input) {
+        [this, &context, &raster_config](const RasterTexture& input) {
             return Prepare(context, raster_config, input);
         }
     );

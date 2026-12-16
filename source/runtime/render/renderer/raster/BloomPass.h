@@ -72,9 +72,9 @@ public:
 
     struct RecordParameters {
         bool                      enabled{false};
-        TextureWithHandle         input{};
-        TextureWithHandle         downsample_chain{};
-        TextureWithHandle         upsample_chain{};
+        RasterTexture             input{};
+        RasterTexture             downsample_chain{};
+        RasterTexture             upsample_chain{};
         Sampler                   linear_sampler{SF_LINEAR, SAM_CLAMP_TO_EDGE};
         BloomPrefilterParam       prefilter{};
         BloomApplyParam           apply{};
@@ -86,10 +86,10 @@ public:
     BloomPass(ShaderManager& manager, EPixelFormat scene_format);
 
     [[nodiscard]] RecordParameters
-    Prepare(const RasterContext& context, const RasterConfig& raster_config, TextureWithHandle input_texture)
+    Prepare(const RasterContext& context, const RasterConfig& raster_config, RasterTexture input_texture)
         const;
     [[nodiscard]] RecordParameters
-    Prepare(bool enabled, TextureWithHandle input, TextureWithHandle downsample, TextureWithHandle upsample)
+    Prepare(bool enabled, RasterTexture input, RasterTexture downsample, RasterTexture upsample)
         const;
     void RecordPrefilter(CommandList& cmd_list, const RecordParameters& parameters);
     void RecordDownsample(CommandList& cmd_list, const RecordParameters& parameters, uint32 mip);
@@ -106,12 +106,12 @@ public:
         RenderGraph&         graph,
         const RasterContext& context,
         const RasterConfig&  raster_config,
-        TextureWithHandle    input_texture,
+        RasterTexture        input_texture,
         GraphResources       resources
     );
 
-    TextureWithHandle
-    Process(RasterContext& context, const RasterConfig& raster_config, TextureWithHandle input_texture);
+    RasterTexture
+    Process(RasterContext& context, const RasterConfig& raster_config, RasterTexture input_texture);
 
 private:
     BloomPassPrefilterPipeline  prefilter_pipeline;

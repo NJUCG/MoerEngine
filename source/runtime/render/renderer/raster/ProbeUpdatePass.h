@@ -100,8 +100,8 @@ public:
         BufferView                      visibility_atlas{};
         BufferView                      irradiance_atlas{};
         BufferView                      scene_data{};
-        BufferView                      lights{};
-        TextureRef                      environment;
+        BufferView                           lights{};
+        TextureRef                           environment;
         TextureView                     visibility_atlas_texture{};
         TextureView                     irradiance_atlas_texture{};
         BufferView                      volume_data{};
@@ -152,7 +152,7 @@ public:
         parameters.brick_data               = context.probe_volume.GetBrickBufferView();
         parameters.bindless                 = context.bdls;
         parameters.environment              = context.textures.cubemap_tex.tex;
-        const auto& lights = context.GetGpuSceneRes().light_buf.buf;
+        const auto& lights                  = context.GetGpuSceneRes().light_buf.buf;
         // The shader skips this view when there are no scene lights.
         parameters.lights = lights ? lights->GetView() : parameters.scene_data;
 
@@ -163,7 +163,7 @@ public:
         }
         for (uint32 job_index = 0; job_index < parameters.update.job_count; ++job_index) {
             auto& job = parameters.update.jobs[job_index];
-            job.param.has_environment = parameters.environment ? 1u : 0u;
+            job.param.has_environment        = parameters.environment ? 1u : 0u;
             job.param.probe_trace_config.w   = parameters.ray_query ? 1.0f : 0.0f;
         }
         return parameters;

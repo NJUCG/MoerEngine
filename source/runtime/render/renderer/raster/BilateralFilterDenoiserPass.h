@@ -32,9 +32,9 @@ public:
 
     struct RecordParameters {
         bool                                           enabled{false};
-        BilateralFilterDenoiserPipelineParam   shader{};
-        TextureWithHandle                              input{};
-        TextureWithHandle                              output{};
+        BilateralFilterDenoiserPipelineParam           shader{};
+        RasterTexture                                  input{};
+        RasterTexture                                  output{};
     };
 
     BilateralFilterDenoiserPass(RasterContext& context) :
@@ -52,9 +52,8 @@ public:
     }
 
     [[nodiscard]] RecordParameters Prepare(
-        const RasterContext& context,
         const RasterConfig& raster_config,
-        TextureWithHandle   input_image
+        RasterTexture       input_image
     ) const {
         RecordParameters parameters{};
         parameters.enabled  = raster_config.denoiser_mode != EDenoiserMode::NONE;
@@ -64,7 +63,7 @@ public:
             return parameters;
         }
         parameters.shader.inv_resolution =
-            1.0f / float2(context.textures.ao_output.GetSize());
+            1.0f / float2(parameters.input.GetSize());
         parameters.shader.kernel_radius = raster_config.denoiser_bfd_kernel_radius;
         parameters.shader.spatial_sigma_square =
             raster_config.denoiser_bfd_spatial_sigma_square;
@@ -87,16 +86,15 @@ public:
     }
 
     void AddToGraph(
-        RenderGraph& graph,
-        const RasterContext& context,
+        RenderGraph&        graph,
         const RasterConfig& ui_config,
-        TextureWithHandle input_image,
-        GraphResources resources
+        RasterTexture       input_image,
+        GraphResources      resources
     );
 
 private:
     BilateralFilterDenoiserPipeline pipeline;
-    TextureWithHandle&              output_image;
+    RasterTexture&                  output_image;
 };
 
 } // namespace Moer::Render::Raster

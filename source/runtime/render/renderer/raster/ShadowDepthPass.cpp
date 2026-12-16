@@ -492,7 +492,7 @@ ShadowDepthPass::ShadowDepthPass(RasterContext& context) : m_culling_pass(contex
         {}, // Vertex Buffers 通过 Bindless 访问
         {}, // Shadow depth pass 不需要 color attachments
         RHIDepthStencilStateInfo::Preset<DepthStencil::DEPTH_WRITE_GREATER>(),
-        context.textures.depth_linear_sampler.tex->GetFormat()
+        context.textures.depth->GetFormat()
     );
 
     ShadowDepthPassPipeline::MutationSet mutation_set{};
@@ -518,7 +518,7 @@ ShadowDepthPass::ShadowDepthPass(RasterContext& context) : m_culling_pass(contex
         {},
         {},
         RHIDepthStencilStateInfo::Preset<DepthStencil::DEPTH_WRITE_GREATER>(),
-        context.textures.depth_linear_sampler.tex->GetFormat()
+        context.textures.depth->GetFormat()
     );
     multiview_pso_info.SetViewMask(k_point_shadow_view_mask);
 
@@ -611,28 +611,17 @@ bool ShadowDepthPass::PrepareCSMResources(RasterContext& context, const RasterCo
 
             if (shadow_map_texture.tex) {
                 assert(shadow_map_texture.hdl != 0 && "ShadowMap Texture handle is 0");
-                AssetTool::FreeRasterResourceHandle(context.bdls, shadow_map_texture);
+                context.bdls->UnbindTexture(shadow_map_texture.hdl);
             }
 
-            uint2     sm_size(ui_config.shadow_csm_sm_size, ui_config.shadow_csm_sm_size);
-            TexConfig tex_cfg =
-                TexConfig::Depth(
-                    context.textures.depth_linear_sampler.tex->GetFormat() // 使用普通DepthBuffer的格式
-                )
-                    .Usage(ETextureUsageFlags::SAMPLED | ETextureUsageFlags::DEPTH_STENCIL_ATTACHMENT)
-                    .SamplerConfig(SF_LINEAR, SAM_CLAMP_TO_EDGE);
-
-            AssetTool::CreateRasterResource<TexDepthTag>(
-                shadow_map_texture,
-                context.device,
-                std::format("ShadowMapTexture_{}", i),
-                sm_size,
-                tex_cfg,
-                false
+            const auto size = ui_config.shadow_csm_sm_size;
+            shadow_map_texture.tex = context.device.CreateDepthBuffer(
+                std::format("ShadowMapTexture_{}", i), Extent2D(size, size), context.textures.depth->GetFormat(),
+                1, ETextureUsageFlags::SAMPLED | ETextureUsageFlags::DEPTH_STENCIL_ATTACHMENT
             );
-
-            InitializeGraphicsTexture(shadow_map_texture.tex->GetView().GetTexture());
-            AssetTool::AllocateRasterResourceHandle(context.bdls, shadow_map_texture, tex_cfg);
+            const auto view = shadow_map_texture.tex->GetView();
+            InitializeGraphicsTexture(view.GetTexture());
+            shadow_map_texture.hdl = context.bdls->AllocateSampledTexture(view, Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
 
             LOG_DEBUG(
                 "Create ShadowMap Texture: {}, size ({}, {}), bindless handle: {}",
@@ -672,7 +661,7 @@ bool ShadowDepthPass::PreparePointShadowResources(RasterContext& context, const 
             cube_res.tex = context.device.CreateCubeMap(
                 cube_res.name.c_str(),
                 Extent2D(ui_config.shadow_csm_sm_size, ui_config.shadow_csm_sm_size),
-                context.textures.depth_linear_sampler.tex->GetFormat(),
+                context.textures.depth->GetFormat(),
                 ETextureUsageFlags::SAMPLED | ETextureUsageFlags::DEPTH_STENCIL_ATTACHMENT
             );
             InitializeGraphicsTexture(cube_res.tex);

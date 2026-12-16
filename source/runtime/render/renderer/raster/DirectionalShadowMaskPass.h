@@ -34,8 +34,8 @@ public:
     };
 
     struct RecordParameters {
-        TextureRef       normal{};
-        DepthBufferRef   depth{};
+        TextureRef                                    normal{};
+        DepthBufferRef                                depth{};
         StaticArray<DepthBufferRef, CSM_MAX_CASCADES> cascade_shadow_owners{};
         StaticArray<TextureRef, RasterContext::PointShadowData::MAX_POINT_SHADOWS>
             point_shadow_owners{};

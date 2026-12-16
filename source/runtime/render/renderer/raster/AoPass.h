@@ -115,17 +115,17 @@ public:
         DepthBufferRef            depth;
         TextureRef                noise;
         TextureRef                lighting;
-        BufferRef          motion_vector_data{};
+        BufferRef                 motion_vector_data{};
         CameraMotionVectorData    motion_vector_upload{};
         RaytracingTlasRef         tlas{};
-        AoPipelineParam   ao{};
-        RtaoPipelineParam rtao{};
-        SsdoPipelineParam ssdo{};
+        AoPipelineParam           ao{};
+        RtaoPipelineParam         rtao{};
+        SsdoPipelineParam         ssdo{};
     };
 
     struct CompositeRecordParameters {
         AoCompositeParam  shader{};
-        TextureWithHandle output{};
+        RasterTexture     output{};
         TextureRef        ao;
         TextureRef        color;
         DepthBufferRef    depth;
@@ -189,7 +189,6 @@ public:
             sizeof(CameraMotionVectorData),
             EBufferUsageFlags::UNORDERED_ACCESS
         );
-
     }
 
     [[nodiscard]] const BufferRef& GetMotionVectorDataBuffer() const {
@@ -237,10 +236,10 @@ public:
         RecordParameters parameters{};
         parameters.mode                                 = ui_config.ao_mode;
         parameters.rtao_sample_mode                     = ui_config.rtao_sample_mode;
-        parameters.normal = context.textures.normal.tex;
-        parameters.depth = context.textures.depth_linear_sampler.tex;
-        parameters.noise = context.textures.noise_tex.tex;
-        parameters.lighting = context.textures.lighting_output.tex;
+        parameters.normal                               = context.textures.normal.tex;
+        parameters.depth                                = context.textures.depth;
+        parameters.noise                                = context.textures.noise_tex.tex;
+        parameters.lighting                             = context.textures.lighting_output.tex;
         parameters.motion_vector_data                   = camera_mv_data_in_gpu;
         parameters.motion_vector_upload.world2clip_prev = Transpose(
             accepted_frame ? accepted_frame->view_projection : camera.GetViewProjectionMatrix()
@@ -324,9 +323,8 @@ public:
 
         if (parameters.mode == EAoMode::SSDO || parameters.mode == EAoMode::SSDO_AO_ONLY) {
             cmd_list.Gfx(
-                    ssdo_pipeline, parameters.normal, parameters.depth->GetView(), parameters.lighting,
-                    parameters.motion_vector_data, Sampler(SF_LINEAR, SAM_REPEAT), parameters.ssdo
-                )
+                        ssdo_pipeline, parameters.normal, parameters.depth->GetView(), parameters.lighting, parameters.motion_vector_data, Sampler(SF_LINEAR, SAM_REPEAT), parameters.ssdo
+            )
                 .Draw(
                     "SSDO Pass",
                     parameters.frame.EvaluationOutput().GetRect2D(),
@@ -339,9 +337,8 @@ public:
         }
 
         cmd_list.Gfx(
-                ao_pipeline, parameters.normal, parameters.depth->GetView(), parameters.motion_vector_data,
-                Sampler(SF_LINEAR, SAM_REPEAT), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE), parameters.ao
-            )
+                    ao_pipeline, parameters.normal, parameters.depth->GetView(), parameters.motion_vector_data, Sampler(SF_LINEAR, SAM_REPEAT), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE), parameters.ao
+        )
             .Draw(
                 "AO Pass",
                 parameters.frame.EvaluationOutput().GetRect2D(),
@@ -374,12 +371,12 @@ public:
         param.inv_full_resolution       = float2(1.0f) / param.full_resolution;
         param.ao_resolution             = float2(frame.Output().GetSize());
         parameters.output               = context.textures.ao_output;
-        parameters.ao = frame.Output().tex;
-        parameters.color = context.textures.lighting_output.tex;
-        parameters.depth = context.textures.depth_nearest_sampler.tex;
-        parameters.normal = context.textures.normal.tex;
+        parameters.ao                   = frame.Output().tex;
+        parameters.color                = context.textures.lighting_output.tex;
+        parameters.depth                = context.textures.depth;
+        parameters.normal               = context.textures.normal.tex;
         // A non-SSDO dispatch never samples indirect light. Bind an already declared input.
-        parameters.indirect = ui_config.ao_mode == EAoMode::SSDO ? frame.indirect.tex : parameters.color;
+        parameters.indirect             = ui_config.ao_mode == EAoMode::SSDO ? frame.indirect.tex : parameters.color;
         const uint2 res                 = uint2(parameters.output.GetSize());
         parameters.groups               = uint3((res.x + 7u) / 8u, (res.y + 7u) / 8u, 1);
         return parameters;
@@ -388,10 +385,15 @@ public:
     void RecordComposite(CommandList& cmd_list, const CompositeRecordParameters& parameters) {
         cmd_list.Compute(
                     ao_composite_pipeline,
-                    parameters.ao, parameters.color, parameters.depth->GetView(), parameters.normal,
-                    parameters.indirect, parameters.output.tex,
+                    parameters.ao,
+                    parameters.color,
+                    parameters.depth->GetView(),
+                    parameters.normal,
+                    parameters.indirect,
+                    parameters.output.tex,
                     Sampler(SF_LINEAR, parameters.shader.is_half_resolution ? SAM_CLAMP_TO_EDGE : SAM_REPEAT),
-                    Sampler(SF_LINEAR, SAM_REPEAT), parameters.shader
+                    Sampler(SF_LINEAR, SAM_REPEAT),
+                    parameters.shader
         )
             .Dispatch(parameters.groups, "AO Composite Pass");
     }
@@ -431,7 +433,7 @@ private:
         Matrix4x4f view_projection;
     };
     std::optional<AcceptedFrame> accepted_frame;
-    BufferRef             camera_mv_data_in_gpu;
+    BufferRef                    camera_mv_data_in_gpu;
 };
 
 } // namespace Moer::Render::Raster
