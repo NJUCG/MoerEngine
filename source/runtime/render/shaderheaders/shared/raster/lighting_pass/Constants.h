@@ -9,5 +9,5 @@
 #endif
 
 #define LIGHTING_PASS_CONSTANTS(X)              \
-    X(MaterialPassBindlessParam, param)         \
+    X(LightingPassParam, param)         \
     X(float, extra_ambient_intensity)

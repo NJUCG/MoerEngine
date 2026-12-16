@@ -20,10 +20,8 @@ DirectionalShadowMaskPass::DirectionalShadowMaskPass(RasterContext& context) {
 DirectionalShadowMaskPass::RecordParameters
 DirectionalShadowMaskPass::Prepare(const RasterContext& context) const {
     RecordParameters parameters{
-        .normal_handle = context.textures.normal.hdl,
-        .depth_handle  = context.textures.depth_nearest_sampler.hdl,
-        .normal_owner  = context.textures.normal.tex,
-        .depth_owner   = context.textures.depth_nearest_sampler.tex,
+        .normal  = context.textures.normal.tex,
+        .depth   = context.textures.depth_nearest_sampler.tex,
         .lighting_data = context.lighting_data_buffer.buf,
         .bindless      = context.bdls,
         .output        = context.textures.shadow_mask.tex,
@@ -42,12 +40,16 @@ void DirectionalShadowMaskPass::Record(
     CommandList&            cmd_list,
     const RecordParameters& parameters
 ) {
-    DirectionalShadowMaskPassBindlessParam param;
-    param.normal_hdl = parameters.normal_handle;
-    param.depth_hdl  = parameters.depth_handle;
-
     cmd_list
-        .Gfx(pipeline, parameters.lighting_data, parameters.bindless, param)
+        .Gfx(
+            pipeline,
+            parameters.normal,
+            parameters.depth->GetView(),
+            parameters.lighting_data,
+            Sampler(SF_LINEAR, SAM_REPEAT),
+            Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE),
+            parameters.bindless
+        )
         .Draw(
             "Directional Shadow Mask Pass",
             parameters.render_area,

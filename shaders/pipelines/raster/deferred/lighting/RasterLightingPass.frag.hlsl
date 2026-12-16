@@ -12,23 +12,30 @@ DECLARE_BINDLESS_RESOURCES()
 #include "features/gaussian/ShadowSampling.hlsli"
 
 ConstantBuffer<Moer::LightingData> lighting_data;
+Texture2D<float4> gbuffer_base_color;
+Texture2D<float4> gbuffer_normal;
+Texture2D<float4> gbuffer_metal_rough_ao;
+Texture2D<float> gbuffer_depth;
+Texture2D<float> shadow_mask;
+Texture2D<float4> lut_ggx_eavg;
+SamplerState depth_sampler;
+ByteAddressBuffer light_buf;
 #include "shared/raster/lighting_pass/Constants.h"
 DEFINE_SHADER_CONSTANTS(LIGHTING_PASS_CONSTANTS)
 
 float4 main(float2 in_uv : TEXCOORD0) : SV_TARGET {
     // MARK: GBuffer
-    float3 albedo = TextureHandle(moer_constants.param.gbuffer_base_color).Sample2D<float3>(in_uv);
-    float3 metal_rough_ao = TextureHandle(moer_constants.param.gbuffer_metal_rough_ao).Sample2D<float3>(in_uv);
-    float  depth = TextureHandle(moer_constants.param.gbuffer_depth).Sample2D<float>(in_uv);
+    float3 albedo = gbuffer_base_color.Sample(surface_sampler, in_uv).rgb;
+    float3 metal_rough_ao = gbuffer_metal_rough_ao.Sample(surface_sampler, in_uv).rgb;
+    float  depth = gbuffer_depth.Sample(depth_sampler, in_uv);
     float3 N = normalize(
-        Raster::UnpackNormal(TextureHandle(moer_constants.param.gbuffer_normal).Sample2D<float3>(in_uv))
+        Raster::UnpackNormal(gbuffer_normal.Sample(surface_sampler, in_uv).rgb)
     ); // 因为法线mipmap不满足线性关系，所以这里需要normalize
     float3 position = WorldPosFromDepth(depth, in_uv, lighting_data.clip2world);
     float metallic = metal_rough_ao.x;
     float roughness = metal_rough_ao.y;
 
     // - Lights
-    ArrayBuffer light_buf = ArrayBuffer(moer_constants.param.light_buf_hdl);
 
     // MARK: Skybox(Deprecated)
     if (depth == 0.0) {
@@ -44,8 +51,8 @@ float4 main(float2 in_uv : TEXCOORD0) : SV_TARGET {
         metallic,
         N,
         V,
-        TextureHandle(lighting_data.lut_ggx_emu_handle).Sample2D<float3>(float2(NoV, roughness)),
-        TextureHandle(lighting_data.lut_ggx_eavg_handle).Sample2D<float3>(float2(0.0, roughness))
+        lut_ggx_emu.Sample(surface_sampler, float2(NoV, roughness)).rgb,
+        lut_ggx_eavg.Sample(surface_sampler, float2(0.0, roughness)).rgb
     );
 
     brdf_ctx.SetConfig(
@@ -56,11 +63,11 @@ float4 main(float2 in_uv : TEXCOORD0) : SV_TARGET {
     );
 
     // - Shadow
-    float shadow = TextureHandle(moer_constants.param.shadow_mask_handle).Sample2D<float>(in_uv);
+    float shadow = shadow_mask.Sample(surface_sampler, in_uv);
 
     // MARK: Shading
     LightContext light_ctx;
-    light_ctx.Init(brdf_ctx, position, lighting_data.lut_ggx_emu_handle);
+    light_ctx.Init(brdf_ctx, position);
 
     float gaussian_visibility = 1;
     Moer::GaussianShadowData gaussian_shadow = (Moer::GaussianShadowData)0;
@@ -69,7 +76,7 @@ float4 main(float2 in_uv : TEXCOORD0) : SV_TARGET {
         gaussian_visibility = GaussianShadowVisibility(gaussian_shadow, gaussian_shadow.gaussian_maps, position);
     }
     for (uint i = 0; i < lighting_data.light_count; i++) {
-        Moer::GLight light = light_buf.Load<Moer::GLight>(i);
+        Moer::GLight light = light_buf.Load<Moer::GLight>(i * sizeof(Moer::GLight));
 
         float gs_shadow = 1;
         if (light.type == Moer::ELightType::Directional) {

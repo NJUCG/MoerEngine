@@ -269,17 +269,9 @@ struct CsmGizmoParam {
     float4   camera_position_thickness; // xyz = scene camera position, w = world-space line thickness
 };
 
-struct MaterialPassBindlessParam {
+struct LightingPassParam {
     float3 extra_ambient_color;
     uint   enable_extra_ambient;
-    uint   material_type;
-    uint   light_buf_hdl;
-    uint   gbuffer_base_color;
-    uint   gbuffer_normal;
-    uint   gbuffer_metal_rough_ao;
-    uint   gbuffer_depth;
-    uint   shading_mode;
-    uint   shadow_mask_handle;
 };
 
 // UBO (ConstantBuffer)，需要遵循std140
@@ -316,8 +308,7 @@ struct LightingData {
 
     float far_clip;
     uint  is_csm_blend_enabled;
-    uint  lut_ggx_emu_handle;
-    uint  lut_ggx_eavg_handle;
+    uint2 shadow_padding;
 
     uint brdf_enable_multi_scatter; // kulla-conty approximation
     uint brdf_NDF_mode;             // NDF Mode
@@ -325,11 +316,6 @@ struct LightingData {
     uint brdf_G_is_ibl;             // 是否使用IBL的Fresnel近似
 
     uint4 gaussian_shadow; // shadow data buffer handle, cast enabled, reserved
-
-    // Skybox
-    uint  skybox_exposure_correct_enabled; // 是否启用Skybox曝光校正，找到第一个平行光，乘上它的颜色
-    float skybox_exposure_correct_factor;  // 曝光校正因子
-    float2 skybox_exposure_padding; // pad next float4 to a cbuffer 16B register
 
     // Probe GI
     uint4 probe_system_config; // x = enabled, y = debug mode, z = probe buffer, w = volume descriptor buffer
@@ -353,11 +339,6 @@ static_assert(sizeof(ProbeBrickGpuDesc) % 16 == 0);
 static_assert(offsetof(LightingData, probe_system_config) % 16 == 0);
 static_assert(sizeof(LightingData) % 16 == 0);
 #endif
-
-struct DirectionalShadowMaskPassBindlessParam {
-    uint normal_hdl;
-    uint depth_hdl;
-};
 
 // MARK: Main Content End
 

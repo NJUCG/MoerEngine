@@ -248,8 +248,6 @@ struct LightingUploadRecordParameters {
     lighting_data->pcss_enabled     = ui_config.shadow_pcss_enabled ? 1 : 0;
 
     // BRDF
-    lighting_data->lut_ggx_emu_handle  = context.textures.lut_ggx_emu.hdl;
-    lighting_data->lut_ggx_eavg_handle = context.textures.lut_ggx_eavg.hdl;
 
     lighting_data->brdf_enable_multi_scatter = ui_config.shading_brdf_enable_multi_scatter ? 1 : 0;
     lighting_data->brdf_NDF_mode             = static_cast<uint32>(ui_config.shading_brdf_NDF_mode);

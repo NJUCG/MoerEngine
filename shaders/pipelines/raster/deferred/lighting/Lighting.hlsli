@@ -5,19 +5,20 @@
 #include "shared/scene/SharedSceneStruct.h"
 #include "shared/raster/SharedEnum.h"
 
+Texture2D<float4> lut_ggx_emu;
+SamplerState surface_sampler;
+
 struct LightContext {
     BRDFContext brdf_context;
     float3      frag_pos;
-    uint        lut_ggx_emu_handle;
 
     Moer::GLight light;
 
     float3 accumulated_color;
 
-    void Init(BRDFContext _brdf_context, float3 _frag_pos, uint _lut_ggx_emu_handle) {
+    void Init(BRDFContext _brdf_context, float3 _frag_pos) {
         brdf_context       = _brdf_context;
         frag_pos           = _frag_pos;
-        lut_ggx_emu_handle = _lut_ggx_emu_handle;
 
         accumulated_color = float3(0.0f, 0.0f, 0.0f);
     }
@@ -49,7 +50,7 @@ struct LightContext {
         brdf_context.UpdatePerLight(
             light.intensity * light.color.rgb,
             L,
-            TextureHandle(lut_ggx_emu_handle).Sample2D<float3>(float2(NoL, brdf_context.roughness))
+            lut_ggx_emu.Sample(surface_sampler, float2(NoL, brdf_context.roughness)).rgb
         );
 
         return brdf_context.Evaluate() * shadow;
@@ -64,7 +65,7 @@ struct LightContext {
         brdf_context.UpdatePerLight(
             light.intensity * light.color.rgb,
             L,
-            TextureHandle(lut_ggx_emu_handle).Sample2D<float3>(float2(NoL, brdf_context.roughness))
+            lut_ggx_emu.Sample(surface_sampler, float2(NoL, brdf_context.roughness)).rgb
         );
 
         float dist2       = dot(L_unnorm, L_unnorm);
