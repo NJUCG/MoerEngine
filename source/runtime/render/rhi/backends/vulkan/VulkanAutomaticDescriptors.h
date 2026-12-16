@@ -13,6 +13,8 @@ namespace Moer::Render {
 template<class T>
 using ResourceTables = std::array<T, last_resource_table - first_resource_table + 1>;
 
+VkBufferView CreateTexelView(VkDevice device, const BufferView& view, EPixelFormat format, Array<VkBufferView>& owner);
+
 struct VulkanShaderArguments {
     const ArrayArguments&   original;
     std::span<const uint32> constants = original.constants;
@@ -62,6 +64,7 @@ private:
     ResourceTables<Table>          buffered;
     ResourceTables<Table>          sets;
     std::vector<VkDescriptorPool> pools;
+    Array<VkBufferView>           texel_views;
 };
 
 } // namespace Moer::Render

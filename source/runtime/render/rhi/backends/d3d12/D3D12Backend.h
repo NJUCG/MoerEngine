@@ -1,6 +1,7 @@
 #pragma once
 
 #include "D3D12Common.h"
+#include "shader/DXC/DXILBufferLayout.h"
 #include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIPipelineState.h"
 #include "rhi/ShaderResourceIndex.h"
@@ -122,15 +123,6 @@ public:
     bool                        mesh      = false;
     uint32                      view_mask = 0;
 };
-
-struct ConstantLayout {
-    uint32                       packed_size = 0;
-    uint32                       native_size = 0;
-    Array<ShaderConstantCopy> copies;
-};
-ConstantLayout              ReflectConstantLayout(ID3D12ShaderReflectionType*);
-ConstantLayout              ReflectBufferLayout(ID3D12ShaderReflectionConstantBuffer*);
-ID3D12ShaderReflectionType* FindConstantType(ID3D12ShaderReflection*, std::string_view);
 
 PipelineHandle CreatePipeline(DeviceContext&, PipelineShaderInfo&&, const GfxPsoCreateInfo*);
 

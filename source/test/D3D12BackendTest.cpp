@@ -633,6 +633,7 @@ int main() {
         Moer::Render::Testing::CheckAutomaticBindlessReadback();
         Moer::Render::Testing::CheckIndexedGraphicsReadback();
         Moer::Render::Testing::CheckIndexedWrites();
+        Moer::Render::Testing::CheckIndexedFormats();
         Moer::Render::Testing::CheckIndexedSlices();
         SubresourcesAndClears();
         Raster();

@@ -95,3 +95,12 @@ void WriteViews() {
 void ReadViews() {
     result[0] = raw_input.Load(0) + uint(color.Load(int3(0, 0, 0)).r * 10);
 }
+
+Buffer<uint> as_uint;
+Buffer<float> as_float;
+RWBuffer<uint> typed_output;
+
+[numthreads(1, 1, 1)]
+void TypedViews() {
+    typed_output[0] = (as_uint[0] >> 23) + uint(as_float[0] * 8.0);
+}

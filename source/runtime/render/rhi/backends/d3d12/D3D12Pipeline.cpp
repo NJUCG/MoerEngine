@@ -31,19 +31,6 @@ bool IsUav(ED3D12ShaderVariableType type) {
     return (type >= ED3D12ShaderVariableType::RWByteAddressBuffer && type <= ED3D12ShaderVariableType::RWTypedBuffer) ||
            (type >= ED3D12ShaderVariableType::RWTexture1D && type <= ED3D12ShaderVariableType::RWTexture3D);
 }
-EPixelFormat TypedBufferFormat(const D3D12_SHADER_INPUT_BIND_DESC& binding) {
-    const uint32           count    = 1 + ((binding.uFlags & D3D_SIF_TEXTURE_COMPONENTS) >> 2);
-    constexpr EPixelFormat floats[] = {PF_R32_SFLOAT, PF_R32G32_SFLOAT, PF_R32G32B32_SFLOAT, PF_R32G32B32A32_SFLOAT};
-    constexpr EPixelFormat uints[]  = {PF_R32_UINT, PF_R32G32_UINT, PF_R32G32B32_UINT, PF_R32G32B32A32_UINT};
-    constexpr EPixelFormat ints[]   = {PF_R32_SINT, PF_R32G32_SINT, PF_R32G32B32_SINT, PF_R32G32B32A32_SINT};
-    if (binding.ReturnType == D3D_RETURN_TYPE_FLOAT)
-        return floats[count - 1];
-    if (binding.ReturnType == D3D_RETURN_TYPE_UINT)
-        return uints[count - 1];
-    if (binding.ReturnType == D3D_RETURN_TYPE_SINT)
-        return ints[count - 1];
-    throw std::invalid_argument("D3D12 typed buffer requires an explicit view format for this return type");
-}
 D3D12_BLEND Blend(EBlendFactor factor) {
     constexpr D3D12_BLEND values[] = {D3D12_BLEND_ZERO, D3D12_BLEND_ONE, D3D12_BLEND_SRC_COLOR, D3D12_BLEND_INV_SRC_COLOR, D3D12_BLEND_DEST_COLOR, D3D12_BLEND_INV_DEST_COLOR, D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_DEST_ALPHA, D3D12_BLEND_INV_DEST_ALPHA, D3D12_BLEND_BLEND_FACTOR, D3D12_BLEND_INV_BLEND_FACTOR, D3D12_BLEND_SRC1_COLOR, D3D12_BLEND_INV_SRC1_COLOR, D3D12_BLEND_SRC1_ALPHA, D3D12_BLEND_INV_SRC1_ALPHA};
     return values[uint32(factor)];

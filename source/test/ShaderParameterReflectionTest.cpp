@@ -350,6 +350,11 @@ void CheckAutomaticBindless(EShaderPlatform platform) {
         {"result", Kind::RWStructuredBuffer, 20, {platform == SP_WIN_D3D_SM6 ? 4u : 0u}}
     };
     Require(compile() == expected, "Lost automatic parameter types, reflected offsets, stride or liveness");
+    input.entry_point = "TypedViews";
+    const auto typed = compile();
+    Require(typed.size() == 3 && typed[0].layout.format == PF_R32_UINT && typed[1].layout.format == PF_R32_SFLOAT &&
+                typed[2].kind == Kind::RWTypedBuffer && typed[2].layout.format == PF_R32_UINT,
+            "Automatic texel buffer formats did not survive reflection");
     input.entry_point = "WriteViews";
     const auto writes = compile();
     Require(writes.size() == 2 && writes[0].kind == Kind::RWByteAddressBuffer &&

@@ -421,6 +421,7 @@ int main(int argc, char** argv) {
         Testing::CheckAutomaticBindlessReadback();
         Testing::CheckIndexedGraphicsReadback();
         Testing::CheckIndexedWrites();
+        Testing::CheckIndexedFormats();
         Testing::CheckIndexedSlices();
         CheckIndexedTlasReadback();
         const auto& device_features = static_cast<VulkanDevice*>(RenderDevice::Get().GetImpl())->GetCoreFeatures();

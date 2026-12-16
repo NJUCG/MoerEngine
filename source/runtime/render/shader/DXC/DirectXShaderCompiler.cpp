@@ -17,7 +17,7 @@
 #if defined(_WIN32)
 #include <winerror.h>
 #include <wrl/client.h>
-#include <d3d12shader.h>
+#include "DXILBufferLayout.h"
 #endif
 #if PLATFORM_WINDOWS
 #ifndef NOMINMAX
@@ -460,25 +460,34 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
                 expanded, spirv, _input.environment.GetDefines().contains("MOER_MANUAL_BINDLESS_TABLES"), indices
             );
 #if defined(_WIN32)
-            // A heap handle has no named D3D_SIT_STRUCTURED resource. Ask DXC
-            // for the element layout before removing the original declaration.
+            // Direct heap lookups do not retain a named DXIL resource. Reflect
+            // the original declaration once for all views needing layout data.
             using Kind = Moer::Render::IndexedResourceKind;
-            if (!spirv && std::ranges::any_of(indices, [](const auto& index) {
-                    return index.kind == Kind::StructuredBuffer || index.kind == Kind::RWStructuredBuffer;
-                })) {
+            const auto needs_layout = [](const auto& index) {
+                return index.kind == Kind::StructuredBuffer || index.kind == Kind::RWStructuredBuffer ||
+                       index.kind == Kind::TypedBuffer || index.kind == Kind::RWTypedBuffer;
+            };
+            if (!spirv && std::ranges::any_of(indices, needs_layout)) {
                 ComPtr<IDxcResult> layout;
                 if (!compile(expanded, layout))
                     return;
                 ComPtr<IDxcBlob>               data;
                 ComPtr<ID3D12ShaderReflection> reflection;
                 if (FAILED(layout->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&data), nullptr)) || !data)
-                    throw std::invalid_argument("DXC returned no structured buffer layout");
+                    throw std::invalid_argument("DXC returned no original buffer layout");
                 DxcBuffer bytes{data->GetBufferPointer(), data->GetBufferSize(), 0};
                 if (FAILED(utils->CreateReflection(&bytes, IID_PPV_ARGS(&reflection))))
-                    throw std::invalid_argument("DXC structured buffer reflection failed");
+                    throw std::invalid_argument("DXC buffer reflection failed");
                 for (auto& index : indices) {
-                    if (index.kind != Kind::StructuredBuffer && index.kind != Kind::RWStructuredBuffer)
+                    if (!needs_layout(index))
                         continue;
+                    D3D12_SHADER_INPUT_BIND_DESC binding{};
+                    if (FAILED(reflection->GetResourceBindingDescByName(index.name.c_str(), &binding)))
+                        continue; // An unused declaration has no descriptor.
+                    if (index.kind == Kind::TypedBuffer || index.kind == Kind::RWTypedBuffer) {
+                        index.layout.format = Moer::Render::D3D12::TypedBufferFormat(binding);
+                        continue;
+                    }
                     D3D12_SHADER_BUFFER_DESC desc{};
                     auto*                    block = reflection->GetConstantBufferByName(index.name.c_str());
                     if (block && SUCCEEDED(block->GetDesc(&desc)))
@@ -747,11 +756,13 @@ void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMa
             [&](spirv_cross::Resource& _res, EVulkanDescriptorType _desc_type, EShaderResourceType _srt) {
                 const auto name = comp.get_name(_res.id);
                 if (!_param_map.resource_indices.empty() && name.starts_with(Moer::Render::resource_table_prefix)) {
-                    const auto& indices = _param_map.resource_indices;
+                    auto& indices = _param_map.resource_indices;
                     const auto  index   = std::ranges::find(indices, name.substr(Moer::Render::resource_table_prefix.size()), &Moer::Render::ShaderResourceIndex::name);
                     if (index == indices.end() || comp.get_decoration(_res.id, spv::DecorationBinding) != 0 ||
                         comp.get_decoration(_res.id, spv::DecorationDescriptorSet) != Moer::Render::ResourceInfo(index->kind).set)
                         throw std::invalid_argument("Unexpected automatic resource table: " + name);
+                    if (_desc_type == VDT_UNIFORM_TEXEL_BUFFER || _desc_type == VDT_STORAGE_TEXEL_BUFFER)
+                        index->layout.format = ToPixelFormat(comp.get_type(_res.base_type_id).image.format);
                     return;
                 }
                 if (is_bdls(_res.name)) {
@@ -766,7 +777,7 @@ void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMa
             auto type = comp.get_type(resource.base_type_id);
 
             if (type.image.dim == spv::DimBuffer) {
-                handle_res(resource, VDT_STORAGE_TEXEL_BUFFER, EShaderResourceType::SRT_UAV);
+                handle_all_res(resource, VDT_STORAGE_TEXEL_BUFFER, EShaderResourceType::SRT_UAV);
 
             } else {
                 handle_all_res(resource, VDT_STORAGE_IMAGE, EShaderResourceType::SRT_UAV);
@@ -776,7 +787,7 @@ void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMa
         for (auto& resource : resources.separate_images) {
             auto type = comp.get_type(resource.base_type_id);
             if (type.image.dim == spv::DimBuffer) {
-                handle_res(resource, VDT_UNIFORM_TEXEL_BUFFER, EShaderResourceType::SRT_SRV);
+                handle_all_res(resource, VDT_UNIFORM_TEXEL_BUFFER, EShaderResourceType::SRT_SRV);
             } else {
                 handle_all_res(resource, VDT_SAMPLED_IMAGE, EShaderResourceType::SRT_SRV);
             }

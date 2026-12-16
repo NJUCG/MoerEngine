@@ -23,6 +23,16 @@ public:
     DEFINE_SHADER_ARGS(result, items, raw_input, color, filter_sampler);
 };
 
+class IndexedTyped : public ComputePipeline {
+public:
+    DEFINE_COMPUTE_PIPELINE_CLASS(IndexedTyped);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_BUFFER(as_uint);
+    DEFINE_SHADER_BUFFER(as_float);
+    DEFINE_SHADER_BUFFER(typed_output);
+    DEFINE_SHADER_ARGS(as_uint, as_float, typed_output);
+};
+
 class IndexedWrite : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(IndexedWrite);
@@ -133,6 +143,35 @@ inline void CheckAutomaticBindlessReadback() {
             throw std::runtime_error("Ordinary and automatic bindless results must both equal 57");
     }
     std::cout << "[PASS] Ordinary and automatic texture, sampler, raw and structured buffer reads equal 57\n";
+}
+
+inline void CheckIndexedFormats() {
+    auto& device = RenderDevice::Get();
+    auto pipeline = ShaderManager::Get().Compute<IndexedTyped>("test/AutomaticBindless.hlsl", "TypedViews");
+    auto source = device.CreateBuffer<uint32>("two formats", 1, EBufferUsageFlags::TEXTURE_BUFFER | EBufferUsageFlags::TRANSFER_DST);
+    auto output = device.CreateBuffer<uint32>("typed UAV", 1, EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_SRC);
+    using Stage = ERHIPipelineStageFlags;
+    using Access = ERHIAccessFlags;
+    CommandList commands;
+    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    const float value = 1.5f;
+    commands.CopyFrom({reinterpret_cast<const byte*>(&value), sizeof(value)}, source->GetView());
+    commands.Barriers({BarrierCreateInfo::Transition(
+        source->GetView(), BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_WRITE),
+        BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ)
+    )});
+    // Both descriptors reference the same four bytes. The shader interprets
+    // them as R32_UINT (exponent 127) and R32_SFLOAT (1.5 * 8 == 12).
+    commands.Compute(pipeline, source, source, output).Dispatch(1);
+    commands.Barriers({BarrierCreateInfo::Transition(
+        output->GetView(), BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE),
+        BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ)
+    )});
+    auto future = commands.Readback(output->GetView());
+    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    if (!future.WaitFor(std::chrono::seconds(10)) || future.Get().ReadValue<uint32>() != 139)
+        throw std::runtime_error("Indexed texel buffer descriptors lost their view formats");
+    std::cout << "[PASS] Indexed uint/float views and typed UAV match\n";
 }
 
 inline void CheckIndexedWrites() {

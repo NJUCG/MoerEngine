@@ -14,6 +14,8 @@ using Kind = IndexedResourceKind;
 
 std::optional<Kind> ResourceKind(std::string_view type) {
     static constexpr std::pair<std::string_view, Kind> kinds[] = {
+        {"Buffer", Kind::TypedBuffer},
+        {"RWBuffer", Kind::RWTypedBuffer},
         {"ByteAddressBuffer", Kind::ByteAddressBuffer},
         {"StructuredBuffer", Kind::StructuredBuffer},
         {"RWByteAddressBuffer", Kind::RWByteAddressBuffer},

@@ -1,5 +1,6 @@
 #include "VulkanAutomaticDescriptors.h"
 #include "VulkanDevice.h"
+#include "VulkanEnumTranslator.h"
 #include "VulkanMacroUtils.h"
 #include "misc/Alignment.h"
 
@@ -9,6 +10,8 @@ VulkanAutomaticDescriptors::VulkanAutomaticDescriptors(VulkanDevice& device) :
     device(device) {}
 
 VulkanAutomaticDescriptors::~VulkanAutomaticDescriptors() {
+    for (auto view : texel_views)
+        vkDestroyBufferView(device.GetDevice(), view, nullptr);
     for (auto pool : pools)
         vkDestroyDescriptorPool(device.GetDevice(), pool, nullptr);
 }
@@ -106,8 +109,11 @@ uint32 VulkanAutomaticDescriptors::Insert(
                 case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
                 case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
                     return heap.GetOrCreateImageDescriptor(&std::get<TextureView>(argument), image_layout);
+                case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+                case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
                 case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-                    return heap.GetOrCreateBufferDescriptor(std::get<BufferView>(argument), type);
+                    return heap.GetOrCreateBufferDescriptor(std::get<BufferView>(argument), type,
+                                                            VulkanEnumTranslator::METoVKFormat(index.layout.format));
                 case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
                     return heap.GetOrCreateAccelerationStructureDescriptor(ResourceCast(std::get<RaytracingTlasRef>(argument).Get()));
                 default:
@@ -127,6 +133,11 @@ uint32 VulkanAutomaticDescriptors::Insert(
     VkDescriptorImageInfo                        image{};
     VkWriteDescriptorSetAccelerationStructureKHR acceleration{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     switch (type) {
+        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+        case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+            CreateTexelView(device.GetDevice(), std::get<BufferView>(argument), index.layout.format, texel_views);
+            write.pTexelBufferView = &texel_views.back();
+            break;
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
             const auto& view  = std::get<BufferView>(argument);
             buffer            = {ResourceCast(view.buffer)->GetHandle(), view.byte_offset, view.GetByteSize()};

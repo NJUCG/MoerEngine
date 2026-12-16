@@ -13,6 +13,24 @@
 #include <stdexcept>
 
 namespace Moer::Render {
+
+VkBufferView CreateTexelView(VkDevice device, const BufferView& view, EPixelFormat format, Array<VkBufferView>& owner) {
+    VkBufferViewCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+    info.buffer = ResourceCast(view.GetBuffer())->GetHandle();
+    info.offset = view.byte_offset;
+    info.range  = view.GetByteSize();
+    info.format = VulkanEnumTranslator::METoVKFormat(view.format == PF_UNDEFINED ? format : view.format);
+    VkBufferView handle = VK_NULL_HANDLE;
+    VK_CHECK_RESULT(vkCreateBufferView(device, &info, nullptr, &handle));
+    try {
+        owner.push_back(handle);
+    } catch (...) {
+        vkDestroyBufferView(device, handle, nullptr);
+        throw;
+    }
+    return handle;
+}
+
 namespace {
 struct DescriptorWrite {
     VkWriteDescriptorSet                         write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -225,24 +243,10 @@ void VulkanCommandList::BindPipelineDescriptorSets(
                             };
                             if (binding.descriptor_type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
                                 binding.descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
-                                VkBufferViewCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
-                                info.buffer = record.buffer.buffer;
-                                info.offset = record.buffer.offset;
-                                info.range  = record.buffer.range;
-                                info.format = VulkanEnumTranslator::METoVKFormat(
-                                    view.format == PF_UNDEFINED ?
-                                        pipeline.GetArgumentInfo(binding.argument_index).texel_format :
-                                        view.format
+                                record.view = CreateTexelView(
+                                    device.GetDevice(), view, pipeline.GetArgumentInfo(binding.argument_index).texel_format,
+                                    descriptor_buffer_views
                                 );
-                                VK_CHECK_RESULT(
-                                    vkCreateBufferView(device.GetDevice(), &info, nullptr, &record.view)
-                                );
-                                try {
-                                    descriptor_buffer_views.push_back(record.view);
-                                } catch (...) {
-                                    vkDestroyBufferView(device.GetDevice(), record.view, nullptr);
-                                    throw;
-                                }
                             }
                         }
                     );
