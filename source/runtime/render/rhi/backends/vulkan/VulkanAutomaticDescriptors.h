@@ -10,6 +10,9 @@
 
 namespace Moer::Render {
 
+template<class T>
+using ResourceTables = std::array<T, last_resource_table - first_resource_table + 1>;
+
 struct VulkanShaderArguments {
     const ArrayArguments&   original;
     std::span<const uint32> constants = original.constants;
@@ -19,16 +22,16 @@ struct VulkanShaderArguments {
         VkDescriptorSet set         = VK_NULL_HANDLE;
         uint64          byte_offset = 0;
     };
-    std::array<Table, 4> tables{};
+    ResourceTables<Table> tables{};
 
     const TArg& operator[](uint32 index) const {
         return index < first_index_block ? original[index] : index_blocks.at(index - first_index_block);
     }
     Table& GetTable(uint32 set) {
-        return tables.at(set - 5);
+        return tables.at(set - first_resource_table);
     }
     const Table& GetTable(uint32 set) const {
-        return tables.at(set - 5);
+        return tables.at(set - first_resource_table);
     }
 };
 
@@ -56,8 +59,8 @@ private:
 
     VulkanDevice& device;
 
-    std::array<Table, 4>          buffered;
-    std::array<Table, 4>          sets;
+    ResourceTables<Table>          buffered;
+    ResourceTables<Table>          sets;
     std::vector<VkDescriptorPool> pools;
 };
 

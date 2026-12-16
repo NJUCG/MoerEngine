@@ -16,6 +16,11 @@ std::optional<Kind> ResourceKind(std::string_view type) {
     static constexpr std::pair<std::string_view, Kind> kinds[] = {
         {"ByteAddressBuffer", Kind::ByteAddressBuffer},
         {"StructuredBuffer", Kind::StructuredBuffer},
+        {"RWByteAddressBuffer", Kind::RWByteAddressBuffer},
+        {"RWStructuredBuffer", Kind::RWStructuredBuffer},
+        {"RWTexture2D", Kind::RWTexture2D},
+        {"RWTexture2DArray", Kind::RWTexture2DArray},
+        {"RWTexture3D", Kind::RWTexture3D},
         {"Texture2D", Kind::Texture2D},
         {"Texture2DArray", Kind::Texture2DArray},
         {"Texture3D", Kind::Texture3D},
@@ -120,13 +125,23 @@ std::string GenerateBindlessHlsl(
         }
         if (depth)
             continue;
+        const size_t start = tokens.start;
+        auto lookahead = tokens;
+        std::string_view image_format;
+        // Preserve only the storage image format. Other attributes (especially
+        // explicit bindings and push constants) still belong to their declarations.
+        if (at_start && type == "[" && lookahead.Next() == "[" && lookahead.Next() == "vk" &&
+            lookahead.Next() == ":" && lookahead.Next() == ":" && lookahead.Next() == "image_format" &&
+            lookahead.Next() == "(" && lookahead.Next().starts_with('"') && lookahead.Next() == ")" &&
+            lookahead.Next() == "]" && lookahead.Next() == "]") {
+            image_format = source.substr(start, lookahead.position - start);
+            type = lookahead.Next();
+        }
         const auto kind = at_start ? ResourceKind(type) : std::nullopt;
-        at_start        = type == ";";
-        if (!kind || (spirv && manual_tables && *kind != Kind::AccelerationStructure))
+        at_start = type == ";";
+        if (!kind || (spirv && manual_tables && ResourceInfo(*kind).set <= 7))
             continue;
 
-        const size_t     start     = tokens.start;
-        auto             lookahead = tokens;
         std::string_view name;
         // DXIL's manual index table is itself a scalar StructuredBuffer.
         // Rewriting it would recursively require an automatic index to read handles.
@@ -143,6 +158,7 @@ std::string GenerateBindlessHlsl(
         std::string table;
         if (spirv) {
             table = std::format("{}{}", resource_table_prefix, name);
+            body.append(image_format);
             body += std::format("[[vk::binding(0, {})]] {} {}[]; ", ResourceInfo(*kind).set, type, table);
         } else {
             table = *kind == Kind::Sampler ? "SamplerDescriptorHeap" : "ResourceDescriptorHeap";

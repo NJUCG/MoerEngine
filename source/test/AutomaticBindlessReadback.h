@@ -23,6 +23,25 @@ public:
     DEFINE_SHADER_ARGS(result, items, raw_input, color, filter_sampler);
 };
 
+class IndexedWrite : public ComputePipeline {
+public:
+    DEFINE_COMPUTE_PIPELINE_CLASS(IndexedWrite);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_BUFFER(writable_bytes);
+    DEFINE_SHADER_TEX(writable_color);
+    DEFINE_SHADER_ARGS(writable_bytes, writable_color);
+};
+
+class IndexedRead : public ComputePipeline {
+public:
+    DEFINE_COMPUTE_PIPELINE_CLASS(IndexedRead);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_BUFFER(raw_input);
+    DEFINE_SHADER_TEX(color);
+    DEFINE_SHADER_BUFFER(result);
+    DEFINE_SHADER_ARGS(raw_input, color, result);
+};
+
 class IndexedSlices : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(IndexedSlices);
@@ -114,6 +133,44 @@ inline void CheckAutomaticBindlessReadback() {
             throw std::runtime_error("Ordinary and automatic bindless results must both equal 57");
     }
     std::cout << "[PASS] Ordinary and automatic texture, sampler, raw and structured buffer reads equal 57\n";
+}
+
+inline void CheckIndexedWrites() {
+    auto& device = RenderDevice::Get();
+    auto& manager = ShaderManager::Get();
+    auto write = manager.Compute<IndexedWrite>("test/AutomaticBindless.hlsl", "WriteViews");
+    auto read = manager.Compute<IndexedRead>("test/AutomaticBindless.hlsl", "ReadViews");
+    auto bytes = device.CreateBuffer<uint32>("raw UAV", 1, EBufferUsageFlags::UNORDERED_ACCESS);
+    auto color = device.CreateTexture(Extent2D(1, 1), PF_R16G16B16A16_SFLOAT,
+                                     ETextureUsageFlags::UNORDERED_ACCESS | ETextureUsageFlags::SAMPLED);
+    auto result = device.CreateBuffer<uint32>("UAV check", 1, EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_SRC);
+
+    using Stage = ERHIPipelineStageFlags;
+    using Access = ERHIAccessFlags;
+    using Layout = ETextureLayout;
+    const auto storage = BarrierState::Texture(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE, Layout::TEXTURE_LAYOUT_COMMON);
+    const auto sampled = BarrierState::Texture(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ, Layout::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const auto written = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE);
+    CommandList commands;
+    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    commands.Barriers({BarrierCreateInfo::Transition(
+        color->GetView(), BarrierState::Texture(Stage::PS_NONE, Access::UNDEFINED, Layout::TEXTURE_LAYOUT_UNDEFINED),
+        storage, ETextureAspectFlags::COLOR
+    )});
+    commands.Compute(write, bytes, color).Dispatch(1);
+    commands.Barriers({
+        BarrierCreateInfo::Transition(color->GetView(), storage, sampled, ETextureAspectFlags::COLOR),
+        BarrierCreateInfo::Transition(bytes->GetView(), written, BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ))
+    });
+    commands.Compute(read, bytes, color, result).Dispatch(1);
+    commands.Barriers({BarrierCreateInfo::Transition(
+        result->GetView(), written, BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ)
+    )});
+    auto future = commands.Readback(result->GetView());
+    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    if (!future.WaitFor(std::chrono::seconds(10)) || future.Get().ReadValue<uint32>() != 52)
+        throw std::runtime_error("Automatic storage image or raw UAV did not survive the transition to SRV");
+    std::cout << "[PASS] Automatic raw and rgba16f UAV writes read back through SRVs\n";
 }
 
 inline void CheckIndexedSlices() {

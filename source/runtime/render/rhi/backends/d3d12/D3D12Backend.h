@@ -414,6 +414,7 @@ private:
 
     D3D12_GPU_VIRTUAL_ADDRESS UploadConstants(std::span<const byte> bytes);
 
+    BufferView PrepareBufferView(BufferView view, ED3D12ShaderVariableType type, const ShaderBufferLayout& layout);
     void   WriteTlasDescriptor(const RaytracingTlasRef& tlas, uint32 slot);
     uint32 ResolveDescriptor(const IndexedShaderArgument& index, const ArrayArguments& arguments);
 

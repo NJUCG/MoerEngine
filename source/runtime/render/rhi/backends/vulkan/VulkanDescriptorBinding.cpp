@@ -168,7 +168,7 @@ void VulkanCommandList::BindPipelineDescriptorSets(
             continue;
         }
         const auto* resources = std::get_if<VulkanResourceSetBindings>(&set.resource_bindings);
-        if (!resources) {
+        if (set.IsAutomatic() || !resources) {
             VkDescriptorSet native_set = set.IsAutomatic() ? arguments.GetTable(set_index).set : std::visit(
                 Overload{
                     [&](const VulkanResourceSetBindings&) -> VkDescriptorSet {

@@ -81,3 +81,17 @@ float4 PixelMain(VertexOutput vertex) : SV_Target0 {
     return float4(vertex.red, SampleColor(color, filter_sampler).r, 0, 1);
 }
 #endif
+
+RWByteAddressBuffer writable_bytes;
+MOER_IMAGE_FORMAT("rgba16f") RWTexture2D<float4> writable_color;
+
+[numthreads(1, 1, 1)]
+void WriteViews() {
+    writable_bytes.Store(0, 37u);
+    writable_color[uint2(0, 0)] = float4(1.5, 0, 0, 1);
+}
+
+[numthreads(1, 1, 1)]
+void ReadViews() {
+    result[0] = raw_input.Load(0) + uint(color.Load(int3(0, 0, 0)).r * 10);
+}

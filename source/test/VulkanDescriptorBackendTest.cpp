@@ -82,7 +82,7 @@ std::span<const Moer::byte> Bytes(const T& value) {
 void CheckIndexedTlasReadback() {
     auto& device = RenderDevice::Get();
     auto& native = *static_cast<VulkanDevice*>(device.GetImpl());
-    if (!native.SupportsAutomaticBindless(true)) {
+    if (!native.SupportsAutomaticBindless(IndexedResourceKind::AccelerationStructure)) {
         std::cout << "[SKIP] Vulkan has no automatic TLAS table\n";
         return;
     }
@@ -420,6 +420,7 @@ int main(int argc, char** argv) {
         RunDescriptorReadback(pressure);
         Testing::CheckAutomaticBindlessReadback();
         Testing::CheckIndexedGraphicsReadback();
+        Testing::CheckIndexedWrites();
         Testing::CheckIndexedSlices();
         CheckIndexedTlasReadback();
         const auto& device_features = static_cast<VulkanDevice*>(RenderDevice::Get().GetImpl())->GetCoreFeatures();

@@ -106,7 +106,8 @@ uint64 ReflectPipelineBindings(
             ).GetDxilReflection();
             for (const auto& index : indices) {
                 if (index.byte_offset + sizeof(uint32) > block.byte_size ||
-                    (index.kind == IndexedResourceKind::StructuredBuffer && !index.layout.structure_stride))
+                    ((index.kind == IndexedResourceKind::StructuredBuffer || index.kind == IndexedResourceKind::RWStructuredBuffer) &&
+                     !index.layout.structure_stride))
                     throw std::invalid_argument("Invalid DXIL resource index layout");
                 active |= uint64(1) << index.argument;
             }

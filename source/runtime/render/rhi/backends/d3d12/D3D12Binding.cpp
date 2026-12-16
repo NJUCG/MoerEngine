@@ -202,39 +202,61 @@ uint32 Recorder::ResolveDescriptor(const IndexedShaderArgument& index, const Arr
             return slot;
         });
     }
-    using Type = ED3D12ShaderVariableType;
-    using Kind = IndexedResourceKind;
-    // The cached SRV survives state transitions, but every use still needs its read state.
-    if (ResourceInfo(index.kind).argument == SDA_Buffer) {
-        auto buffer = std::get<BufferView>(arg);
-        if (!buffer.buffer)
-            throw std::invalid_argument("Null indexed D3D12 buffer");
-        Transition(*static_cast<GpuBuffer*>(buffer.buffer), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-        return cached(buffer, [&] {
-            if (index.kind == Kind::ByteAddressBuffer)
-                return View(buffer, Type::ByteAddressBuffer);
-            if (buffer.GetByteSize() % index.layout.structure_stride)
-                throw std::invalid_argument("Indexed structured view does not contain whole elements");
-            buffer.num_elements = buffer.GetByteSize() / index.layout.structure_stride;
-            buffer.stride = index.layout.structure_stride;
-            return View(buffer, Type::StructuredBuffer);
-        });
+    const auto info = ResourceInfo(index.kind);
+    // The descriptor survives transitions. Re-establish access even on a cache hit.
+    if (info.argument == SDA_Buffer) {
+        auto view = PrepareBufferView(std::get<BufferView>(arg), info.dx_type, index.layout);
+        return cached(view, [&] { return View(view, info.dx_type); });
     }
     const auto& view = std::get<TextureView>(arg);
     if (!view.texture)
         throw std::invalid_argument("Null indexed D3D12 texture");
-    Transition(*static_cast<GpuTexture*>(view.texture), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
-               view.mip_level, view.num_mips, view.array_layer, view.num_array);
-    return cached(view, [&] {
-        switch (index.kind) {
-            case Kind::Texture2D: return View(view, Type::Texture2D);
-            case Kind::Texture2DArray: return View(view, Type::Texture2DArray);
-            case Kind::Texture3D: return View(view, Type::Texture3D);
-            case Kind::TextureCube: return View(view, Type::TextureCube);
-            case Kind::TextureCubeArray: return View(view, Type::TextureCubeArray);
-            default: throw std::invalid_argument("Unsupported D3D12 indexed texture");
+    const auto state = info.access == SRT_UAV ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+    Transition(*static_cast<GpuTexture*>(view.texture), state, view.mip_level, view.num_mips, view.array_layer, view.num_array);
+    return cached(view, [&] { return View(view, info.dx_type); });
+}
+
+BufferView Recorder::PrepareBufferView(BufferView view, ED3D12ShaderVariableType type, const ShaderBufferLayout& layout) {
+    if (!view.buffer)
+        throw std::invalid_argument("Null D3D12 buffer view");
+    auto resolved = view;
+    // Scene buffers may be allocated as bytes for bindless raw
+    // access. A structured descriptor uses the shader's element
+    // stride, independently of that allocation's element type.
+    if (layout.structure_stride) {
+        if (resolved.GetByteSize() % layout.structure_stride)
+            throw std::invalid_argument("D3D12 structured view size is not a whole shader element");
+        resolved.num_elements = resolved.GetByteSize() / layout.structure_stride;
+        resolved.stride       = layout.structure_stride;
+    }
+    if (resolved.format == PF_UNDEFINED)
+        resolved.format = layout.format;
+    if (type == ED3D12ShaderVariableType::ConstantBuffer &&
+        std::any_of(layout.constant_copies.begin(), layout.constant_copies.end(), [](auto copy) {
+            return copy.source != copy.destination;
+        })) {
+        auto converted = context.Buffer(layout.constant_size);
+        packet.buffers.push_back(converted);
+        auto&      src       = *static_cast<GpuBuffer*>(view.buffer);
+        auto&      dst       = *static_cast<GpuBuffer*>(converted.Get());
+        const auto old_state = src.state;
+        Transition(src, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        Transition(dst, D3D12_RESOURCE_STATE_COPY_DEST);
+        for (auto copy : layout.constant_copies) {
+            if (copy.source + copy.size > view.GetByteSize())
+                throw std::invalid_argument("D3D12 UBO source range is smaller than its reflected C++ layout");
+            list->CopyBufferRegion(dst.resource.Get(), copy.destination, src.resource.Get(), view.byte_offset + copy.source, copy.size);
         }
-    });
+        Transition(src, old_state);
+        Transition(dst, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        resolved = converted->GetView();
+    }
+    auto&      buffer = *static_cast<GpuBuffer*>(resolved.buffer);
+    const auto state  = type == ED3D12ShaderVariableType::ConstantBuffer ? D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER :
+                                IsUav(type)                                      ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS :
+                                                                                           D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+    Transition(buffer, state);
+    return resolved;
 }
 
 void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
@@ -337,43 +359,7 @@ void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
                 if (count >= descriptor_count)
                     throw std::invalid_argument("Too many D3D12 descriptor array elements");
                 if constexpr (std::is_same_v<T, BufferView>) {
-                    auto resolved = view;
-                    // Scene buffers may be allocated as bytes for bindless raw
-                    // access. A structured descriptor uses the shader's element
-                    // stride, independently of that allocation's element type.
-                    if (binding.layout.structure_stride) {
-                        if (resolved.GetByteSize() % binding.layout.structure_stride)
-                            throw std::invalid_argument("D3D12 structured view size is not a whole shader element");
-                        resolved.num_elements = resolved.GetByteSize() / binding.layout.structure_stride;
-                        resolved.stride       = binding.layout.structure_stride;
-                    }
-                    if (resolved.format == PF_UNDEFINED)
-                        resolved.format = binding.layout.format;
-                    if (binding.type == ED3D12ShaderVariableType::ConstantBuffer &&
-                        std::any_of(binding.layout.constant_copies.begin(), binding.layout.constant_copies.end(), [](auto copy) {
-                            return copy.source != copy.destination;
-                        })) {
-                        auto converted = context.Buffer(binding.layout.constant_size);
-                        packet.buffers.push_back(converted);
-                        auto&      src       = *static_cast<GpuBuffer*>(view.buffer);
-                        auto&      dst       = *static_cast<GpuBuffer*>(converted.Get());
-                        const auto old_state = src.state;
-                        Transition(src, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                        Transition(dst, D3D12_RESOURCE_STATE_COPY_DEST);
-                        for (auto copy : binding.layout.constant_copies) {
-                            if (copy.source + copy.size > view.GetByteSize())
-                                throw std::invalid_argument("D3D12 UBO source range is smaller than its reflected C++ layout");
-                            list->CopyBufferRegion(dst.resource.Get(), copy.destination, src.resource.Get(), view.byte_offset + copy.source, copy.size);
-                        }
-                        Transition(src, old_state);
-                        Transition(dst, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
-                        resolved = converted->GetView();
-                    }
-                    auto&      buffer = *static_cast<GpuBuffer*>(resolved.buffer);
-                    const auto state  = binding.type == ED3D12ShaderVariableType::ConstantBuffer ? D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER :
-                                                IsUav(binding.type)                                      ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS :
-                                                                                                           D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
-                    Transition(buffer, state);
+                    const auto resolved = PrepareBufferView(view, binding.type, binding.layout);
                     View(resolved, binding.type, start + count++);
                 } else {
                     Transition(*static_cast<GpuTexture*>(view.texture), IsUav(binding.type) ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, view.mip_level, view.num_mips, view.array_layer, view.num_array);

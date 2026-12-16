@@ -108,20 +108,23 @@ Shader& ShaderManager::ResolvePipelineShader(
     const auto platform = GetDevice().GetShaderPlatform();
     ApplyShaderConstantLayoutDefines(asset, argument_metadata, platform);
     if (asset.environment.binding_mode == ShaderBindingMode::AutomaticBindless) {
-        const auto uses = [&](EShaderArgType type) {
-            return std::ranges::any_of(argument_metadata.GetArguments(), [type](const auto& argument) {
-                return argument.cpp_info.type == type;
-            });
-        };
         const auto* enabled = std::getenv("MOER_AUTO_BINDLESS");
-        if ((enabled && std::string_view(enabled) == "0") ||
-            !GetDevice().GetImpl()->SupportsAutomaticBindless(uses(SDA_TLAS))) {
-            asset.environment.binding_mode = ShaderBindingMode::Ordinary;
-        } else if (platform == SP_VULKAN_SM6 && uses(SDA_BindlessArray)) {
-            // Sets 5..7 belong to the explicit table across the whole pipeline.
-            // Set 8 remains available for automatic TLAS indices.
-            asset.environment.SetDefine("MOER_MANUAL_BINDLESS_TABLES", true);
+        if ((!enabled || std::string_view(enabled) != "0") && platform != SP_METAL_MSL) {
+            auto indexed = asset;
+            if (platform == SP_VULKAN_SM6 && std::ranges::any_of(argument_metadata.GetArguments(), [](const auto& arg) {
+                    return arg.cpp_info.type == SDA_BindlessArray;
+                }))
+                indexed.environment.SetDefine("MOER_MANUAL_BINDLESS_TABLES", true);
+
+            // Only live resources need tables. A C++ buffer argument alone cannot tell
+            // us whether the shader needs a storage, texel or uniform descriptor.
+            auto& shader = CompileShader(shader_type, std::move(indexed));
+            if (std::ranges::all_of(shader.reflection.resource_indices, [&](const auto& index) {
+                    return GetDevice().GetImpl()->SupportsAutomaticBindless(index.kind);
+                }))
+                return shader;
         }
+        asset.environment.binding_mode = ShaderBindingMode::Ordinary;
     }
     return CompileShader(shader_type, std::move(asset));
 }

@@ -15,19 +15,44 @@
 
 namespace Moer::Render {
 
-bool VulkanDevice::SupportsAutomaticBindless(bool uses_tlas) const {
+bool VulkanDevice::SupportsAutomaticBindless(IndexedResourceKind kind) const {
     const auto& limits = GetCoreProperties().core_1_0.limits;
-    if (limits.maxBoundDescriptorSets < (uses_tlas ? 9u : 8u))
+    const auto& props  = GetCoreProperties().core_1_2;
+    const auto& core   = GetCoreFeatures().GetCore10Features();
+    const auto& ext    = GetCoreFeatures().GetCore12Features();
+    const auto  info   = ResourceInfo(kind);
+    if (limits.maxBoundDescriptorSets <= info.set)
         return false;
-    if (!uses_tlas)
-        return true;
-    const auto& as = GetOptionalProperties().acceleration_structure_properties;
-    return as.maxDescriptorSetAccelerationStructures >= automatic_table_capacity &&
-           as.maxPerStageDescriptorAccelerationStructures >= automatic_table_capacity &&
-           as.maxDescriptorSetUpdateAfterBindAccelerationStructures >= automatic_table_capacity &&
-           as.maxPerStageDescriptorUpdateAfterBindAccelerationStructures >= automatic_table_capacity;
+    const auto fits = [](uint32 stage, uint32 set, uint32 update_stage, uint32 update_set) {
+        return std::min({stage, set, update_stage, update_set}) >= automatic_table_capacity;
+    };
+    switch (info.descriptor) {
+        case VDT_ACCELERATION_STRUCTURE: {
+            const auto& as = GetOptionalProperties().acceleration_structure_properties;
+            return fits(as.maxPerStageDescriptorAccelerationStructures, as.maxDescriptorSetAccelerationStructures,
+                        as.maxPerStageDescriptorUpdateAfterBindAccelerationStructures,
+                        as.maxDescriptorSetUpdateAfterBindAccelerationStructures);
+        }
+        case VDT_UNIFORM_BUFFER:
+            return core.shaderUniformBufferArrayDynamicIndexing &&
+                   fits(limits.maxPerStageDescriptorUniformBuffers, limits.maxDescriptorSetUniformBuffers,
+                        props.maxPerStageDescriptorUpdateAfterBindUniformBuffers, props.maxDescriptorSetUpdateAfterBindUniformBuffers);
+        case VDT_STORAGE_IMAGE:
+        case VDT_STORAGE_TEXEL_BUFFER:
+            if (info.descriptor == VDT_STORAGE_TEXEL_BUFFER &&
+                (!ext.shaderStorageTexelBufferArrayDynamicIndexing || !ext.descriptorBindingStorageTexelBufferUpdateAfterBind))
+                return false;
+            return core.shaderStorageImageArrayDynamicIndexing &&
+                   fits(limits.maxPerStageDescriptorStorageImages, limits.maxDescriptorSetStorageImages,
+                        props.maxPerStageDescriptorUpdateAfterBindStorageImages, props.maxDescriptorSetUpdateAfterBindStorageImages);
+        case VDT_UNIFORM_TEXEL_BUFFER:
+            return ext.shaderUniformTexelBufferArrayDynamicIndexing && ext.descriptorBindingUniformTexelBufferUpdateAfterBind &&
+                   fits(limits.maxPerStageDescriptorSampledImages, limits.maxDescriptorSetSampledImages,
+                        props.maxPerStageDescriptorUpdateAfterBindSampledImages, props.maxDescriptorSetUpdateAfterBindSampledImages);
+        default:
+            return true;
+    }
 }
-
 
 namespace {
 
@@ -296,20 +321,19 @@ void AccumulateIndexedBindings(
                            {.binding = block.binding, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                             .descriptorCount = 1, .stageFlags = static_cast<VkShaderStageFlags>(stage)}, info);
     for (const auto& index : indices) {
-        const auto set = ResourceInfo(index.kind).set;
-        const auto type = ResourceInfo(index.kind).argument;
-        const auto descriptor = type == SDA_Buffer ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER :
-                                type == SDA_Texture ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE :
-                                type == SDA_Sampler ? VK_DESCRIPTOR_TYPE_SAMPLER :
-                                                      VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+        const auto resource   = ResourceInfo(index.kind);
+        const auto set        = resource.set;
+        const auto descriptor = METoVkDescriptorType(resource.descriptor);
         MergeDescriptorBinding(set, automatic_table_argument,
                                {.binding = 0, .descriptorType = descriptor,
                                 .descriptorCount = automatic_table_capacity,
                                 .stageFlags = static_cast<VkShaderStageFlags>(stage)}, info);
         info.descriptor_set_layouts.at(set).is_bindless = true;
         auto& usage = info.argument_infos[index.argument];
-        usage.resource_type = type == SDA_Sampler ? SRT_SAMPLER : SRT_SRV;
-        usage.image_sampling = type == SDA_Texture ? VulkanImageSampling::Sampled : VulkanImageSampling::Unknown;
+        usage.resource_type = resource.access;
+        usage.texel_format = index.layout.format;
+        if (resource.argument == SDA_Texture)
+            usage.image_sampling = resource.access == SRT_UAV ? VulkanImageSampling::Storage : VulkanImageSampling::Sampled;
         usage.stages |= ToVulkanPipelineStageFlags(stage);
         MarkShaderArgumentActive(index.argument, true, info);
     }

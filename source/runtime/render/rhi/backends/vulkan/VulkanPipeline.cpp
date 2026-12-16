@@ -130,7 +130,8 @@ void InitializePipelineSetBindings(
             const auto& table = layout_info.bindings.at(0);
             if (table.argument_index == automatic_table_argument)
                 binding_template.set_bindings[set_index].automatic_type = table.vk_binding.descriptorType;
-            InitializeBindlessSetBindings(layout_info, resource_bindings);
+            else
+                InitializeBindlessSetBindings(layout_info, resource_bindings);
         } else
             InitializeNonBindlessSetBindings(layout_info, resource_bindings);
     }
@@ -229,7 +230,7 @@ Array<VkDescriptorSetLayout> CreateDescriptorSetLayouts(
             }
             if (auto* resource_bindings =
                     std::get_if<VulkanResourceSetBindings>(&set_binding.resource_bindings)) {
-                if (binding_template.mode == VulkanDescriptorMode::Buffer && !set_binding.push)
+                if (binding_template.mode == VulkanDescriptorMode::Buffer && !set_binding.push && !set_binding.IsAutomatic())
                     CacheDescriptorSetStorageLayout(
                         device, set_layouts[set_index], layout_info, *resource_bindings
                     );
@@ -375,6 +376,20 @@ void InitializeHeapBindings(VulkanDevice& device, VulkanPipelineBindingTemplate&
             map.sourceData.pushIndex.heapIndexStride = 1; // The pushed value is a byte offset.
             return map;
         };
+        const auto map_table = [&](VkDescriptorType type) {
+            auto& map = make_mapping(0);
+            if (type == VK_DESCRIPTOR_TYPE_SAMPLER) {
+                map.source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
+                map.sourceData.constantOffset = {};
+                map.sourceData.constantOffset.heapArrayStride = storage.GetDescriptorSize(type);
+            } else {
+                map.sourceData.pushIndex.heapArrayStride = storage.GetDescriptorSize(type);
+            }
+        };
+        if (info.IsAutomatic()) {
+            map_table(info.automatic_type);
+            continue;
+        }
         std::visit(
             Overload{
                 [&](VulkanResourceSetBindings& resources) {
@@ -410,13 +425,7 @@ void InitializeHeapBindings(VulkanDevice& device, VulkanPipelineBindingTemplate&
                     result.resource_descriptor_allocation_size += resources.allocation_size;
                 },
                 [&]<VkDescriptorType Type>(const VulkanBindlessBinding<Type>&) {
-                    auto& map                                = make_mapping(0);
-                    map.sourceData.pushIndex.heapArrayStride = storage.GetDescriptorSize(Type);
-                    if constexpr (Type == VK_DESCRIPTOR_TYPE_SAMPLER) {
-                        map.source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
-                        map.sourceData.constantOffset                 = {};
-                        map.sourceData.constantOffset.heapArrayStride = storage.GetDescriptorSize(Type);
-                    }
+                    map_table(Type);
                 }
             },
             info.resource_bindings

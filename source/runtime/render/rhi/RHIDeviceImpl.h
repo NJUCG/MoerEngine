@@ -136,7 +136,7 @@ public:
         return false;
     }
 
-    virtual bool SupportsAutomaticBindless(bool uses_tlas) const {
+    virtual bool SupportsAutomaticBindless(IndexedResourceKind kind) const {
         return false;
     }
 

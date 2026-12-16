@@ -464,7 +464,7 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
             // for the element layout before removing the original declaration.
             using Kind = Moer::Render::IndexedResourceKind;
             if (!spirv && std::ranges::any_of(indices, [](const auto& index) {
-                    return index.kind == Kind::StructuredBuffer;
+                    return index.kind == Kind::StructuredBuffer || index.kind == Kind::RWStructuredBuffer;
                 })) {
                 ComPtr<IDxcResult> layout;
                 if (!compile(expanded, layout))
@@ -477,7 +477,7 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
                 if (FAILED(utils->CreateReflection(&bytes, IID_PPV_ARGS(&reflection))))
                     throw std::invalid_argument("DXC structured buffer reflection failed");
                 for (auto& index : indices) {
-                    if (index.kind != Kind::StructuredBuffer)
+                    if (index.kind != Kind::StructuredBuffer && index.kind != Kind::RWStructuredBuffer)
                         continue;
                     D3D12_SHADER_BUFFER_DESC desc{};
                     auto*                    block = reflection->GetConstantBufferByName(index.name.c_str());
