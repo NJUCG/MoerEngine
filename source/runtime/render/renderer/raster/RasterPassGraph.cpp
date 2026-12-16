@@ -496,7 +496,6 @@ void LightingPass::AddToGraph(
                 .Read(resources.depth, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.shadow_mask, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.lighting_data, RenderGraph::BufferAccessType::ShaderRead)
-                .Read(resources.cubemap, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.probe_volume)
                 .Write(resources.lighting_output, RenderGraph::TextureAccessType::ColorAttachment);
             if (resources.scene_lights.IsValid()) {

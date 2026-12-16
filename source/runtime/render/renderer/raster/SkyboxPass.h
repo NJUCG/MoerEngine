@@ -13,9 +13,11 @@ namespace Moer::Render::Raster {
 class SkyboxPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(SkyboxPipeline);
-    DEFINE_SHADER_CONSTANT(SkyboxPassBindlessParam, param);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_ARGS(bdls, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(skybox);
+    DEFINE_SHADER_SAMPLER(skybox_sampler);
+    DEFINE_SHADER_CONSTANT(SkyboxPassParam, param);
+    DEFINE_SHADER_ARGS(skybox, skybox_sampler, param);
 };
 
 class SkyboxPass {
@@ -28,9 +30,8 @@ public:
 
     struct RecordParameters {
         bool clear_depth = false;
-        SkyboxPassBindlessParam pass_param{};
-        BindlessArrayRef        bindless{};
-        TextureRef              cubemap_owner{};
+        SkyboxPassParam pass_param{};
+        TextureRef              cubemap{};
         DepthBufferRef          depth_owner{};
         TextureRef              output{};
         Rect2D                  render_area{};

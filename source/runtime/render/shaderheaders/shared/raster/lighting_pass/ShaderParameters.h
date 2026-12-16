@@ -278,9 +278,7 @@ struct MaterialPassBindlessParam {
     uint   gbuffer_normal;
     uint   gbuffer_metal_rough_ao;
     uint   gbuffer_depth;
-    uint   gbuffer_position;
     uint   shading_mode;
-    uint   cubemap_handle;
     uint   shadow_mask_handle;
 };
 

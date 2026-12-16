@@ -31,7 +31,6 @@ public:
         RenderGraph::TextureHandle depth{};
         RenderGraph::TextureHandle shadow_mask{};
         RenderGraph::BufferHandle  lighting_data{};
-        RenderGraph::TextureHandle cubemap{};
         RenderGraph::TokenHandle   probe_volume{};
         RenderGraph::TextureHandle lighting_output{};
         RenderGraph::BufferHandle  scene_lights{};
@@ -54,7 +53,6 @@ public:
         TextureRef                normal_owner{};
         TextureRef                metal_rough_ao_owner{};
         DepthBufferRef            depth_owner{};
-        TextureRef                cubemap_owner{};
         TextureRef                shadow_mask_owner{};
         TextureRef                output{};
         Rect2D                    render_area{};
@@ -89,7 +87,6 @@ public:
 
         const auto& gpu_scene_res     = context.GetGpuSceneRes();
         pass_param.light_buf_hdl      = gpu_scene_res.light_buf.hdl;
-        pass_param.cubemap_handle     = context.textures.cubemap_tex.hdl;
         pass_param.shadow_mask_handle = context.textures.shadow_mask.hdl;
 
         parameters.lighting_data        = context.lighting_data_buffer.buf;
@@ -99,7 +96,6 @@ public:
         parameters.normal_owner         = context.textures.normal.tex;
         parameters.metal_rough_ao_owner = context.textures.metal_rough_ao.tex;
         parameters.depth_owner          = context.textures.depth_nearest_sampler.tex;
-        parameters.cubemap_owner        = context.textures.cubemap_tex.tex;
         parameters.shadow_mask_owner    = context.textures.shadow_mask.tex;
         parameters.output               = context.textures.lighting_output.tex;
         parameters.render_area          = context.textures.lighting_output.GetRect2D();

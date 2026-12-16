@@ -1,7 +1,6 @@
 #ifndef MOER_RASTER_COMMON_HLSL
 #define MOER_RASTER_COMMON_HLSL
 
-#include "core/common/Bindless.hlsl"
 #include "core/common/Common.hlsl"
 
 float3 WorldPosFromDepth(float depth, float2 screen_uv, float4x4 clip2world) {
@@ -11,9 +10,11 @@ float3 WorldPosFromDepth(float depth, float2 screen_uv, float4x4 clip2world) {
   return pos;
 }
 
+#if defined(MOER_BINDLESS_HANDLE)
 float3 WorldPosFromDepthTexture(uint depth_tex_hdl, float2 screen_uv, float4x4 clip2world) {
     float depth = TextureHandle(depth_tex_hdl).Sample2D<float>(screen_uv);
     return WorldPosFromDepth(depth, screen_uv, clip2world);
 }
+#endif
 
 #endif

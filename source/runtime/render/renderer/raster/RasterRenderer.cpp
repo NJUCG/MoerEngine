@@ -1300,7 +1300,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                             .depth = graph_resources.depth,
                             .shadow_mask = graph_resources.shadow_mask,
                             .lighting_data = graph_resources.lighting_data,
-                            .cubemap = graph_resources.cubemap,
                             .probe_volume = graph_resources.probe_volume,
                             .lighting_output = graph_resources.lighting_output,
                             .scene_lights = graph_resources.scene_lights,
