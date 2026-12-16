@@ -43,7 +43,7 @@ inline IndexedRayQuery CreateIndexedRayQuery() {
     ShaderAsset asset("test/AutomaticBindless.hlsl", "TraceMain");
     asset.environment.SetDefine("TEST_TLAS", true);
     asset.environment.binding_mode = ShaderBindingMode::AutomaticBindless;
-    return ComputeConstructor(RenderDevice::Get(), std::move(asset), ShaderManager::Get()).Build<IndexedRayQuery>();
+    return ShaderManager::Get().Compute<IndexedRayQuery>(std::move(asset));
 }
 
 inline void CheckAutomaticBindlessReadback() {
@@ -51,7 +51,7 @@ inline void CheckAutomaticBindlessReadback() {
     const auto pipeline = [&](ShaderBindingMode mode) {
         ShaderAsset asset("test/AutomaticBindless.hlsl", "ComputeMain");
         asset.environment.binding_mode = mode;
-        return ComputeConstructor(device, std::move(asset), ShaderManager::Get()).Build<IndexedCompute>();
+        return ShaderManager::Get().Compute<IndexedCompute>(std::move(asset));
     };
     auto ordinary = pipeline(ShaderBindingMode::Ordinary);
     auto indexed  = pipeline(ShaderBindingMode::AutomaticBindless);

@@ -53,6 +53,7 @@ public:
 class CopyTextureComputePipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(CopyTextureComputePipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
     DEFINE_SHADER_TEX(src_color);
     DEFINE_SHADER_SAMPLER(spl);
     DEFINE_SHADER_TEX(dst_color);

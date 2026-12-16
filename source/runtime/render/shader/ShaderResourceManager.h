@@ -254,14 +254,22 @@ public:
     // Device association and typed pipeline construction.
     ShaderManager(Render::RenderDevice& _device);
     RasterPipelineConstructor Raster();
+
+    template<typename TPipeline>
+    TPipeline Compute(ShaderAsset asset) {
+        if constexpr (requires { TPipeline::binding_mode; })
+            asset.environment.binding_mode = TPipeline::binding_mode;
+        return ComputeConstructor(GetDevice(), std::move(asset), *this).Build<TPipeline>();
+    }
+
     template<typename TPipeline>
     TPipeline Compute(std::string_view _path, std::string_view _entry_name = "main") {
-        return ComputeConstructor(GetDevice(), ShaderAsset(_path, _entry_name), *this).Build<TPipeline>();
+        return Compute<TPipeline>(ShaderAsset(_path, _entry_name));
     }
 
     template<typename TPipeline, is_shader_mutation TMacro>
     TPipeline Compute(std::string_view _path, TMacro _mut, std::string_view _entry_name = "main") {
-        return ComputeConstructor(GetDevice(), ShaderAsset(_path, _entry_name, _mut), *this).Build<TPipeline>();
+        return Compute<TPipeline>(ShaderAsset(_path, _entry_name, _mut));
     }
 
     // Compile shader stages, including vertex-factory permutations.

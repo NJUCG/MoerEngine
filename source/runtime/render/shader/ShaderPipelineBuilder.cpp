@@ -5,6 +5,7 @@
 #include "rhi/RHIDeviceImpl.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -112,7 +113,9 @@ Shader& ShaderManager::ResolvePipelineShader(
                 return argument.cpp_info.type == type;
             });
         };
-        if (!GetDevice().GetImpl()->SupportsAutomaticBindless(uses(SDA_TLAS))) {
+        const auto* enabled = std::getenv("MOER_AUTO_BINDLESS");
+        if ((enabled && std::string_view(enabled) == "0") ||
+            !GetDevice().GetImpl()->SupportsAutomaticBindless(uses(SDA_TLAS))) {
             asset.environment.binding_mode = ShaderBindingMode::Ordinary;
         } else if (platform == SP_VULKAN_SM6 && uses(SDA_BindlessArray)) {
             // Sets 5..7 belong to the explicit table across the whole pipeline.

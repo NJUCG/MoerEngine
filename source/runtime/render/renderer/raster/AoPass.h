@@ -26,6 +26,7 @@ public:
 class RtaoPipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(RtaoPipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
 
     DEFINE_SHADER_CONSTANT(RtaoPipelineBindlessParam, param);
     DEFINE_SHADER_TEX(rw_ao_only);

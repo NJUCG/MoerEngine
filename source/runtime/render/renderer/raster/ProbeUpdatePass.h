@@ -41,6 +41,7 @@ public:
 class ProbeUpdateRayQueryPipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(ProbeUpdateRayQueryPipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
     DEFINE_SHADER_BUFFER(rw_probe_data);
     DEFINE_SHADER_BUFFER(rw_visibility_atlas);
     DEFINE_SHADER_BUFFER(rw_irradiance_atlas);
