@@ -81,6 +81,29 @@ public:
     }
 };
 
+// SPIR-V needs direct access to the indexed block. Only introduce a macro
+// when it cannot capture a later field, parameter or local of the same name.
+bool CanAliasBlock(Tokens tokens, std::string_view name) {
+    std::string_view previous;
+    while (true) {
+        const auto token = tokens.Next();
+        if (token.empty())
+            return true;
+        if (token == name && !previous.empty()) {
+            const bool identifier = std::isalnum(static_cast<unsigned char>(previous.front())) || previous.front() == '_';
+            if (previous == "." || previous == ":" || previous == ">" || (identifier && previous != "return"))
+                return false;
+            if (previous == ",") {
+                auto lookahead = tokens;
+                const auto next = lookahead.Next();
+                if (next == ";" || next == "=" || next == "[" || next == ",")
+                    return false;
+            }
+        }
+        previous = token;
+    }
+}
+
 // Accept exactly "ResourceType[<...>] name;". An attribute, register,
 // initializer, array, function, or comma-separated declaration stays ordinary.
 bool ReadDeclaration(Tokens& tokens, std::string_view& type, std::string_view& name) {
@@ -156,7 +179,8 @@ std::string GenerateBindlessHlsl(
         // On DXIL the push-constant attribute expands to nothing. The C++
         // argument layout still identifies standalone root constant blocks.
         if (*kind == Kind::ConstantBuffer &&
-            (name == ReflectParamInfo::constants_name || defines.contains("MOER_PC_OFFSET_" + std::string(name))))
+            (name == ReflectParamInfo::constants_name || defines.contains("MOER_PC_OFFSET_" + std::string(name)) ||
+             (spirv && !CanAliasBlock(lookahead, name))))
             continue;
         tokens   = lookahead;
         at_start = true;
@@ -174,10 +198,13 @@ std::string GenerateBindlessHlsl(
         } else {
             table = *kind == Kind::Sampler ? "SamplerDescriptorHeap" : "ResourceDescriptorHeap";
         }
-        if (!spirv && *kind == Kind::ConstantBuffer) {
-            // DXC can emit invalid DXIL for a static ConstantBuffer<T> heap
-            // alias passed by value as T (notably matrices and arrays). Load
-            // the descriptor locally and expose its implicit T conversion.
+        if (spirv && *kind == Kind::ConstantBuffer) {
+            // A local ConstantBuffer<T> can carry a Block decoration into
+            // Function storage. Copying T also materializes large nested blocks.
+            body += std::format("\n#define {} ({}[{}{}])\n", name, table, resource_index_prefix, name);
+        } else if (*kind == Kind::ConstantBuffer) {
+            // DXIL requires a typed heap lookup. Let DXC perform the implicit
+            // conversion to T when the shader passes the value to a function.
             const size_t first = type.find('<') + 1;
             const auto value_type = type.substr(first, type.rfind('>') - first);
             body += std::format(

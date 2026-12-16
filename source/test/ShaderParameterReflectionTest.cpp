@@ -356,6 +356,14 @@ void CheckAutomaticBindless(EShaderPlatform platform) {
                 uniform.back().kind == Kind::ConstantBuffer &&
                 (platform != SP_WIN_D3D_SM6 || uniform.back().layout.constant_size == 16),
             "Automatic ConstantBuffer did not retain its layout");
+    input.entry_point = "NestedUniforms";
+    input.environment.SetDefine("TEST_NESTED_UNIFORMS", true);
+    const auto nested = compile();
+    Require(
+        nested.size() == (platform == SP_VULKAN_SM6 ? 2u : 3u) &&
+            nested.back().kind == Kind::ConstantBuffer && nested.back().name == "views",
+        "Nested constant buffers must preserve field access and avoid shadowing local fields"
+    );
     input.entry_point = "TypedViews";
     const auto typed = compile();
     Require(typed.size() == 3 && typed[0].layout.format == PF_R32_UINT && typed[1].layout.format == PF_R32_SFLOAT &&

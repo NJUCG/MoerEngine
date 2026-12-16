@@ -114,3 +114,29 @@ ConstantBuffer<UniformParams> uniform_input;
 void UniformView() {
     result[0] = uniform_input.values.x + uniform_input.values.z;
 }
+
+#if TEST_NESTED_UNIFORMS
+struct ViewData {
+    float4x4 matrices[6];
+    float2 extent;
+};
+struct ViewPair {
+    ViewData current;
+    ViewData previous;
+};
+ConstantBuffer<ViewPair> views;
+
+// A field and an application constant buffer can legally share a name.
+struct LocalData {
+    uint uniform_input;
+};
+float ReadView(ViewData view) {
+    return view.matrices[uniform_input.values.x][0][1] + view.extent.x;
+}
+[numthreads(1, 1, 1)]
+void NestedUniforms() {
+    LocalData local;
+    local.uniform_input = uint(ReadView(views.current));
+    result[0] = local.uniform_input + uint(ReadView(views.previous));
+}
+#endif
