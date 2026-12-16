@@ -120,7 +120,7 @@ Vulkan 按管线布局中最高的 Set 编号加一检查 `maxBoundDescriptorSet
 
 当前光追渲染器通过 CS 执行内联光追，普通资源使用 Set 0。单独编译的 RayGen、Miss 和 ClosestHit 示例分别使用 Set 0、1 和 2。
 
-* 需要从材质或场景数据里动态读取 GPU 句柄时，引入 `core/common/Bindless.hlsl` 并调用 `DECLARE_BINDLESS_RESOURCES()`。用 `DEFINE_SHADER_CONSTANT` 或 `DEFINE_SHADER_CONSTANTS` 声明随绘制传入的参数，通过 `moer_constants` 读取。只需要索引表地址时使用 `DEFINE_SHADER_BINDLESS_CONSTANTS()`。
+* 需要从材质或场景数据里动态读取 GPU 句柄时，引入 `core/common/Bindless.hlsl` 并调用 `DECLARE_BINDLESS_RESOURCES()`。用 `DEFINE_SHADER_CONSTANT` 或 `DEFINE_SHADER_CONSTANTS` 声明随绘制传入的参数，通过 `moer_constants` 读取。仅使用手动句柄时不需要额外的常量声明。
 * 单独传递的常量块可使用 `core/common/ShaderAttributes.hlsli` 中的 `MOER_PUSH_CONSTANT ConstantBuffer<T> param;`。普通常量缓冲区直接声明为 `ConstantBuffer<T>`。有明确存储格式要求的 UAV 保留 `MOER_IMAGE_FORMAT(...)`。
 * 需要包含绘制起始偏移的顶点或实例编号时，使用 `core/common/DrawIndices.hlsli` 的 `Moer::DrawIndices` 和 `VertexIndex()`、`InstanceIndex()`。
 
@@ -152,7 +152,25 @@ static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
 
 资源数组、显式绑定、多变量声明、其他带属性的声明、`cbuffer` 块、`MOER_PUSH_CONSTANT` 和 `moer_constants` 继续使用原路径。Vulkan 对常量缓冲区直接生成按索引取块的表达式，遇到可能与局部变量或成员同名的情况会保留普通绑定。请为编译器保留 `moer_resource_indices`、`moer_index_*`、`moer_table_*` 和 `moer_load_*` 这些名称。
 
-Vulkan 管线带有手动 `bdls` 参数时，Set 5～7 归手动表使用。这些类别的资源（包括读写原始缓冲区和结构化缓冲区）保留普通绑定，Set 8～12 仍可自动索引。`tlas` 和 `prev_tlas` 分别按实参取索引。BLAS 由 TLAS 实例引用，构建顺序、前后帧切换以及 RDG 的加速结构依赖保持不变。自动索引只在该次录制对应的表中有效，不能保存到跨帧材质数据中。
+#### 手动和自动路径如何共享资源
+
+在 D3D12 和 Vulkan 上，两种写法只决定谁提供索引。每次绘制固定的参数由引擎生成索引块。若每个像素需要根据材质决定纹理，材质数据就要保存手动注册的索引。两者可以在同一个阶段使用，同一设备上同时有效的相同采样纹理视图或原始只读 buffer 视图共享槽位。Shader 直接用槽位访问描述符。
+
+以同一张纹理配两种采样器为例，C++ 只需要注册一次视图。
+
+```cpp
+const uint32 texture = bdls->AllocateTexture(view);
+const uint32 repeat = SamplerIndex(Sampler(SF_LINEAR, SAM_REPEAT));
+const uint32 clamp = SamplerIndex(Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
+const uint32 tiled = SampledTexture(texture, repeat);
+const uint32 decal = SampledTexture(texture, clamp);
+```
+
+`tiled` 和 `decal` 可以直接放进现有的 32 位材质字段。低 24 位选择纹理，高 8 位选择设备预建的 sampler。`TextureHandle(tiled).SampleLevel<float4>(uv, 0)` 会分别取这两个索引。两个索引分开存储时，HLSL 可用 `MoerSampledTexture(textureIndex, samplerIndex)` 组合。只组合数值不增加注册次数。使用结束后对上面的注册调用一次 `bdls->UnbindTexture(texture)`。`AllocateSampledTexture(view, sampler)` 是一次注册加一次组合，每次调用都要配对释放。Buffer 直接使用 `AllocateBuffer(view)` 返回的索引，通过 `ArrayBuffer(index)` 读取，最后调用 `UnbindBuffer(index)`。
+
+传入 `bdls` 时，命令保留已注册视图的快照。注销只移除本次注册，已录制的命令继续使用原槽位。跨帧材质必须持有注册，不能保存一次自动绑定临时取得的编号。替换视图时应更新后续使用的材质数据，还需保证在途命令能读取旧数据。RDG 仍须声明所有可能访问的候选资源。两种后端都无需额外提交 `UpdateBindlessArray`，Metal 的旧式 argument buffer 仍使用该命令。
+
+Vulkan 的 Set 5、6、7 分别存放 storage buffer、采样图像和采样器。Set 8～12 的自动绑定按提交分配。`tlas` 和 `prev_tlas` 分别按实参取索引。BLAS 由 TLAS 实例引用，构建顺序、前后帧切换以及 RDG 的加速结构依赖保持不变。
 
 ### 5. 废弃代码
 

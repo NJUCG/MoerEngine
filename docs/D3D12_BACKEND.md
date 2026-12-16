@@ -9,7 +9,7 @@ Windows 下将根目录 `MoerEngine.toml` 的 `[engine.rhi] type` 设为 `"D3D12
 | Buffer、Texture | D3D12MA 分配；2D、数组、Cube、3D、mip、深度及 BC 格式 |
 | 资源传输 | 上传、GPU 复制、传统回读、拥有式回读；紧密行布局与 D3D12 footprint 转换 |
 | 管线与参数 | DXIL 反射；多个常量参数、UBO、raw/structured/typed buffer、纹理、采样器和资源数组 |
-| Bindless | 保留现有 shader handle；按有序命令更新成员，每次提交保存使用的索引表及资源 |
+| Bindless | 手动和自动路径共享纹理及原始只读 buffer 视图，sampler 独立编号，录制命令保留资源和槽位 |
 | 光栅与计算 | 直接、索引、实例、间接及 count buffer 绘制，间接 dispatch，支持 HS/DS 与 GS 同时使用，也支持带可选 Task 阶段的 Mesh 管线 |
 | Multiview | 设备支持 view instancing 时最多四视图，支持稀疏 mask 和附件相对层号；六面点光阴影保持串行回退 |
 | 光追 | 三角形/AABB BLAS、TLAS、实例变换、历史 TLAS、inline RayQuery；BLAS 可更新 |
@@ -28,7 +28,7 @@ D3D12 要求命令 allocator、资源和描述符存储一直有效到 GPU 使�
 
 所有原生录制和提交共用 submission mutex，资源状态由这一有序边界维护；纹理状态按 mip、array layer 和 plane 区分。RDG 的显式屏障会转换为 D3D12 状态，逻辑队列之间不需要原生 ownership transfer。这个选择省去了另一套并行状态合并协议，代价是原生录制串行化。
 
-Bindless 成员表保存的是 CPU 侧资源引用，GPU 索引表与描述符属于使用它们的提交。后续的 unbind 或槽位复用不会改写已录制工作的表；被丢弃的更新可以在后续命令流中重新发布。
+手动注册返回设备描述符堆中的直接索引。纹理与 sampler 可以独立选择，[材质字段的打包规则](../shaders/README.md#手动和自动路径如何共享资源)保持 32 位。录制使用 bindless 的命令时保留当前成员快照，自动参数通过同一个视图缓存取得槽位并交给提交持有。最后一个使用者释放后才能复用槽位。替换资源时需要更新使用它的材质字段。
 
 ## Present 为什么也属于完成边界
 

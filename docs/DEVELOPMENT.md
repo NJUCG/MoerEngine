@@ -326,7 +326,7 @@ pass 声明选择本次用途。lowering 据此生成 stage、access mask 和图
 | pass 访问哪些资源、读写方式、mip/layer 范围 | pass 声明；多阶段算法按依赖拆成节点 |
 | pass 顺序、barrier、托管队列间等待与所有权转移 | RDG 编译与 lowering |
 | bindless 实际可能访问的目标集合 | 场景/资源所有者提供候选集合；绑定整个 heap 不等于声明目标访问 |
-| bindless 索引、descriptor 存储的更新与发布 | Vulkan 内部固定协议，不扫描应用目标资源 |
+| bindless 槽位的写入与回收 | 设备分配不可变描述符，手动注册、录制快照及自动参数持有视图引用 |
 | BLAS 顶点/索引输入、BLAS/TLAS 公共输出 | RDG 声明 |
 | AS scratch、TLAS instance 上传及其内部依赖 | Vulkan 构建命令的私有协议 |
 | 资源保活、提交接受、GPU 完成与回收 | 沿用 RHI 提交/完成机制；三者不混为一项状态 |
@@ -438,7 +438,7 @@ GPU pass 统一通过 `AddRecordPass` 接收 RDG 独占分配的 CommandList；�
 GPU 资源依赖、Token 与 `DependsOn` 仍约束命令执行顺序，不隐含 CPU 回调的先后关系。
 串行录制不等待 GPU 完成，也不提供跨图或后端线程互斥。
 
-UI frame packet 状态推进、Culling 共享读回槽和 bindless 待更新队列的消费仍保留串行约束。
+UI frame packet 状态推进和 Culling 共享读回槽仍保留串行约束。D3D12 和 Vulkan 的 bindless 注册可直接取得描述符索引，命令保留录制时的注册快照。
 不可变上传、已准备的 AS 命令及仅声明 GPU 边界的 pass 可以并行录制。CPU 准备使用 Setup pass，
 接受/完成后的状态更新继续归提交回调所有；原来的 MainThread、CpuPrepare、ExternalControl
 执行模型及 caller-owned CommandList 衔接已经移除。原生翻译策略保持独立，NRD 的前端录制
