@@ -23,6 +23,7 @@ void CheckShaderStageComposition() {
         {ST_VERTEX, ST_FRAGMENT},
         {ST_VERTEX, ST_GEOMETRY, ST_FRAGMENT},
         {ST_VERTEX, ST_HULL, ST_DOMAIN, ST_FRAGMENT},
+        {ST_VERTEX, ST_HULL, ST_DOMAIN, ST_GEOMETRY, ST_FRAGMENT},
         {ST_MESH, ST_FRAGMENT},
         {ST_AMPLIFICATION, ST_MESH, ST_FRAGMENT}
     };
@@ -61,7 +62,8 @@ void CheckShaderStageComposition() {
         {ST_MESH, ST_GEOMETRY, ST_FRAGMENT},
         {ST_VERTEX, ST_HULL, ST_FRAGMENT},
         {ST_VERTEX, ST_DOMAIN, ST_FRAGMENT},
-        {ST_VERTEX, ST_HULL, ST_DOMAIN, ST_GEOMETRY, ST_FRAGMENT}
+        {ST_VERTEX, ST_HULL, ST_GEOMETRY, ST_FRAGMENT},
+        {ST_VERTEX, ST_DOMAIN, ST_GEOMETRY, ST_FRAGMENT}
     };
     for (const auto shader_types : k_invalid_graphics) {
         assert(!ValidateGraphicsShaderStages(MakeShaders(shader_types)).empty());
