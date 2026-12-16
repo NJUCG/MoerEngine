@@ -28,6 +28,42 @@ uint32 Recorder::Descriptor(DescriptorHeap& heap, uint32 count) {
     }
     return index;
 }
+ConstantPage::ConstantPage(DeviceContext& context) :
+    buffer(context.Buffer(capacity, EBufferUsageFlags::NONE, D3D12_HEAP_TYPE_UPLOAD)) {
+    auto& native = *static_cast<GpuBuffer*>(buffer.Get());
+    address = native.Address();
+    const D3D12_RANGE empty{0, 0};
+    void* data = nullptr;
+    DX_CHECK_HRESULT(native.resource->Map(0, &empty, &data));
+    mapped = static_cast<byte*>(data);
+}
+
+ConstantPage::~ConstantPage() {
+    static_cast<GpuBuffer*>(buffer.Get())->resource->Unmap(0, nullptr);
+}
+
+D3D12_GPU_VIRTUAL_ADDRESS Recorder::UploadConstants(std::span<const byte> bytes) {
+    if (bytes.empty() || bytes.size() > ConstantPage::capacity)
+        throw std::invalid_argument("Invalid D3D12 constant block size");
+    if (bytes.size() > ConstantPage::capacity - constant_offset) {
+        auto& pages = packet.constant_pages;
+        auto& available = context.free_constant_pages;
+        std::unique_lock lock(context.constant_page_mutex);
+        if (available.empty()) {
+            lock.unlock();
+            pages.emplace_back(context);
+        } else {
+            pages.splice(pages.end(), available, available.begin());
+        }
+        constant_offset = 0;
+    }
+    const auto& page = packet.constant_pages.back();
+    const auto offset = constant_offset;
+    std::memcpy(page.mapped + offset, bytes.data(), bytes.size());
+    constant_offset += Align(uint32(bytes.size()), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+    return page.address + offset;
+}
+
 BufferRef Recorder::Upload(std::span<const byte> bytes, uint64 min_size) {
     auto              buffer = context.Buffer(Align(std::max<uint64>(bytes.size(), min_size), 256), EBufferUsageFlags::NONE, D3D12_HEAP_TYPE_UPLOAD);
     auto&             native = *static_cast<GpuBuffer*>(buffer.Get());
@@ -230,8 +266,7 @@ void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
                     throw std::invalid_argument("D3D12 constant upload range mismatch");
                 std::memcpy(bytes.data() + copy.destination, reinterpret_cast<const byte*>(args.constants.data()) + copy.source, copy.size);
             }
-            const auto buffer  = Upload(bytes);
-            const auto address = static_cast<GpuBuffer*>(buffer.Get())->Address();
+            const auto address = UploadConstants(bytes);
             if (pipeline.compute)
                 list->SetComputeRootConstantBufferView(binding.root, address);
             else

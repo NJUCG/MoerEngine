@@ -8,6 +8,7 @@
 #include <D3D12MemAlloc.h>
 #include <condition_variable>
 #include <deque>
+#include <list>
 #include <map>
 #include <mutex>
 #include <set>
@@ -228,6 +229,19 @@ private:
 class Queue;
 class CopyQueueAdapter;
 
+// Pages move between a single in-flight packet and the device free list.
+struct ConstantPage {
+    static constexpr uint32 capacity = D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16;
+    explicit ConstantPage(DeviceContext&);
+    ~ConstantPage();
+    ConstantPage(const ConstantPage&) = delete;
+    ConstantPage& operator=(const ConstantPage&) = delete;
+
+    BufferRef                 buffer;
+    D3D12_GPU_VIRTUAL_ADDRESS address;
+    byte*                     mapped;
+};
+
 // Device-wide objects and capabilities shared by queues and resources.
 struct DeviceContext {
     // Native device lifetime and validation callbacks.
@@ -245,6 +259,9 @@ struct DeviceContext {
     std::unique_ptr<DescriptorHeap>   samplers;
     std::unique_ptr<DescriptorHeap>   rtvs;
     std::unique_ptr<DescriptorHeap>   dsvs;
+
+    std::mutex                      constant_page_mutex;
+    std::list<ConstantPage>         free_constant_pages;
 
     // Ordered native submission and the CopyQueue adapter.
     std::unique_ptr<Queue>            queue;
@@ -288,6 +305,8 @@ struct SubmissionPacket {
     Array<BufferRef>                                             buffers;
     Array<CountableRef<RHIResource>>                             resources;
     Array<std::pair<DescriptorHeap*, std::pair<uint32, uint32>>> descriptors;
+
+    std::list<ConstantPage>                                      constant_pages;
 
     // Completion readbacks, state rollback and failure diagnostics.
     Array<std::function<void()>>                                 readbacks;
@@ -401,6 +420,8 @@ private:
     uint32                                             View(TextureView, ED3D12ShaderVariableType, uint32 index = UINT32_MAX);
     BufferRef                                          Upload(std::span<const byte>, uint64 min_size = 0);
 
+    D3D12_GPU_VIRTUAL_ADDRESS UploadConstants(std::span<const byte> bytes);
+
     void   WriteTlasDescriptor(const RaytracingTlasRef& tlas, uint32 slot);
     uint32 ResolveDescriptor(const IndexedShaderArgument& index, const ArrayArguments& arguments);
 
@@ -424,6 +445,7 @@ private:
     ID3D12GraphicsCommandList6*                        list;
     UnorderedMap<Bindless*, D3D12_GPU_VIRTUAL_ADDRESS> bindless_tables;
     std::map<IndexedViewKey, uint32>                   indexed_views;
+    uint32                                             constant_offset = ConstantPage::capacity;
     uint32                                             render_view_mask = 0;
 };
 

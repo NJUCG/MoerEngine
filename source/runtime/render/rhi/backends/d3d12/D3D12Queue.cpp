@@ -165,7 +165,12 @@ void Queue::Complete(std::stop_token stop) {
             pending.pop_front();
         }
         auto& submit  = packet->submit;
-        bool  success = timeline->Wait(packet->timeline) && packet->error.empty();
+        const bool completed = timeline->Wait(packet->timeline);
+        if (completed && !packet->constant_pages.empty()) {
+            std::lock_guard lock(context.constant_page_mutex);
+            context.free_constant_pages.splice(context.free_constant_pages.end(), packet->constant_pages);
+        }
+        bool success = completed && packet->error.empty();
         if (!success && packet->error.empty())
             packet->error = "D3D12 device removed before completion";
         const auto completion_batch = submit.gpu_completion_publish_batch.Valid() ? submit.gpu_completion_publish_batch : GpuCompletionBackendAccess::BeginPublishBatch();
