@@ -1074,7 +1074,7 @@ void CsmGizmoPass::AddToGraph(
         return;
     }
 
-    const auto data = ImportRasterBuffer(graph, "CsmGizmo.data", m_cascade_data_buffer.buf.Get());
+    const auto data = ImportRasterBuffer(graph, "CsmGizmo.data", m_cascade_data_buffer.Get());
     graph.AddRecordPass(
         "CsmGizmo.Upload",
         [=](RenderGraph::PassBuilder& builder) {

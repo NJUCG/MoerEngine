@@ -16,6 +16,9 @@ DECLARE_BINDLESS_RESOURCES()
 #include "pipelines/raytracing/inline/RaytracingCommon.hlsli"
 
 DEFINE_SHADER_CONSTANT(Moer::ProbeUpdateParam, param)
+TextureCube<float4> environment_cube;
+SamplerState environment_sampler;
+ByteAddressBuffer light_buffer;
 
 RWStructuredBuffer<Moer::ProbeGridProbeData> rw_probe_data;
 RWStructuredBuffer<Moer::ProbeGridVisibilityTexel> rw_visibility_atlas;
@@ -192,9 +195,9 @@ float ProbeGetNearGeometryDistance(float max_trace_distance, float trace_bias) {
 }
 
 float3 ProbeEstimateMissRadiance(float3 direction) {
-    if (moer_constants.param.probe_update_context.z != 0u) {
+    if (moer_constants.param.has_environment != 0u) {
         const float3 environment_radiance =
-            TextureHandle(moer_constants.param.probe_update_context.z).SampleLevelCube<float3>(direction, 0.0);
+            environment_cube.SampleLevel(environment_sampler, direction, 0.0).rgb;
         return max(environment_radiance * moer_constants.param.probe_sky_color.a, float3(0.0, 0.0, 0.0));
     }
 
@@ -274,17 +277,16 @@ float ProbeTraceShadow(float3 origin, float3 direction, float max_distance) {
 }
 
 float3 ProbeEvaluateDirectIrradiance(float3 world_position, float3 surface_normal, float trace_bias) {
-    if (moer_constants.param.probe_update_context.x == 0u || moer_constants.param.probe_update_context.y == 0u) {
+    if (moer_constants.param.light_count == 0u) {
         return float3(0.0, 0.0, 0.0);
     }
 
-    ArrayBuffer light_buffer = ArrayBuffer(moer_constants.param.probe_update_context.x);
     float3 direct_irradiance = float3(0.0, 0.0, 0.0);
     const float surface_offset = max(trace_bias, 0.002);
     const float3 shadow_origin = world_position + surface_normal * surface_offset;
 
-    [loop] for (uint light_index = 0u; light_index < moer_constants.param.probe_update_context.y; ++light_index) {
-        const Moer::GLight light = light_buffer.Load<Moer::GLight>(light_index);
+    [loop] for (uint light_index = 0u; light_index < moer_constants.param.light_count; ++light_index) {
+        const Moer::GLight light = light_buffer.Load<Moer::GLight>(light_index * sizeof(Moer::GLight));
         const float3 light_energy = max(light.color * light.intensity, float3(0.0, 0.0, 0.0));
 
         if (light.type == Moer::ELightType::Directional) {
@@ -615,7 +617,7 @@ ProbePlacementResult ProbeClassifyAndRelocate(
 }
 
 [numthreads(64, 1, 1)] void main(uint local_probe_index : SV_DispatchThreadID) {
-    const uint brick_index = moer_constants.param.probe_update_context.w;
+    const uint brick_index = moer_constants.param.brick_index;
     const Moer::ProbeBrickGpuDesc brick = probe_brick_data[brick_index];
     if (brick.probe_range.z == 0u || brick.coord_volume.w != moer_constants.param.probe_volume_counts.w) {
         return;

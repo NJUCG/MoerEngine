@@ -1,10 +1,10 @@
 #include "core/common/DrawIndices.hlsli"
-#include "core/common/Bindless.hlsl"
-DECLARE_BINDLESS_RESOURCES()
+#include "shared/ShaderConstants.h"
 
 #include "shared/raster/ShaderParameters.h"
 
 DEFINE_SHADER_CONSTANT(Moer::CsmGizmoParam, param)
+StructuredBuffer<Moer::CsmGizmoCascadeData> cascade_buffer;
 
 struct CsmGizmoVSOutput {
     float4                     position : SV_POSITION;
@@ -236,14 +236,13 @@ CsmGizmoVSOutput CsmGizmoSphereVS(Moer::CsmGizmoCascadeData cascade_data, uint v
 CsmGizmoVSOutput CsmGizmoVS(Moer::DrawIndices indices) {
     const uint vertex_id = indices.VertexIndex();
     const uint cascade_index = indices.InstanceIndex();
-    const uint cascade_count = max(moer_constants.param.csm_config.y, 1u);
+    const uint cascade_count = max(moer_constants.param.cascade_count, 1u);
     const uint safe_cascade_index = min(cascade_index, cascade_count - 1u);
-    ArrayBuffer cascade_buffer = ArrayBuffer(moer_constants.param.csm_config.x);
     Moer::CsmGizmoCascadeData cascade_data =
-        cascade_buffer.Load<Moer::CsmGizmoCascadeData>(safe_cascade_index);
+        cascade_buffer[safe_cascade_index];
 
     const bool draw_frustums =
-        (moer_constants.param.csm_config.z & Moer::RASTER_CSM_GIZMO_DRAW_SPLIT_FRUSTUM) != 0u;
+        (moer_constants.param.draw_flags & Moer::RASTER_CSM_GIZMO_DRAW_SPLIT_FRUSTUM) != 0u;
     const uint frustum_vertex_count = draw_frustums ? CSM_GIZMO_FRUSTUM_VERTEX_COUNT : 0u;
     if (vertex_id < frustum_vertex_count) {
         return CsmGizmoFrustumVS(cascade_data, vertex_id);

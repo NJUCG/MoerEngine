@@ -17,10 +17,10 @@ namespace Moer::Render::Raster {
 class CsmGizmoPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(CsmGizmoPipeline);
-
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_BUFFER(cascade_buffer);
     DEFINE_SHADER_CONSTANT(CsmGizmoParam, param);
-    DEFINE_SHADER_ARGS(bdls, param);
+    DEFINE_SHADER_ARGS(cascade_buffer, param);
 };
 
 class CsmGizmoPass {
@@ -32,8 +32,7 @@ public:
 
     struct RecordParameters {
         bool                                              enabled{false};
-        BindlessArrayRef                                  bindless{};
-        BufferWithHandle                                  cascade_buffer{};
+        BufferRef                                  cascade_buffer{};
         StaticArray<CsmGizmoCascadeData, CSM_MAX_CASCADES> cascade_data{};
         uint32                                             cascade_count{0};
         uint32                                             vertex_count{0};
@@ -58,12 +57,11 @@ public:
                          .Pixel("pipelines/raster/deferred/lighting/CsmGizmo.hlsl", "CsmGizmoPS")
                          .Build<CsmGizmoPipeline>(std::move(pso_info));
 
-        m_cascade_data_buffer.buf = context.device.CreateBuffer<byte>(
+        m_cascade_data_buffer = context.device.CreateBuffer<byte>(
             "Raster::CsmGizmoCascadeData",
             static_cast<uint32>(sizeof(CsmGizmoCascadeData) * CSM_MAX_CASCADES),
             EBufferUsageFlags::UNORDERED_ACCESS
         );
-        m_cascade_data_buffer.hdl = context.bdls->AllocateBuffer(m_cascade_data_buffer.buf->GetView());
     }
 
     [[nodiscard]] RecordParameters Prepare(
@@ -87,7 +85,7 @@ public:
         if (gizmo_config.show_csm_bounding_spheres) {
             draw_flags |= RASTER_CSM_GIZMO_DRAW_BOUNDING_SPHERE;
         }
-        if (draw_flags == 0u || m_cascade_data_buffer.hdl == 0u) {
+        if (draw_flags == 0u || !m_cascade_data_buffer) {
             return parameters;
         }
 
@@ -124,7 +122,8 @@ public:
 
         auto& param = parameters.shader;
         param.world2clip = Transpose(scene_camera.GetViewProjectionMatrix());
-        param.csm_config = uint4(m_cascade_data_buffer.hdl, valid_cascade_count, draw_flags, 0u);
+        param.cascade_count = valid_cascade_count;
+        param.draw_flags = draw_flags;
 
         const Vector3f scene_camera_position = scene_camera.GetPosition();
         param.camera_position_thickness      = float4(
@@ -138,7 +137,6 @@ public:
             (gizmo_config.show_csm_split_frustums ? k_frustum_vertex_count : 0u) +
             (gizmo_config.show_csm_bounding_spheres ? k_sphere_vertex_count : 0u);
         parameters.enabled        = true;
-        parameters.bindless       = context.bdls;
         parameters.cascade_buffer = m_cascade_data_buffer;
         parameters.cascade_count  = valid_cascade_count;
         parameters.output         = context.textures.tonemapping_output;
@@ -155,7 +153,7 @@ public:
         std::memcpy(upload.data(), parameters.cascade_data.data(), upload_size);
         cmd_list.CopyFrom(
             std::move(upload),
-            parameters.cascade_buffer.buf->GetView(),
+            parameters.cascade_buffer->GetView(),
             "Raster::CsmGizmoCascadeData"
         );
     }
@@ -164,7 +162,7 @@ public:
         if (!parameters.enabled) {
             return;
         }
-        cmd_list.Gfx(m_pipeline, parameters.bindless, parameters.shader)
+        cmd_list.Gfx(m_pipeline, parameters.cascade_buffer, parameters.shader)
             .Draw(
                 "CSM Gizmo Pass",
                 parameters.output.GetRect2D(),
@@ -228,7 +226,7 @@ private:
     }
 
     CsmGizmoPipeline m_pipeline;
-    BufferWithHandle m_cascade_data_buffer;
+    BufferRef m_cascade_data_buffer;
 };
 
 } // namespace Moer::Render::Raster

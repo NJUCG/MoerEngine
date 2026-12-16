@@ -1,10 +1,10 @@
 #include "core/common/DrawIndices.hlsli"
-#include "core/common/Bindless.hlsl"
-DECLARE_BINDLESS_RESOURCES()
+#include "shared/ShaderConstants.h"
 
 #include "shared/raster/ShaderParameters.h"
 
 DEFINE_SHADER_CONSTANT(Moer::ProbeGizmoParam, param)
+StructuredBuffer<Moer::ProbeGridProbeData> probe_buffer;
 
 struct ProbeGizmoVSOutput {
     float4                     position : SV_POSITION;
@@ -170,8 +170,7 @@ ProbeGizmoVSOutput ProbeGizmoVS(Moer::DrawIndices indices) {
     ProbeGizmoVSOutput output = (ProbeGizmoVSOutput)0;
 
     const uint safe_probe_index = min(probe_index, max(moer_constants.param.probe_volume_config.w, 1u) - 1u);
-    ArrayBuffer probe_buffer = ArrayBuffer(moer_constants.param.probe_volume_config.z);
-    Moer::ProbeGridProbeData probe = probe_buffer.Load<Moer::ProbeGridProbeData>(safe_probe_index);
+    Moer::ProbeGridProbeData probe = probe_buffer[safe_probe_index];
 
     const uint axis_index = vertex_id / 6u;
     const uint corner_index = ProbeGizmoGetQuadCornerIndex(vertex_id);

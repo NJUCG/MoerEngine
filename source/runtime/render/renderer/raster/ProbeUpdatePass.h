@@ -14,10 +14,14 @@ namespace Moer::Render::Raster {
 class ProbeUpdatePipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(ProbeUpdatePipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
     DEFINE_SHADER_BUFFER(rw_probe_data);
     DEFINE_SHADER_BUFFER(rw_visibility_atlas);
     DEFINE_SHADER_BUFFER(rw_irradiance_atlas);
     DEFINE_SHADER_BUFFER(probe_scene_data);
+    DEFINE_SHADER_BUFFER(light_buffer);
+    DEFINE_SHADER_TEX(environment_cube);
+    DEFINE_SHADER_SAMPLER(environment_sampler);
     DEFINE_SHADER_TEX(rw_visibility_atlas_texture);
     DEFINE_SHADER_TEX(rw_irradiance_atlas_texture);
     DEFINE_SHADER_BUFFER(probe_volume_data);
@@ -29,6 +33,9 @@ public:
         rw_visibility_atlas,
         rw_irradiance_atlas,
         probe_scene_data,
+        light_buffer,
+        environment_cube,
+        environment_sampler,
         rw_visibility_atlas_texture,
         rw_irradiance_atlas_texture,
         probe_volume_data,
@@ -46,6 +53,9 @@ public:
     DEFINE_SHADER_BUFFER(rw_visibility_atlas);
     DEFINE_SHADER_BUFFER(rw_irradiance_atlas);
     DEFINE_SHADER_BUFFER(probe_scene_data);
+    DEFINE_SHADER_BUFFER(light_buffer);
+    DEFINE_SHADER_TEX(environment_cube);
+    DEFINE_SHADER_SAMPLER(environment_sampler);
     DEFINE_SHADER_TEX(rw_visibility_atlas_texture);
     DEFINE_SHADER_TEX(rw_irradiance_atlas_texture);
     DEFINE_SHADER_TLAS(tlas);
@@ -58,6 +68,9 @@ public:
         rw_visibility_atlas,
         rw_irradiance_atlas,
         probe_scene_data,
+        light_buffer,
+        environment_cube,
+        environment_sampler,
         rw_visibility_atlas_texture,
         rw_irradiance_atlas_texture,
         tlas,
@@ -87,6 +100,8 @@ public:
         BufferView                      visibility_atlas{};
         BufferView                      irradiance_atlas{};
         BufferView                      scene_data{};
+        BufferView                      lights{};
+        TextureRef                      environment;
         TextureView                     visibility_atlas_texture{};
         TextureView                     irradiance_atlas_texture{};
         BufferView                      volume_data{};
@@ -120,7 +135,6 @@ public:
         RecordParameters parameters{};
         parameters.update = context.probe_volume.PrepareUpdate(
             config,
-            context.GetGpuSceneRes(),
             updates,
             camera.GetPosition(),
             frame_index
@@ -137,6 +151,10 @@ public:
         parameters.volume_data              = context.probe_volume.GetVolumeBufferView();
         parameters.brick_data               = context.probe_volume.GetBrickBufferView();
         parameters.bindless                 = context.bdls;
+        parameters.environment              = context.textures.cubemap_tex.tex;
+        const auto& lights = context.GetGpuSceneRes().light_buf.buf;
+        // The shader skips this view when there are no scene lights.
+        parameters.lights = lights ? lights->GetView() : parameters.scene_data;
 
         RaytracingSceneRef rt_scene = context.rt_scene();
         parameters.ray_query = rt_scene && rt_scene->GetTlas();
@@ -145,7 +163,7 @@ public:
         }
         for (uint32 job_index = 0; job_index < parameters.update.job_count; ++job_index) {
             auto& job = parameters.update.jobs[job_index];
-            job.param.probe_update_context.z = context.textures.cubemap_tex.hdl;
+            job.param.has_environment = parameters.environment ? 1u : 0u;
             job.param.probe_trace_config.w   = parameters.ray_query ? 1.0f : 0.0f;
         }
         return parameters;
@@ -167,6 +185,9 @@ public:
                     parameters.visibility_atlas,
                     parameters.irradiance_atlas,
                     parameters.scene_data,
+                    parameters.lights,
+                    parameters.environment,
+                    Sampler(SF_LINEAR, SAM_REPEAT),
                     parameters.visibility_atlas_texture,
                     parameters.irradiance_atlas_texture,
                     parameters.tlas,
@@ -186,6 +207,9 @@ public:
                 parameters.visibility_atlas,
                 parameters.irradiance_atlas,
                 parameters.scene_data,
+                parameters.lights,
+                parameters.environment,
+                Sampler(SF_LINEAR, SAM_REPEAT),
                 parameters.visibility_atlas_texture,
                 parameters.irradiance_atlas_texture,
                 parameters.volume_data,
