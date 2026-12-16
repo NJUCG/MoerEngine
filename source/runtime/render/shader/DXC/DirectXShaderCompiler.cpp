@@ -26,6 +26,7 @@
 #endif
 
 #include "rhi/RHI.h"
+#include "AutomaticBindless.h"
 #include "DXCUtils.h"
 #include "log/LogSystem.h"
 #include "rhi/RHICommon.h"
@@ -407,69 +408,100 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
             file_stream.close();
             return file_source_stream.str();
         };
-        ComPtr<IDxcResult> result{nullptr};
+        auto                 file_data = read_data_from_file(file_path);
+        Moer::Array<LPCWSTR> options;
+        for (const auto& argument : arguments)
+            options.push_back(argument.c_str());
 
-        ComPtr<IDxcBlobEncoding> source_blob;
-        // 编译接口要求完整源码缓冲区，因此这里先同步读取；异步化应由上层批处理编译负责。
-        auto file_data = read_data_from_file(file_path);
-        utils->CreateBlob(file_data.data(), file_data.size(), CP_UTF8, &source_blob);
-        DxcBuffer buffer{
-            .Ptr      = source_blob->GetBufferPointer(),
-            .Size     = source_blob->GetBufferSize(),
-            .Encoding = DXC_CP_ACP,
-        };
-        Moer::Array<LPWSTR> arguments_wchar(arguments.size());
-        for (size_t i = 0; i < arguments.size(); ++i) {
-            arguments_wchar[i] = arguments[i].data();
-        }
-
+        ComPtr<TrackingIncludeHandler> tracker;
 #if defined(_WIN32)
         auto* tracking_handler = new TrackingIncludeHandler(include_handler.Get());
 #else
         auto* tracking_handler = new TrackingIncludeHandler(include_handler.p);
 #endif
-        HRESULT hres = compiler->Compile(
-            &buffer,
-            (LPCWSTR*)arguments_wchar.data(),
-            (Moer::uint32)arguments_wchar.size(),
-            tracking_handler,
-            IID_PPV_ARGS(&result)
-        );
-        Moer::uint64 result_hash[2] = {0, 0};
+        tracker.Attach(tracking_handler);
+        const auto compile = [&](std::string_view text, ComPtr<IDxcResult>& result) {
+            DxcBuffer     buffer{text.data(), text.size(), DXC_CP_UTF8};
+            const HRESULT hr = compiler->Compile(
+                &buffer, options.data(), static_cast<Moer::uint32>(options.size()), tracking_handler, IID_PPV_ARGS(&result)
+            );
+            HRESULT status = E_FAIL;
+            if (SUCCEEDED(hr) && result && SUCCEEDED(result->GetStatus(&status)) && SUCCEEDED(status))
+                return true;
+            ComPtr<IDxcBlobEncoding> errors;
+            if (result)
+                result->GetErrorBuffer(&errors);
+            push_back_error_message(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "DXC failed without diagnostics");
+            return false;
+        };
 
-        if (SUCCEEDED(hres)) {
-            result->GetStatus(&hres);
-            ComPtr<IDxcBlob> p_hash = nullptr;
-            result->GetOutput(DXC_OUT_SHADER_HASH, IID_PPV_ARGS(&p_hash), nullptr);
-            if (p_hash) {
-                DxcShaderHash* shader_hash = (DxcShaderHash*)p_hash->GetBufferPointer();
-                memcpy(result_hash, shader_hash->HashDigest, sizeof(result_hash));
-            } else {
-                // 某些 DXC 版本不返回 HASH 输出，此时对二进制两半分别计算稳定哈希。
-                IDxcBlob* code;
-                result->GetResult(&code);
-                const Moer::uint8* data = (Moer::uint8*)code->GetBufferPointer();
-                Moer::uint32       size = code->GetBufferSize();
-                std::string_view data_view((const char*)data, size / 2);
-
-                result_hash[0] = GetHash(data_view);
-                std::string_view data_view2((const char*)data + size / 2, size / 2);
-                result_hash[1] = GetHash(data_view2);
-            }
-        }
-
-        if (FAILED(hres) && (result)) {
-            ComPtr<IDxcBlobEncoding> error_blob;
-            hres = result->GetErrorBuffer(&error_blob);
-            std::stringstream error_stream;
-            if (SUCCEEDED(hres) && error_blob) {
-
-                error_stream << "Shader compilation failed :\n"
-                             << (const char*)error_blob->GetBufferPointer();
-                push_back_error_message((const char*)error_blob->GetBufferPointer());
-                tracking_handler->Release();
+        auto&            indices = _output.parameter_map.resource_indices;
+        std::string      generated;
+        std::string_view source = file_data;
+        if (_input.environment.binding_mode == Moer::Render::ShaderBindingMode::AutomaticBindless &&
+            _input.target_info.shader_platform != SP_METAL_MSL) {
+            ComPtr<IDxcResult> preprocessed;
+            options.push_back(L"-P");
+            if (!compile(source, preprocessed))
+                return;
+            options.pop_back();
+            ComPtr<IDxcBlobUtf8> hlsl;
+            if (FAILED(preprocessed->GetOutput(DXC_OUT_HLSL, IID_PPV_ARGS(&hlsl), nullptr)) || !hlsl) {
+                push_back_error_message("DXC produced no preprocessed HLSL");
                 return;
             }
+            const bool             spirv = _input.target_info.shader_platform == SP_VULKAN_SM6;
+            const std::string_view expanded{hlsl->GetStringPointer(), hlsl->GetStringLength()};
+            generated = Moer::Render::GenerateBindlessHlsl(
+                expanded, spirv, _input.environment.GetDefines().contains("MOER_MANUAL_BINDLESS_TABLES"), indices
+            );
+#if defined(_WIN32)
+            // A heap handle has no named D3D_SIT_STRUCTURED resource. Ask DXC
+            // for the element layout before removing the original declaration.
+            using Kind = Moer::Render::IndexedResourceKind;
+            if (!spirv && std::ranges::any_of(indices, [](const auto& index) {
+                    return index.kind == Kind::StructuredBuffer;
+                })) {
+                ComPtr<IDxcResult> layout;
+                if (!compile(expanded, layout))
+                    return;
+                ComPtr<IDxcBlob>               data;
+                ComPtr<ID3D12ShaderReflection> reflection;
+                if (FAILED(layout->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&data), nullptr)) || !data)
+                    throw std::invalid_argument("DXC returned no structured buffer layout");
+                DxcBuffer bytes{data->GetBufferPointer(), data->GetBufferSize(), 0};
+                if (FAILED(utils->CreateReflection(&bytes, IID_PPV_ARGS(&reflection))))
+                    throw std::invalid_argument("DXC structured buffer reflection failed");
+                for (auto& index : indices) {
+                    if (index.kind != Kind::StructuredBuffer)
+                        continue;
+                    D3D12_SHADER_BUFFER_DESC desc{};
+                    auto*                    block = reflection->GetConstantBufferByName(index.name.c_str());
+                    if (block && SUCCEEDED(block->GetDesc(&desc)))
+                        index.structure_stride = desc.Size;
+                }
+            }
+#endif
+            source = generated;
+        }
+
+        ComPtr<IDxcResult> result;
+        if (!compile(source, result))
+            return;
+        Moer::uint64     result_hash[2] = {};
+        ComPtr<IDxcBlob> hash;
+        result->GetOutput(DXC_OUT_SHADER_HASH, IID_PPV_ARGS(&hash), nullptr);
+        ComPtr<IDxcBlob> code;
+        if (FAILED(result->GetResult(&code)) || !code) {
+            push_back_error_message("DXC produced no shader object");
+            return;
+        }
+        if (hash) {
+            memcpy(result_hash, static_cast<const DxcShaderHash*>(hash->GetBufferPointer())->HashDigest, sizeof(result_hash));
+        } else {
+            const std::string_view bytes{static_cast<const char*>(code->GetBufferPointer()), code->GetBufferSize()};
+            result_hash[0] = GetHash(bytes.substr(0, bytes.size() / 2));
+            result_hash[1] = GetHash(bytes.substr(bytes.size() / 2));
         }
 
         if (_input.target_info.shader_platform == SP_VULKAN_SM6 ||
@@ -481,43 +513,38 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
             ReflectDXIL(result, _input, _output.parameter_map);
 #else
             push_back_error_message("DXIL shader reflection is only supported on Windows");
-            tracking_handler->Release();
             return;
 #endif
         }
 
-        auto fill_success_data =
-            [&_output, &last_write_time, &file_path, &result, &file_data, &_input, &result_hash,
-             tracking_handler]() {
-                IDxcBlob* code;
-                result->GetResult(&code);
-                const Moer::uint8* data = (Moer::uint8*)code->GetBufferPointer();
-                Moer::uint32       size = code->GetBufferSize();
-                _output.shader_code.resize(size);
-                std::copy(data, data + size, _output.shader_code.begin());
+        std::erase_if(indices, [](const auto& index) {
+            return index.byte_offset == UINT32_MAX;
+        });
 
-                _output.b_succeeded      = true;
-                _output.shader_name_hash = _input.shader_name_hash;
-                _output.compiled_hash1              = result_hash[0];
-                _output.compiled_hash2              = result_hash[1];
-                _output.mutation_id                 = _input.mutation_id;
-                _output.target_info                 = _input.target_info;
-                _output.cached                      = false;
-                _output.source_file_last_write_time = last_write_time.time_since_epoch().count();
+        const auto* data = static_cast<const Moer::uint8*>(code->GetBufferPointer());
+        const auto  size = code->GetBufferSize();
+        _output.shader_code.resize(size);
+        std::copy(data, data + size, _output.shader_code.begin());
 
-                // 收集主文件 + include 文件的依赖信息
-                _output.source_dependencies.clear();
-                _output.source_dependencies.push_back(ShaderFileDependency{
-                    .path      = file_path.generic_string(),
-                    .timestamp = static_cast<long long>(last_write_time.time_since_epoch().count()),
-                });
-                auto included = tracking_handler->TakeIncludedFiles();
-                for (auto& dep : included) {
-                    _output.source_dependencies.push_back(std::move(dep));
-                }
-            };
+        _output.b_succeeded                 = true;
+        _output.shader_name_hash            = _input.shader_name_hash;
+        _output.compiled_hash1              = result_hash[0];
+        _output.compiled_hash2              = result_hash[1];
+        _output.mutation_id                 = _input.mutation_id;
+        _output.target_info                 = _input.target_info;
+        _output.cached                      = false;
+        _output.source_file_last_write_time = last_write_time.time_since_epoch().count();
 
-        fill_success_data();
+        // 收集主文件 + include 文件的依赖信息
+        _output.source_dependencies.clear();
+        _output.source_dependencies.push_back(ShaderFileDependency{
+            .path      = file_path.generic_string(),
+            .timestamp = static_cast<long long>(last_write_time.time_since_epoch().count()),
+        });
+        auto included = tracking_handler->TakeIncludedFiles();
+        for (auto& dep : included) {
+            _output.source_dependencies.push_back(std::move(dep));
+        }
 #if defined(__APPLE__)
         if (_input.target_info.shader_platform == SP_METAL_MSL) {
             try {
@@ -534,7 +561,6 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
             }
         }
 #endif
-        tracking_handler->Release();
     }
 }
 
@@ -554,8 +580,21 @@ ShaderCompilerOutput ShaderCompiler::Compile(ShaderCompilerInput&& input) {
     return output;
 }
 
+namespace {
+void RecordResourceIndex(ShaderParametersInfoMap& parameters, std::string_view member, Moer::uint32 offset) {
+    if (!member.starts_with(Moer::Render::resource_index_prefix))
+        throw std::invalid_argument("Unexpected field in the automatic resource index block");
+    member.remove_prefix(Moer::Render::resource_index_prefix.size());
+    auto& indices = parameters.resource_indices;
+    auto  index   = std::ranges::find(indices, member, &Moer::Render::ShaderResourceIndex::name);
+    if (index == indices.end() || offset % sizeof(Moer::uint32))
+        throw std::invalid_argument("Invalid resource index member: " + std::string(member));
+    index->byte_offset = offset;
+}
+} // namespace
+
 void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMap& _param_map) {
-    IDxcBlob* code;
+    ComPtr<IDxcBlob> code;
     _result->GetResult(&code);
     const Moer::uint8* data = (Moer::uint8*)code->GetBufferPointer();
     Moer::uint32       size = code->GetBufferSize();
@@ -702,6 +741,15 @@ void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMa
 
         auto handle_all_res =
             [&](spirv_cross::Resource& _res, EVulkanDescriptorType _desc_type, EShaderResourceType _srt) {
+                const auto name = comp.get_name(_res.id);
+                if (!_param_map.resource_indices.empty() && name.starts_with(Moer::Render::resource_table_prefix)) {
+                    const auto& indices = _param_map.resource_indices;
+                    const auto  index   = std::ranges::find(indices, name.substr(Moer::Render::resource_table_prefix.size()), &Moer::Render::ShaderResourceIndex::name);
+                    if (index == indices.end() || comp.get_decoration(_res.id, spv::DecorationBinding) != 0 ||
+                        comp.get_decoration(_res.id, spv::DecorationDescriptorSet) != Moer::Render::ResourceTableSet(index->kind))
+                        throw std::invalid_argument("Unexpected automatic resource table: " + name);
+                    return;
+                }
                 if (is_bdls(_res.name)) {
                     handle_bdls_res_tex(_res, _desc_type, _srt);
                 } else {
@@ -745,6 +793,13 @@ void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMa
         }
 
         for (auto& resource : resources.uniform_buffers) {
+            if (!_param_map.resource_indices.empty() &&
+                comp.get_name(resource.id) == ShaderParametersInfoMap::index_block_name) {
+                const auto& type = comp.get_type(resource.base_type_id);
+                for (const auto& range : comp.get_active_buffer_ranges(resource.id))
+                    RecordResourceIndex(_param_map, comp.get_member_name(type.self, range.index),
+                                        comp.type_struct_member_offset(type, range.index));
+            }
             handle_all_res(resource, VDT_UNIFORM_BUFFER, EShaderResourceType::SRT_CBV);
         }
 
@@ -872,10 +927,18 @@ void DXCompiler::ReflectDXIL(
                 D3D12_SHADER_BUFFER_DESC desc{};
                 DX_CHECK_HRESULT(cb->GetDesc(&desc));
                 param_info.byte_size = desc.Size;
+                if (!_param_map.resource_indices.empty() && name == ShaderParametersInfoMap::index_block_name) {
+                    for (uint32 i = 0; i < desc.Variables; ++i) {
+                        D3D12_SHADER_VARIABLE_DESC variable{};
+                        DX_CHECK_HRESULT(cb->GetVariableByIndex(i)->GetDesc(&variable));
+                        if (variable.uFlags & D3D_SVF_USED)
+                            RecordResourceIndex(_param_map, variable.Name, variable.StartOffset);
+                    }
+                }
                 if (name == ReflectParamInfo::constants_name && desc.Variables == 1) {
                     // DXIL cbuffer packing may insert gaps between logical
                     // arguments. Preserve reflected offsets for backend upload.
-                    auto* type = cb->GetVariableByIndex(0)->GetType();
+                    auto*                  type = cb->GetVariableByIndex(0)->GetType();
                     D3D12_SHADER_TYPE_DESC type_desc{};
                     DX_CHECK_HRESULT(type->GetDesc(&type_desc));
                     for (uint32 member = 0; member < type_desc.Members; ++member) {

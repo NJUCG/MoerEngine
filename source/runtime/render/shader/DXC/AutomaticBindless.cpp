@@ -1,0 +1,157 @@
+#include "AutomaticBindless.h"
+
+#include <algorithm>
+#include <cctype>
+#include <format>
+#include <optional>
+#include <ranges>
+
+namespace Moer::Render {
+namespace {
+
+using Kind = IndexedResourceKind;
+
+std::optional<Kind> ResourceKind(std::string_view type) {
+    static constexpr std::pair<std::string_view, Kind> kinds[] = {
+        {"ByteAddressBuffer", Kind::ByteAddressBuffer},
+        {"StructuredBuffer", Kind::StructuredBuffer},
+        {"Texture2D", Kind::Texture2D},
+        {"Texture2DArray", Kind::Texture2DArray},
+        {"Texture3D", Kind::Texture3D},
+        {"TextureCube", Kind::TextureCube},
+        {"TextureCubeArray", Kind::TextureCubeArray},
+        {"SamplerState", Kind::Sampler},
+        {"RaytracingAccelerationStructure", Kind::AccelerationStructure}
+    };
+    for (const auto& [name, kind] : kinds)
+        if (name == type)
+            return kind;
+    return std::nullopt;
+}
+
+// DXC has expanded macros and includes. Keep byte ranges into its text so
+// diagnostics still point into the original #line regions.
+class Tokens {
+public:
+    std::string_view source;
+    size_t           position = 0;
+    size_t           start    = 0;
+
+    std::string_view Next() {
+        while (position < source.size()) {
+            start        = position;
+            const char c = source[position++];
+            if (std::isspace(static_cast<unsigned char>(c)))
+                continue;
+            if (c == '#' || source.substr(start, 2) == "//") {
+                position = std::min(source.find('\n', position), source.size());
+                continue;
+            }
+            if (source.substr(start, 2) == "/*") {
+                auto end = source.find("*/", position + 1);
+                position = end == source.npos ? source.size() : end + 2;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                while (position < source.size()) {
+                    char ch = source[position++];
+                    if (ch == c)
+                        break;
+                    if (ch == '\\' && position < source.size())
+                        ++position;
+                }
+            } else if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') {
+                while (position < source.size() &&
+                       (std::isalnum(static_cast<unsigned char>(source[position])) || source[position] == '_'))
+                    ++position;
+            }
+            return source.substr(start, position - start);
+        }
+        return {};
+    }
+};
+
+// Accept exactly "ResourceType[<...>] name;". An attribute, register,
+// initializer, array, function, or comma-separated declaration stays ordinary.
+bool ReadDeclaration(Tokens& tokens, std::string_view& type, std::string_view& name) {
+    const size_t start = tokens.start;
+    name               = tokens.Next();
+    if (name == "<") {
+        int depth = 1;
+        while (depth) {
+            const auto token = tokens.Next();
+            if (token.empty() || token == ";" || token == "{")
+                return false;
+            depth += (token == "<") - (token == ">");
+        }
+        type = tokens.source.substr(start, tokens.position - start);
+        name = tokens.Next();
+    }
+    return !name.empty() && (std::isalpha(static_cast<unsigned char>(name.front())) || name.front() == '_') &&
+           tokens.Next() == ";";
+}
+
+} // namespace
+
+std::string GenerateBindlessHlsl(
+    std::string_view            source,
+    bool                        spirv,
+    bool                        manual_tables,
+    Array<ShaderResourceIndex>& indices
+) {
+    Tokens      tokens{source};
+    int         depth    = 0;
+    bool        at_start = true;
+    size_t      copied   = 0;
+    std::string block;
+    std::string body;
+    while (true) {
+        auto type = tokens.Next();
+        if (type.empty())
+            break;
+        if (type == "{") {
+            ++depth;
+            continue;
+        }
+        if (type == "}") {
+            at_start = --depth == 0;
+            continue;
+        }
+        if (depth)
+            continue;
+        const auto kind = at_start ? ResourceKind(type) : std::nullopt;
+        at_start        = type == ";";
+        if (!kind || (spirv && manual_tables && *kind != Kind::AccelerationStructure))
+            continue;
+
+        const size_t     start     = tokens.start;
+        auto             lookahead = tokens;
+        std::string_view name;
+        if (!ReadDeclaration(lookahead, type, name))
+            continue;
+        tokens   = lookahead;
+        at_start = true;
+        indices.push_back({std::string(name), *kind, UINT32_MAX});
+        block += std::format("uint {}{}; ", resource_index_prefix, name);
+        body.append(source.substr(copied, start - copied));
+        std::string single_line_type(type);
+        std::ranges::replace(single_line_type, '\n', ' ');
+        type = single_line_type;
+        std::string table;
+        if (spirv) {
+            table = std::format("{}{}", resource_table_prefix, name);
+            body += std::format("[[vk::binding(0, {})]] {} {}[]; ", ResourceTableSet(*kind), type, table);
+        } else {
+            table = *kind == Kind::Sampler ? "SamplerDescriptorHeap" : "ResourceDescriptorHeap";
+        }
+        body += std::format("static const {} {} = {}[{}{}];", type, name, table, resource_index_prefix, name);
+        copied = tokens.position;
+        body.append(std::ranges::count(source.substr(start, copied - start), '\n'), '\n');
+    }
+    if (indices.empty())
+        return std::string(source);
+    body.append(source.substr(copied));
+    return std::format("cbuffer {} {{ {} }};\n{}", ShaderParametersInfoMap::index_block_name, block, body);
+}
+
+} // namespace Moer::Render

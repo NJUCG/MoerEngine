@@ -105,8 +105,8 @@ void CheckTypedAccess() {
 
 void CheckBindingVariants() {
     ShaderCompilerInput ordinary{};
-    ordinary.target_info = ShaderTargetInfo(ST_COMPUTE, SP_VULKAN_SM6);
-    auto automatic = ordinary;
+    ordinary.target_info               = ShaderTargetInfo(ST_COMPUTE, SP_VULKAN_SM6);
+    auto automatic                     = ordinary;
     automatic.environment.binding_mode = ShaderBindingMode::AutomaticBindless;
     Require(automatic != ordinary, "Binding modes share a shader cache key");
 
@@ -116,15 +116,14 @@ void CheckBindingVariants() {
         {"tlas", IndexedResourceKind::AccelerationStructure, 12}
     };
     std::ostringstream bytes(std::ios::binary);
-    OutputStream output(bytes);
+    OutputStream       output(bytes);
     output << automatic << shader;
-    std::istringstream data(bytes.str(), std::ios::binary);
-    InputStream input(data);
-    ShaderCompilerInput key{};
+    std::istringstream   data(bytes.str(), std::ios::binary);
+    InputStream          input(data);
+    ShaderCompilerInput  key{};
     Moer::Render::Shader restored{};
     input >> key >> restored;
-    Require(!data.fail() && key == automatic && restored.reflection.resource_indices == shader.reflection.resource_indices,
-            "Shader cache lost the binding mode or logical indices");
+    Require(!data.fail() && key == automatic && restored.reflection.resource_indices == shader.reflection.resource_indices, "Shader cache lost the binding mode or logical indices");
 }
 
 void CheckSerialization() {
@@ -311,10 +310,36 @@ void CheckStageBindings() {
     }
 }
 
+void CheckAutomaticBindless(EShaderPlatform platform) {
+    ShaderCompilerInput input{};
+    input.target_info               = ShaderTargetInfo(ST_COMPUTE, platform);
+    input.entry_point               = "ComputeMain";
+    input.relative_source_file_path = "test/AutomaticBindless.hlsl";
+    input.environment.binding_mode  = ShaderBindingMode::AutomaticBindless;
+    const auto compile              = [&] {
+        auto out = ShaderCompiler::Compile(ShaderCompilerInput(input));
+        for (const auto& error : out.errors)
+            std::cerr << error << '\n';
+        Require(out.b_succeeded && out.source_dependencies.size() > 1, "Automatic shader or include tracking failed");
+        const auto& map = out.parameter_map.reflect_map;
+        Require(map.contains("moer_resource_indices") && map.contains("result") && !map.contains("items") && !map.contains("color") && !map.contains("filter_sampler"), "Generated shader exposed the wrong descriptor interface");
+        return out.parameter_map.resource_indices;
+    };
+    using Kind = IndexedResourceKind;
+    Require(compile() == Array<ShaderResourceIndex>{{"color", Kind::Texture2D, 0}, {"filter_sampler", Kind::Sampler, 4}, {"raw_input", Kind::ByteAddressBuffer, 12}, {"items", Kind::StructuredBuffer, 16, platform == SP_WIN_D3D_SM6 ? 8u : 0u}}, "Lost automatic parameter types, reflected offsets, stride or liveness");
+    input.entry_point = "TraceMain";
+    input.environment.SetDefine("TEST_TLAS", true);
+    Require(compile() == Array<ShaderResourceIndex>{{"tlas", Kind::AccelerationStructure, 20}, {"prev_tlas", Kind::AccelerationStructure, 24}}, "Current and previous TLAS were not independently reflected");
+}
+
 void CheckCompilerReflection() {
     ConfigManager::GetInstance().Init(std::filesystem::path(MOER_TEST_WORKSPACE));
     ShaderCompiler::Init();
     CheckStageBindings();
+    CheckAutomaticBindless(SP_VULKAN_SM6);
+#if defined(_WIN32)
+    CheckAutomaticBindless(SP_WIN_D3D_SM6);
+#endif
     ShaderCompilerInput input{};
     input.target_info.shader_type     = ST_COMPUTE;
     input.target_info.shader_platform = SP_VULKAN_SM6;

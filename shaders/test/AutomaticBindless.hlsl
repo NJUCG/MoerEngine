@@ -1,0 +1,45 @@
+#include "core/common/ShaderAttributes.hlsli"
+
+struct Item {
+    uint value;
+    uint extra;
+};
+#define TEST_TEXTURE Texture2D<float4>
+TEST_TEXTURE color;
+SamplerState filter_sampler;
+Texture2D<float4> unused_color;
+ByteAddressBuffer raw_input;
+StructuredBuffer<Item> items;
+RWStructuredBuffer<uint> result;
+
+float4 SampleColor(Texture2D<float4> tex, SamplerState s) {
+    return tex.SampleLevel(s, float2(0.5, 0.5), 0);
+}
+
+[numthreads(1, 1, 1)]
+void ComputeMain() {
+    const uint red = uint(round(255.0 * SampleColor(color, filter_sampler).r));
+    result[0] = red + raw_input.Load(0) + items[1].extra;
+}
+
+#if TEST_TLAS
+RaytracingAccelerationStructure tlas;
+RaytracingAccelerationStructure prev_tlas;
+
+uint Intersect(RaytracingAccelerationStructure scene) {
+    RayDesc ray;
+    ray.Origin = float3(0, 0, -1);
+    ray.Direction = float3(0, 0, 1);
+    ray.TMin = 0;
+    ray.TMax = 100;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+    query.TraceRayInline(scene, 0, 0xff, ray);
+    while (query.Proceed()) {}
+    return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 1 : 0;
+}
+
+[numthreads(1, 1, 1)]
+void TraceMain() {
+    result[0] = Intersect(tlas) + 2 * Intersect(prev_tlas);
+}
+#endif

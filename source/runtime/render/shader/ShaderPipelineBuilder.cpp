@@ -103,7 +103,16 @@ Shader& ShaderManager::ResolvePipelineShader(
     }
 
     ShaderAsset& asset = std::get<ShaderAsset>(source);
-    ApplyShaderConstantLayoutDefines(asset, argument_metadata, GetDevice().GetShaderPlatform());
+    const auto platform = GetDevice().GetShaderPlatform();
+    ApplyShaderConstantLayoutDefines(asset, argument_metadata, platform);
+    if (asset.environment.binding_mode == ShaderBindingMode::AutomaticBindless && platform == SP_VULKAN_SM6) {
+        // Sets 5..7 belong to the explicit table across the *whole* pipeline.
+        // Set 8 remains available for automatic TLAS indices.
+        if (std::ranges::any_of(argument_metadata.GetArguments(), [](const auto& argument) {
+                return argument.cpp_info.type == SDA_BindlessArray;
+            }))
+            asset.environment.SetDefine("MOER_MANUAL_BINDLESS_TABLES", true);
+    }
     return CompileShader(shader_type, std::move(asset));
 }
 
