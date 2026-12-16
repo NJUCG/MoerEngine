@@ -42,7 +42,7 @@ std::string_view GetShaderTypeName(EShaderType shader_type) {
         case ST_FRAGMENT: return "fragment";
         case ST_COMPUTE: return "compute";
         case ST_MESH: return "mesh";
-        case ST_AMPLIFICATION: return "amplification";
+        case ST_AMPLIFICATION: return "task";
         case ST_HULL: return "hull";
         case ST_DOMAIN: return "domain";
         case ST_RAY_GEN: return "ray_gen";

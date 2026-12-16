@@ -10,7 +10,7 @@ Windows 下将根目录 `MoerEngine.toml` 的 `[engine.rhi] type` 设为 `"D3D12
 | 资源传输 | 上传、GPU 复制、传统回读、拥有式回读；紧密行布局与 D3D12 footprint 转换 |
 | 管线与参数 | DXIL 反射；多个常量参数、UBO、raw/structured/typed buffer、纹理、采样器和资源数组 |
 | Bindless | 保留现有 shader handle；按有序命令更新成员，每次提交保存使用的索引表及资源 |
-| 光栅与计算 | 直接、索引、实例、间接及 count buffer 绘制，间接 dispatch；HS/DS、GS、AS/MS 管线 |
+| 光栅与计算 | 直接、索引、实例、间接及 count buffer 绘制，间接 dispatch，支持 HS/DS 与 GS 同时使用，也支持带可选 Task 阶段的 Mesh 管线 |
 | Multiview | 设备支持 view instancing 时最多四视图，支持稀疏 mask 和附件相对层号；六面点光阴影保持串行回退 |
 | 光追 | 三角形/AABB BLAS、TLAS、实例变换、历史 TLAS、inline RayQuery；BLAS 可更新 |
 | 同步与结果 | GPU Fence 接受/拒绝状态，完成 Future、时间戳、精确遮挡查询和 PIX scope |
@@ -54,7 +54,7 @@ ctest --test-dir build -C Release -R '^D3D12BackendContract$' --output-on-failur
 
 硬件测试默认不注册到 CTest，避免让仅运行 CPU 合约测试的环境依赖图形设备；Windows 下仍可直接运行 `TestD3D12Backend.exe`。
 
-测试在实际硬件上执行，验证数据而非仅检查入口存在：上传/回读、奇数尺寸、BC、mip/array/3D、float16/uint UAV clear、多个常量、structured/typed buffer、无界资源数组、bindless、间接 dispatch、光栅像素、GS、AS/MS、时间戳、遮挡、multiview 分层像素、三角形/AABB 命中、BLAS 更新、TLAS 历史、失败回滚，以及连续 Present/resize。测试同时检查 D3D12 验证层错误计数。
+测试在实际硬件上验证上传/回读、奇数尺寸、BC、mip/array/3D、float16/uint UAV clear、多个常量、structured/typed buffer、无界资源数组、bindless、间接 dispatch、光栅像素、GS、HS/DS 与 GS 组合、Task/Mesh、时间戳、遮挡、multiview 分层像素、三角形/AABB 命中、BLAS 更新、TLAS 历史、失败回滚，以及连续 Present/resize。测试同时检查 D3D12 验证层错误计数。
 
 2026-11-04 在 Windows / RTX 5080 上使用现有 VS 2022 Release 构建验证。11 项相关 CTest 通过。Sponza 的光栅、细分曲面开启/关闭、视野调整，以及 ReSTIR DI 光追均已观察到场景内容；光追切回光栅并正常退出。自动 `--threading-renderer-switch-validation` 完成 Raster 重载、Raster→Raytracing→Raster，各阶段稳定 12 个 ready GT frame 后退出。该构建关闭 NRD，光追画面保留采样噪声。D3D12 验证层未报告错误；光追输出的 UI 清屏仍可能产生 optimized clear value 不匹配的性能警告。
 

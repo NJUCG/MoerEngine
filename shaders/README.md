@@ -106,11 +106,16 @@ C++ 只传一次 `surface_data`。DXC 独立编译每个入口，RHI 按名称�
 |---|---|---|---|
 | 0 | PS | PS | CS |
 | 1 | VS | Mesh | — |
-| 2 | HS 或 GS | Task | — |
+| 2 | HS | Task | — |
 | 3 | DS | — | — |
-| 4～7 | 各阶段共享的 Bindless Buffer、Texture、Sampler、Acceleration Structure，按此顺序保留编号 | 同左 | 同左 |
+| 4 | GS | — | — |
+| 5～8 | 各阶段共享的 Bindless Buffer、Texture、Sampler、Acceleration Structure，按此顺序保留编号 | 同左 | 同左 |
 
-HS 和 GS 可以复用 Set 2，因为引擎目前禁止同一条图形管线同时包含这两个阶段。如果将来支持这种组合，需要一起调整 `VulkanStageSet`。使用 Set 7 的管线要求设备的 `maxBoundDescriptorSets` 至少为 8，中间的空 Set 也计入上限。变更分配规则时应更新 Shader 缓存版本，防止旧字节码使用原来的 Set。
+传统图形管线允许 `VS → HS → DS → GS → PS`。HS 和 DS 成对使用，GS 可独立启用。例如 HS 和 GS 都由 DXC 分配到 Binding 0 时，它们分别读取 Set 2 和 Set 4 的资源。
+
+Mesh 管线使用 `Task → Mesh → PS`，其中 Task 可选。Task 在 D3D12 中称为 Amplification Shader，代码枚举为 `ST_AMPLIFICATION`。同一个 PSO 只能选用一条几何处理路径，因此 Mesh 可以复用 VS 的 Set 1，Task 可以复用 HS 的 Set 2。
+
+Vulkan 按管线布局中最高的 Set 编号加一检查 `maxBoundDescriptorSets`，中间空缺也计入上限。用到 Set 7 需要至少 8 个 Set，用到 Set 8 的加速结构表需要至少 9 个。调整 `VulkanStageSet` 或共享表编号时，同步更新 Shader 缓存版本，避免加载旧布局的字节码和反射信息。
 
 当前光追渲染器通过 CS 执行内联光追，普通资源使用 Set 0。单独编译的 RayGen、Miss 和 ClosestHit 示例分别使用 Set 0、1 和 2。
 
