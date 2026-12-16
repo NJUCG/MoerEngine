@@ -103,6 +103,31 @@ void CheckTypedAccess() {
     );
 }
 
+void CheckBindingVariants() {
+    ShaderCompilerInput ordinary{};
+    ordinary.target_info               = ShaderTargetInfo(ST_COMPUTE, SP_VULKAN_SM6);
+    auto automatic                     = ordinary;
+    automatic.environment.binding_mode = ShaderBindingMode::AutomaticBindless;
+    Require(automatic != ordinary, "Binding modes share a shader cache key");
+
+    Moer::Render::Shader shader{};
+    shader.reflection.resource_indices = {
+        {"lights", IndexedResourceKind::StructuredBuffer, 4, {32}},
+        {"tlas", IndexedResourceKind::AccelerationStructure, 12},
+        {"typed", IndexedResourceKind::TypedBuffer, 16, {.format = PF_R32_UINT}},
+        {"cb", IndexedResourceKind::ConstantBuffer, 20, {.constant_size = 32, .constant_copies = {{4, 16, 8}}}}
+    };
+    std::ostringstream bytes(std::ios::binary);
+    OutputStream       output(bytes);
+    output << automatic << shader;
+    std::istringstream   data(bytes.str(), std::ios::binary);
+    InputStream          input(data);
+    ShaderCompilerInput  key{};
+    Moer::Render::Shader restored{};
+    input >> key >> restored;
+    Require(!data.fail() && key == automatic && restored.reflection.resource_indices == shader.reflection.resource_indices, "Shader cache lost the binding mode or logical indices");
+}
+
 void CheckSerialization() {
     ReflectParamInfo resource{ReflectParamInfo::SpirvParameterReflection{
         17,
@@ -153,17 +178,9 @@ void CheckSerialization() {
     bindings.array                  = ReflectParamInfo::Bindless{2, 3, 4, 5, 6, 7, {.active = 1}};
     bindings.image                  = ReflectParamInfo::Bindless{8, 9, 10, 11, 12, 13, {.active = 0}};
     bindings.acceleration_structure = ReflectParamInfo::Bindless{14, 15, 16, 17, 18, 19, {.active = 1}};
-    bindings.index_table_address = ReflectParamInfo::Constant{
-        .offset = 24, .size = 8, .padded_size = 8, .custom_flag = {.active = 1}
-    };
     const auto  table_bytes         = Serialize(table);
     const auto  restored_table      = Deserialize(table_bytes);
     const auto& b                   = *restored_table.GetSpirvReflection().TryGetBindlessArray();
-    Require(
-        b.index_table_address && b.index_table_address->offset == 24 &&
-            b.index_table_address->size == 8 && b.index_table_address->custom_flag.active,
-        "Bindless cache lost the index-table address"
-    );
     Require(
         restored_table.GetSpirvReflection().stage_bits == 23 && b.array && b.image &&
             b.acceleration_structure && !b.buffer && !b.sampler,
@@ -246,9 +263,132 @@ void CheckSerialization() {
     });
 }
 
+void CheckStageBindings() {
+    constexpr auto surface  = "pipelines/raster/deferred/geometry/TessellatedSurface.hlsl";
+    constexpr auto graphics = "test/GraphicsStages.hlsl";
+    constexpr struct {
+        EShaderType stage;
+        const char* source;
+        const char* entry;
+        const char* parameter;
+        uint32      set;
+    } stages[] = {
+        {ST_VERTEX, surface, "SurfaceVS", "surface_data", 1},
+        {ST_HULL, surface, "SurfaceHS", "surface_data", 2},
+        {ST_DOMAIN, surface, "SurfaceDS", "surface_data", 3},
+        {ST_FRAGMENT, surface, "SurfacePS", "surface_data", 0},
+        {ST_HULL, graphics, "HullMain", "work_count", 2},
+        {ST_GEOMETRY, graphics, "GeometryMain", "draw_color", 4},
+        {ST_AMPLIFICATION, graphics, "TaskMain", "work_count", 2},
+        {ST_MESH, graphics, "MeshMain", "draw_color", 1},
+    };
+    for (const auto& [stage, source, entry, parameter, set] : stages) {
+        ShaderCompilerInput input{};
+        input.target_info               = {stage, SP_VULKAN_SM6};
+        input.entry_point               = entry;
+        input.relative_source_file_path = source;
+        input.shader_name               = entry;
+        const auto spirv = ShaderCompiler::Compile(ShaderCompilerInput(input));
+        Require(spirv.b_succeeded, "Failed to compile a Vulkan graphics stage");
+        const auto* resource =
+            spirv.parameter_map.reflect_map.at(parameter).GetSpirvReflection().TryGetResource();
+        Require(resource && resource->set == set && resource->binding == 0 && resource->custom_flag.active,
+                "Constant buffer did not get its stage-local Vulkan binding");
+#if defined(_WIN32)
+        input.target_info.shader_platform = SP_WIN_D3D_SM6;
+        const auto dxil = ShaderCompiler::Compile(std::move(input));
+        Require(dxil.b_succeeded, "Failed to compile a D3D12 graphics stage");
+        const auto& cb = dxil.parameter_map.reflect_map.at(parameter).GetDxilReflection();
+        Require(cb.space == 0 && cb.slot == 0, "Vulkan stage numbering leaked into DXIL");
+#endif
+    }
+}
+
+void CheckAutomaticBindless(EShaderPlatform platform) {
+    ShaderCompilerInput input{};
+    input.target_info               = ShaderTargetInfo(ST_COMPUTE, platform);
+    input.entry_point               = "ComputeMain";
+    input.relative_source_file_path = "test/AutomaticBindless.hlsl";
+    input.environment.binding_mode  = ShaderBindingMode::AutomaticBindless;
+    const auto compile              = [&] {
+        auto out = ShaderCompiler::Compile(ShaderCompilerInput(input));
+        for (const auto& error : out.errors)
+            std::cerr << error << '\n';
+        Require(out.b_succeeded && out.source_dependencies.size() > 1, "Automatic shader or include tracking failed");
+        const auto& map = out.parameter_map.reflect_map;
+        Require(
+            map.contains("moer_resource_indices") && !map.contains("result"),
+            "Incorrect automatic index block or UAV binding"
+        );
+        if (input.entry_point == "MixedMain") {
+            Require(
+                (map.contains(std::string(ReflectParamInfo::bdls_name)) == (platform == SP_VULKAN_SM6)) && map.contains("layers"),
+                "Manual table or explicit resource array was converted"
+            );
+        } else {
+            Require(
+                !map.contains("items") && !map.contains("color") && !map.contains("filter_sampler"),
+                "Converted resources still have ordinary slots"
+            );
+        }
+        return out.parameter_map.resource_indices;
+    };
+    using Kind = IndexedResourceKind;
+    const Array<ShaderResourceIndex> expected{
+        {"color", Kind::Texture2D, 0}, {"filter_sampler", Kind::Sampler, 4},
+        {"raw_input", Kind::ByteAddressBuffer, 12},
+        {"items", Kind::StructuredBuffer, 16, {platform == SP_WIN_D3D_SM6 ? 8u : 0u}},
+        {"result", Kind::RWStructuredBuffer, 20, {platform == SP_WIN_D3D_SM6 ? 4u : 0u}}
+    };
+    Require(compile() == expected, "Lost automatic parameter types, reflected offsets, stride or liveness");
+    input.entry_point = "UniformView";
+    const auto uniform = compile();
+    Require(uniform.size() == 2 && uniform.back().name == "uniform_input" &&
+                uniform.back().kind == Kind::ConstantBuffer &&
+                (platform != SP_WIN_D3D_SM6 || uniform.back().layout.constant_size == 16),
+            "Automatic ConstantBuffer did not retain its layout");
+    input.entry_point = "NestedUniforms";
+    input.environment.SetDefine("TEST_NESTED_UNIFORMS", true);
+    const auto nested = compile();
+    Require(
+        nested.size() == (platform == SP_VULKAN_SM6 ? 2u : 3u) &&
+            nested.back().kind == Kind::ConstantBuffer && nested.back().name == "views",
+        "Nested constant buffers must preserve field access and avoid shadowing local fields"
+    );
+    input.entry_point = "TypedViews";
+    const auto typed = compile();
+    Require(typed.size() == 3 && typed[0].layout.format == PF_R32_UINT && typed[1].layout.format == PF_R32_SFLOAT &&
+                typed[2].kind == Kind::RWTypedBuffer && typed[2].layout.format == PF_R32_UINT,
+            "Automatic texel buffer formats did not survive reflection");
+    input.entry_point = "WriteViews";
+    const auto writes = compile();
+    Require(writes.size() == 2 && writes[0].kind == Kind::RWByteAddressBuffer &&
+                writes[1].kind == Kind::RWTexture2D, "Raw and formatted texture UAVs must be indexed");
+    input.entry_point = "TraceMain";
+    input.environment.SetDefine("TEST_TLAS", true);
+    const Array<ShaderResourceIndex> history{
+        {"result", Kind::RWStructuredBuffer, 20, {platform == SP_WIN_D3D_SM6 ? 4u : 0u}},
+        {"tlas", Kind::AccelerationStructure, 24}, {"prev_tlas", Kind::AccelerationStructure, 28}
+    };
+    Require(compile() == history, "Current and previous TLAS were not independently reflected");
+
+    input.entry_point = "MixedMain";
+    input.environment.SetDefine("TEST_MIXED", true);
+    const Array<ShaderResourceIndex> mixed{
+        {"result", Kind::RWStructuredBuffer, 20, {platform == SP_WIN_D3D_SM6 ? 4u : 0u}},
+        {"tlas", Kind::AccelerationStructure, 24}
+    };
+    Require(compile() == mixed, "Manual GPU handles and automatic TLAS indices did not coexist");
+}
+
 void CheckCompilerReflection() {
     ConfigManager::GetInstance().Init(std::filesystem::path(MOER_TEST_WORKSPACE));
     ShaderCompiler::Init();
+    CheckStageBindings();
+    CheckAutomaticBindless(SP_VULKAN_SM6);
+#if defined(_WIN32)
+    CheckAutomaticBindless(SP_WIN_D3D_SM6);
+#endif
     ShaderCompilerInput input{};
     input.target_info.shader_type     = ST_COMPUTE;
     input.target_info.shader_platform = SP_VULKAN_SM6;
@@ -287,6 +427,7 @@ int main() {
     try {
         CheckTypedAccess();
         CheckSerialization();
+        CheckBindingVariants();
         CheckCompilerReflection();
         std::cout << "Shader parameter types, reflection and cache: success; sizeof(ReflectParamInfo)="
                   << sizeof(ReflectParamInfo) << '\n';

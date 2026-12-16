@@ -1,9 +1,10 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include <core/math/STL.hlsli>
 #include <shared/utils/ShaderParameters.h>
 
-[[vk::push_constant]] ConstantBuffer<Moer::GenLowDiscrepancySequenceParam> param : register(b0);
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GenLowDiscrepancySequenceParam> param;
 
-RWBuffer<float2> output : register(u0);
+RWBuffer<float2> output;
 
 [numthreads(256, 1, 1)]
 

@@ -3,10 +3,9 @@
 #include <shared/postprocess/ShaderParameters.h>
 
 
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::ToneMappingParams> params
-    : register(b0);
-[[vk::binding(1, 0)]] Texture2D source_tex : register(t0);
-[[vk::binding(2, 0)]] RWBuffer<uint> histogram : register(u0);
+ConstantBuffer<Moer::ToneMappingParams> params;
+Texture2D source_tex;
+RWBuffer<uint> histogram;
 
 #define GROUP_X 16
 #define GROUP_Y 16

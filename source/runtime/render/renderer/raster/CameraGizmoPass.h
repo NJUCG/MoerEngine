@@ -23,7 +23,7 @@ public:
 
     struct RecordParameters {
         CameraGizmoParam  shader{};
-        TextureWithHandle output{};
+        RasterTexture     output{};
     };
 
     CameraGizmoPass(RasterContext& context) {

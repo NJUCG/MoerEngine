@@ -20,16 +20,6 @@
 
 namespace Moer::Render {
 
-uint64 GetBindlessTextureDescriptorOffset(const VulkanDevice& device) {
-    if (device.GetDescriptorMode() != VulkanDescriptorMode::Buffer)
-        return 0;
-    const auto& properties = device.GetOptionalProperties().descriptor_buffer_properties;
-    return Moer::AlignUp(
-        device.GetGlobalDescriptorHeap().GetBindlessSamplerSetSize(),
-        properties.descriptorBufferOffsetAlignment
-    );
-}
-
 namespace {
 
 static constexpr std::string_view s_descriptor_buffer_name         = "VulkanDescriptorHeap::DescriptorBuffer";
@@ -124,38 +114,9 @@ VulkanDescriptorHeap::VulkanDescriptorHeap(VulkanDevice& _device) :
         MapDescriptorBuffer();
         return;
     }
-    InitializeSamplerSetLayout();
     CreateDescriptorBuffer();
     // Map last: no potentially throwing initialization remains after success.
     MapDescriptorBuffer();
-}
-
-void VulkanDescriptorHeap::InitializeSamplerSetLayout() {
-    VkDescriptorSetLayoutBinding binding{
-        0, VK_DESCRIPTOR_TYPE_SAMPLER, VulkanDevice::bindless_sampler_count, VK_SHADER_STAGE_ALL
-    };
-    const VkDescriptorBindingFlags flags = VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT |
-                                           VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
-                                           VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
-    VkDescriptorSetLayoutBindingFlagsCreateInfo binding_flags{
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
-    };
-    binding_flags.bindingCount  = 1;
-    binding_flags.pBindingFlags = &flags;
-    VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    info.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
-    info.pNext        = &binding_flags;
-    info.bindingCount = 1;
-    info.pBindings    = &binding;
-    VkDescriptorSetLayout layout;
-    VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device->GetDevice(), &info, nullptr, &layout));
-    auto release = OnScopeExit([&] {
-        vkDestroyDescriptorSetLayout(device->GetDevice(), layout, nullptr);
-    });
-    vkGetDescriptorSetLayoutSizeEXT(device->GetDevice(), layout, &bindless_sampler_set_size);
-    vkGetDescriptorSetLayoutBindingOffsetEXT(
-        device->GetDevice(), layout, 0, &bindless_sampler_binding_offset
-    );
 }
 
 void VulkanDescriptorHeap::InitializeSamplerDescriptors() {
@@ -205,11 +166,14 @@ void VulkanDescriptorHeap::CreateNativeHeaps() {
                             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                             VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                 .allocation_flags     = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+                .required_memory = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 .queue_family_indices = std::span(families, families[0] == families[1] ? 1 : 2),
                 .min_alignment        = alignment,
             }
         );
     };
+    // Persistent slots can share memory atoms with in-flight descriptors.
+    // Coherent memory avoids flushing across unrelated, live slots.
     const uint64 resource_reserved = Moer::AlignUp(GetDescriptorCapacity(*device), GetStorageAlignment());
     const uint64 resource_size     = resource_reserved + heap_properties.minResourceHeapReservedRange;
     const uint64 sampler_reserved =
@@ -251,6 +215,7 @@ void VulkanDescriptorHeap::CreateDescriptorBuffer() {
                         VK_BUFFER_USAGE_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT |
                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
             .allocation_flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+            .required_memory = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             .queue_family_indices = std::span(queue_families, queue_families[0] == queue_families[1] ? 1 : 2),
         }
     );
@@ -570,18 +535,6 @@ void VulkanDescriptorHeap::FreeImageDescriptorSlot(uint32 slot_index) {
 void VulkanDescriptorHeap::FreeAccelerationStructureDescriptorSlot(uint32 slot_index) {
     std::lock_guard<std::mutex> lock(cache_mutex);
     acceleration_structure_cache.free_slots.push_back(slot_index);
-}
-
-void VulkanDescriptorHeap::CopyDescriptorToMemory(
-    VulkanCachedDescriptor descriptor,
-    std::span<byte>        destination
-) {
-    std::lock_guard lock(cache_mutex);
-    const auto      bytes = GetCachedDescriptor(descriptor);
-    if (destination.size() < bytes.size()) {
-        throw std::out_of_range("descriptor copy destination is too small");
-    }
-    memcpy(destination.data(), bytes.data(), bytes.size());
 }
 
 void VulkanDescriptorHeap::CopyDescriptorToBuffer(

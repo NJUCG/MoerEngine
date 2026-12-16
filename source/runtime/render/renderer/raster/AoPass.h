@@ -18,23 +18,31 @@ namespace Moer::Render::Raster {
 class AoPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(AoPipeline);
-    DEFINE_SHADER_CONSTANT(AoPipelineBindlessParam, param);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_ARGS(bdls, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(normal_tex);
+    DEFINE_SHADER_TEX(depth_tex);
+    DEFINE_SHADER_BUFFER(camera_mv_data);
+    DEFINE_SHADER_SAMPLER(surface_sampler);
+    DEFINE_SHADER_SAMPLER(depth_sampler);
+    DEFINE_SHADER_CONSTANT(AoPipelineParam, param);
+    DEFINE_SHADER_ARGS(normal_tex, depth_tex, camera_mv_data, surface_sampler, depth_sampler, param);
 };
 
 class RtaoPipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(RtaoPipeline);
-
-    DEFINE_SHADER_CONSTANT(RtaoPipelineBindlessParam, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(normal_tex);
+    DEFINE_SHADER_TEX(depth_tex);
+    DEFINE_SHADER_TEX(noise_tex);
     DEFINE_SHADER_TEX(rw_ao_only);
     DEFINE_SHADER_TEX(rw_camera_mv);
-    DEFINE_SHADER_TLAS(tlas);
     DEFINE_SHADER_TEX(rw_geometry);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-
-    DEFINE_SHADER_ARGS(param, rw_ao_only, rw_camera_mv, tlas, rw_geometry, bdls);
+    DEFINE_SHADER_BUFFER(camera_mv_data);
+    DEFINE_SHADER_SAMPLER(noise_sampler);
+    DEFINE_SHADER_TLAS(tlas);
+    DEFINE_SHADER_CONSTANT(RtaoPipelineParam, param);
+    DEFINE_SHADER_ARGS(normal_tex, depth_tex, noise_tex, rw_ao_only, rw_camera_mv, rw_geometry, camera_mv_data, noise_sampler, tlas, param);
 
     MUTATION_BOOL(RTAO_COSINE_WEIGHTED);
 };
@@ -44,18 +52,30 @@ MUTATION_SET(RtaoSampleModeMacros, RtaoPipeline::RTAO_COSINE_WEIGHTED);
 class SsdoPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(SsdoPipeline);
-    DEFINE_SHADER_CONSTANT(SsdoPipelineBindlessParam, param);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_ARGS(bdls, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(normal_tex);
+    DEFINE_SHADER_TEX(depth_tex);
+    DEFINE_SHADER_TEX(input_image);
+    DEFINE_SHADER_BUFFER(camera_mv_data);
+    DEFINE_SHADER_SAMPLER(surface_sampler);
+    DEFINE_SHADER_CONSTANT(SsdoPipelineParam, param);
+    DEFINE_SHADER_ARGS(normal_tex, depth_tex, input_image, camera_mv_data, surface_sampler, param);
 };
 
 class AoCompositePipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(AoCompositePipeline);
-    DEFINE_SHADER_CONSTANT(AoCompositeParam, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(ao_tex);
+    DEFINE_SHADER_TEX(color_tex);
+    DEFINE_SHADER_TEX(depth_tex);
+    DEFINE_SHADER_TEX(normal_tex);
+    DEFINE_SHADER_TEX(indirect_tex);
     DEFINE_SHADER_TEX(rw_output);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_ARGS(param, rw_output, bdls);
+    DEFINE_SHADER_SAMPLER(ao_sampler);
+    DEFINE_SHADER_SAMPLER(color_sampler);
+    DEFINE_SHADER_CONSTANT(AoCompositeParam, param);
+    DEFINE_SHADER_ARGS(ao_tex, color_tex, depth_tex, normal_tex, indirect_tex, rw_output, ao_sampler, color_sampler, param);
 };
 
 /**
@@ -91,19 +111,26 @@ public:
         EAoMode                   mode{EAoMode::NONE};
         ERtaoSampleMode           rtao_sample_mode{ERtaoSampleMode::UNIFORM};
         AoFrameResources          frame{};
-        BindlessArrayRef          bindless{};
-        BufferWithHandle          motion_vector_data{};
+        TextureRef                normal;
+        DepthBufferRef            depth;
+        TextureRef                noise;
+        TextureRef                lighting;
+        BufferRef                 motion_vector_data{};
         CameraMotionVectorData    motion_vector_upload{};
         RaytracingTlasRef         tlas{};
-        AoPipelineBindlessParam   ao{};
-        RtaoPipelineBindlessParam rtao{};
-        SsdoPipelineBindlessParam ssdo{};
+        AoPipelineParam           ao{};
+        RtaoPipelineParam         rtao{};
+        SsdoPipelineParam         ssdo{};
     };
 
     struct CompositeRecordParameters {
         AoCompositeParam  shader{};
-        TextureWithHandle output{};
-        BindlessArrayRef  bindless{};
+        RasterTexture     output{};
+        TextureRef        ao;
+        TextureRef        color;
+        DepthBufferRef    depth;
+        TextureRef        normal;
+        TextureRef        indirect;
         uint3             groups{};
     };
 
@@ -157,17 +184,15 @@ public:
 
     // 创建CMV数据
     void CreateMotionVectorData(RasterContext& context) {
-        camera_mv_data_in_gpu.buf = context.device.CreateBuffer<byte>(
+        camera_mv_data_in_gpu = context.device.CreateBuffer<byte>(
             "Raster::CameraMotionVectorData",
             sizeof(CameraMotionVectorData),
             EBufferUsageFlags::UNORDERED_ACCESS
         );
-
-        camera_mv_data_in_gpu.hdl = context.bdls->AllocateBuffer(camera_mv_data_in_gpu.buf->GetView());
     }
 
     [[nodiscard]] const BufferRef& GetMotionVectorDataBuffer() const {
-        return camera_mv_data_in_gpu.buf;
+        return camera_mv_data_in_gpu;
     }
 
     [[nodiscard]] AoFrameResources SelectFrameResources(
@@ -211,7 +236,10 @@ public:
         RecordParameters parameters{};
         parameters.mode                                 = ui_config.ao_mode;
         parameters.rtao_sample_mode                     = ui_config.rtao_sample_mode;
-        parameters.bindless                             = context.bdls;
+        parameters.normal                               = context.textures.normal.tex;
+        parameters.depth                                = context.textures.depth;
+        parameters.noise                                = context.textures.noise_tex.tex;
+        parameters.lighting                             = context.textures.lighting_output.tex;
         parameters.motion_vector_data                   = camera_mv_data_in_gpu;
         parameters.motion_vector_upload.world2clip_prev = Transpose(
             accepted_frame ? accepted_frame->view_projection : camera.GetViewProjectionMatrix()
@@ -229,26 +257,16 @@ public:
             param.ssao_sample_count     = ui_config.ssao_spp;
             param.ssao_radius           = ui_config.ssao_sample_radius;
             param.ao_mode               = static_cast<uint32>(ui_config.ao_mode);
-            param.normal_tex            = context.textures.normal.hdl;
-            param.depth_tex             = context.textures.depth_linear_sampler.hdl;
-            param.noise_tex             = context.textures.noise_tex.hdl;
-            param.camera_mv_data_handle = camera_mv_data_in_gpu.hdl;
         }
         {
             auto& param                 = parameters.rtao;
             param.clip2world            = Transpose(camera.GetViewProjectionMatrixInv());
             param.frame_idx             = frame_idx;
-            param.normal_tex            = context.textures.normal.hdl;
-            param.depth_tex             = context.textures.depth_nearest_sampler.hdl;
             param.spp                   = ui_config.rtao_spp;
             param.resolution            = float2(parameters.frame.EvaluationOutput().GetSize());
             param.inv_resolution        = float2(1.0) / param.resolution;
             param.ray_trace_distance    = ui_config.rtao_ray_trace_distance;
             param.intensity             = ui_config.rtao_intensity;
-            param.camera_mv_data_handle = camera_mv_data_in_gpu.hdl;
-            param.noise_tex             = context.textures.noise_tex.hdl;
-            param.depth_tex_resolution =
-                float2(context.textures.depth_nearest_sampler.GetSize());
             if (context.rt_scene()) {
                 parameters.tlas = context.rt_scene()->GetTlas();
             }
@@ -256,21 +274,13 @@ public:
         {
             auto& param                   = parameters.ssdo;
             param.clip2world              = Transpose(camera.GetViewProjectionMatrixInv());
-            param.inv_resolution          = float2(1.0f) / float2(parameters.frame.EvaluationOutput().GetSize());
             param.ssdo_sample_count       = ui_config.ssao_spp;
             param.ssdo_radius             = ui_config.ssdo_sample_radius;
             param.ssdo_max_distance       = ui_config.ssdo_max_distance;
             param.ssdo_intensity          = ui_config.ssao_intensity;
             param.ssdo_indirect_intensity = ui_config.ssdo_indirect_intensity;
-            param.normal_tex              = context.textures.normal.hdl;
-            param.depth_tex               = context.textures.depth_nearest_sampler.hdl;
-            param.noise_tex               = context.textures.noise_tex.hdl;
-            param.ao_mode                 = static_cast<uint32>(ui_config.ao_mode);
             param.ssdo_depth_bias         = ui_config.ssdo_depth_bias;
-            param.input_image             = context.textures.lighting_output.hdl;
             param.world2clip              = Transpose(camera.GetViewProjectionMatrix());
-            param.camera_position         = camera.GetPosition();
-            param.camera_mv_data_handle   = camera_mv_data_in_gpu.hdl;
         }
         return parameters;
     }
@@ -279,7 +289,7 @@ public:
         CameraMotionVectorData upload = parameters.motion_vector_upload;
         cmd_list.CopyFrom(
             std::span<byte>(reinterpret_cast<byte*>(&upload), sizeof(upload)),
-            parameters.motion_vector_data.buf->GetView()
+            parameters.motion_vector_data->GetView()
         );
     }
 
@@ -293,12 +303,16 @@ public:
             const uint2 res = uint2(parameters.frame.EvaluationOutput().GetSize());
             cmd_list.Compute(
                         active_pipeline,
-                        parameters.rtao,
+                        parameters.normal,
+                        parameters.depth->GetView(),
+                        parameters.noise,
                         parameters.frame.EvaluationOutput().tex,
                         parameters.frame.camera_motion.tex,
-                        parameters.tlas,
                         parameters.frame.CurrentGeometry().tex,
-                        parameters.bindless
+                        parameters.motion_vector_data,
+                        Sampler(SF_LINEAR, SAM_REPEAT),
+                        parameters.tlas,
+                        parameters.rtao
             )
                 .Dispatch(
                     uint3((res.x + 7u) / 8u, (res.y + 7u) / 8u, 1),
@@ -308,7 +322,9 @@ public:
         }
 
         if (parameters.mode == EAoMode::SSDO || parameters.mode == EAoMode::SSDO_AO_ONLY) {
-            cmd_list.Gfx(ssdo_pipeline, parameters.bindless, parameters.ssdo)
+            cmd_list.Gfx(
+                        ssdo_pipeline, parameters.normal, parameters.depth->GetView(), parameters.lighting, parameters.motion_vector_data, Sampler(SF_LINEAR, SAM_REPEAT), parameters.ssdo
+            )
                 .Draw(
                     "SSDO Pass",
                     parameters.frame.EvaluationOutput().GetRect2D(),
@@ -320,7 +336,9 @@ public:
             return;
         }
 
-        cmd_list.Gfx(ao_pipeline, parameters.bindless, parameters.ao)
+        cmd_list.Gfx(
+                    ao_pipeline, parameters.normal, parameters.depth->GetView(), parameters.motion_vector_data, Sampler(SF_LINEAR, SAM_REPEAT), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE), parameters.ao
+        )
             .Draw(
                 "AO Pass",
                 parameters.frame.EvaluationOutput().GetRect2D(),
@@ -347,18 +365,18 @@ public:
     ) const {
         CompositeRecordParameters parameters{};
         auto&                     param = parameters.shader;
-        param.ao_tex                    = frame.Output().hdl;
-        param.color_tex                 = context.textures.lighting_output.hdl;
         param.ao_mode                   = static_cast<uint32>(ui_config.ao_mode);
         param.is_half_resolution        = frame.half_resolution ? 1u : 0u;
         param.full_resolution           = float2(context.textures.ao_output.GetSize());
         param.inv_full_resolution       = float2(1.0f) / param.full_resolution;
-        param.depth_tex                 = context.textures.depth_nearest_sampler.hdl;
-        param.normal_tex                = context.textures.normal.hdl;
-        param.indirect_tex              = frame.indirect.hdl;
         param.ao_resolution             = float2(frame.Output().GetSize());
         parameters.output               = context.textures.ao_output;
-        parameters.bindless             = context.bdls;
+        parameters.ao                   = frame.Output().tex;
+        parameters.color                = context.textures.lighting_output.tex;
+        parameters.depth                = context.textures.depth;
+        parameters.normal               = context.textures.normal.tex;
+        // A non-SSDO dispatch never samples indirect light. Bind an already declared input.
+        parameters.indirect             = ui_config.ao_mode == EAoMode::SSDO ? frame.indirect.tex : parameters.color;
         const uint2 res                 = uint2(parameters.output.GetSize());
         parameters.groups               = uint3((res.x + 7u) / 8u, (res.y + 7u) / 8u, 1);
         return parameters;
@@ -367,9 +385,15 @@ public:
     void RecordComposite(CommandList& cmd_list, const CompositeRecordParameters& parameters) {
         cmd_list.Compute(
                     ao_composite_pipeline,
-                    parameters.shader,
+                    parameters.ao,
+                    parameters.color,
+                    parameters.depth->GetView(),
+                    parameters.normal,
+                    parameters.indirect,
                     parameters.output.tex,
-                    parameters.bindless
+                    Sampler(SF_LINEAR, parameters.shader.is_half_resolution ? SAM_CLAMP_TO_EDGE : SAM_REPEAT),
+                    Sampler(SF_LINEAR, SAM_REPEAT),
+                    parameters.shader
         )
             .Dispatch(parameters.groups, "AO Composite Pass");
     }
@@ -409,7 +433,7 @@ private:
         Matrix4x4f view_projection;
     };
     std::optional<AcceptedFrame> accepted_frame;
-    BufferWithHandle             camera_mv_data_in_gpu;
+    BufferRef                    camera_mv_data_in_gpu;
 };
 
 } // namespace Moer::Render::Raster

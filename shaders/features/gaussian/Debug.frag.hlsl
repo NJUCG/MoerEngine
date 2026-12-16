@@ -1,9 +1,10 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "shared/gaussian/GaussianRasterParameters.h"
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
-[[vk::binding(0, 0)]] Texture2D<float>                             transmittance;
-[[vk::binding(1, 0)]] StructuredBuffer<uint4>                      status;
-[[vk::binding(2, 0)]] StructuredBuffer<uint>                       ranges;
-[[vk::binding(3, 0)]] Texture2D<float4>                            debug_color;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianDispatchParams> param;
+Texture2D<float>                             transmittance;
+StructuredBuffer<uint4>                      status;
+StructuredBuffer<uint>                       ranges;
+Texture2D<float4>                            debug_color;
 float4 main(float4 position : SV_Position) : SV_TARGET {
     uint2  pixel = uint2(position.xy);
     float3 color = transmittance[pixel].xxx;

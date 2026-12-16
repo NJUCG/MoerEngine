@@ -1,27 +1,24 @@
 // 1. basic rhi
 
-#include "core/common/Bindless.hlsl"
+#include "shared/ShaderConstants.h"
 #include "core/common/Common.hlsl"
-BINDLESS_BINDINGS(3, 2, 4, 5)
 #include "pipelines/RasterCommon.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-DEFINE_SHADER_CONSTANT(Moer::SmaaSharedPipelineBindlessParam, param)
+DEFINE_SHADER_CONSTANT(Moer::SmaaSharedPipelineParam, param)
 
-// 2. extracting bindless sampler & textures
+Texture2D<float4> color_tex;
+Texture2D<float4> depth_tex;
+Texture2D<float4> edges_tex;
+Texture2D<float4> blend_tex;
+Texture2D<float4> area_tex;
+Texture2D<float4> search_tex;
+Texture2D<float4> current_color_tex;
+Texture2D<float4> previous_color_tex;
+SamplerState PointSampler;
+SamplerState LinearSampler;
 
-SamplerState SMAAGetSampler(uint sampler_idx) {
-    return ACCESS_GLOBAL_SAMPLER_HEAP(sampler_idx);
-}
-
-Texture2D SMAAGetTexture2D(uint handle_idx) {
-    uint tex_handle = MOER_LOAD_BINDLESS_INDEX(handle_idx);
-    uint tex_idx = tex_handle >> 8;
-    Texture2D tex = ACCESS_GLOBAL_TEXTURE_HEAP_WITHOUT_TEMPLATE(Texture2D, tex_idx);
-    return tex;
-}
-
-// 3. smaa settings
+// SMAA settings
 
 #define SMAA_AA_MODE_1x 3
 #define SMAA_AA_MODE_T2x 4
@@ -35,11 +32,9 @@ Texture2D SMAAGetTexture2D(uint handle_idx) {
 #define SMAA_REPROJECTION 0
 #define SMAA_DECODE_VELOCITY(sample) sample.ba
 
-// 4. smaa porting functions (custom shading language for bindless rhi)
+// 4. smaa porting functions (HLSL resource arguments)
 
 #if defined(SMAA_CUSTOM_SL)
-#define PointSampler SMAAGetSampler(moer_constants.param.point_sampler)
-#define LinearSampler SMAAGetSampler(moer_constants.param.linear_sampler)
 #define SMAATexture2D(tex) Texture2D tex
 #define SMAATexturePass2D(tex) tex
 #define SMAASampleLevelZero(tex, coord) tex.SampleLevel(LinearSampler, coord, 0)
@@ -70,8 +65,8 @@ void GenerateSmaaFullscreenVertex(uint vertex_index, out float4 clip_position, o
 
 struct SMAAEdgeDetectionVS_Output {
     float4 Pos : SV_POSITION;
-    [[vk::location(0)]] float2 UV : TEXCOORD0;
-    [[vk::location(1)]] float4 offset[3] : TEXCOORD1;
+    float2 UV : TEXCOORD0;
+    float4 offset[3] : TEXCOORD1;
 };
 
 SMAAEdgeDetectionVS_Output SMAAEdgeDetectionVS_Wrapper(uint VertexIndex : SV_VertexID) {
@@ -85,9 +80,9 @@ SMAAEdgeDetectionVS_Output SMAAEdgeDetectionVS_Wrapper(uint VertexIndex : SV_Ver
 
 struct SMAABlendingWeightCalculationVS_Output {
     float4 Pos : SV_POSITION;
-    [[vk::location(0)]] float2 UV : TEXCOORD0;
-    [[vk::location(1)]] float2 pixcoord : TEXCOORD1;
-    [[vk::location(2)]] float4 offset[3] : TEXCOORD2;
+    float2 UV : TEXCOORD0;
+    float2 pixcoord : TEXCOORD1;
+    float4 offset[3] : TEXCOORD2;
 };
 
 SMAABlendingWeightCalculationVS_Output SMAABlendingWeightCalculationVS_Wrapper(uint VertexIndex : SV_VertexID) {
@@ -101,8 +96,8 @@ SMAABlendingWeightCalculationVS_Output SMAABlendingWeightCalculationVS_Wrapper(u
 
 struct SMAANeighborhoodBlendingVS_Output {
     float4 Pos : SV_POSITION;
-    [[vk::location(0)]] float2 UV : TEXCOORD0;
-    [[vk::location(1)]] float4 offset : TEXCOORD1;
+    float2 UV : TEXCOORD0;
+    float4 offset : TEXCOORD1;
 };
 
 SMAANeighborhoodBlendingVS_Output SMAANeighborhoodBlendingVS_Wrapper(uint VertexIndex : SV_VertexID) {
@@ -116,7 +111,7 @@ SMAANeighborhoodBlendingVS_Output SMAANeighborhoodBlendingVS_Wrapper(uint Vertex
 
 struct SMAAResolveVS_Output {
     float4 Pos : SV_POSITION;
-    [[vk::location(0)]] float2 UV : TEXCOORD0;
+    float2 UV : TEXCOORD0;
 };
 
 SMAAResolveVS_Output SMAAResolveVS_Wrapper(uint VertexIndex : SV_VertexID) {
@@ -130,7 +125,7 @@ SMAAResolveVS_Output SMAAResolveVS_Wrapper(uint VertexIndex : SV_VertexID) {
 
 // according to SMAARepo: Demo/DX10/Shaders/Simple.fx
 float2 SMAAGetVelocity(float2 uv) {
-    float depth = SMAAGetTexture2D(moer_constants.param.depth_tex).Sample(LinearSampler, uv).r;
+    float depth = depth_tex.Sample(LinearSampler, uv).r;
     float4 c_pos = float4(WorldPosFromDepth(depth, uv, moer_constants.param.clip2world), 1.0);
 
     float4 p_pos = mul(moer_constants.param.clip2prev_clip, float4(c_pos.xyz, 1.0));
@@ -145,7 +140,7 @@ float4 SMAALumaEdgeDetectionPS_Wrapper(SMAAEdgeDetectionVS_Output input) : SV_TA
         SMAALumaEdgeDetectionPS(
             input.UV,
             input.offset,
-            SMAAGetTexture2D(moer_constants.param.color_tex)
+            color_tex
         ), (
             moer_constants.param.aa_mode == SMAA_AA_MODE_T2x && SMAA_REPROJECTION
             ? SMAAGetVelocity(input.UV)
@@ -159,7 +154,7 @@ float4 SMAAColorEdgeDetectionPS_Wrapper(SMAAEdgeDetectionVS_Output input) : SV_T
         SMAAColorEdgeDetectionPS(
             input.UV,
             input.offset,
-            SMAAGetTexture2D(moer_constants.param.color_tex)
+            color_tex
         ), (
             moer_constants.param.aa_mode == SMAA_AA_MODE_T2x && SMAA_REPROJECTION
             ? SMAAGetVelocity(input.UV)
@@ -173,7 +168,7 @@ float4 SMAADepthEdgeDetectionPS_Wrapper(SMAAEdgeDetectionVS_Output input) : SV_T
         SMAADepthEdgeDetectionPS(
             input.UV,
             input.offset,
-            SMAAGetTexture2D(moer_constants.param.depth_tex)
+            depth_tex
         ), (
             moer_constants.param.aa_mode == SMAA_AA_MODE_T2x && SMAA_REPROJECTION
             ? SMAAGetVelocity(input.UV)
@@ -187,9 +182,9 @@ float4 SMAABlendingWeightCalculationPS_Wrapper(SMAABlendingWeightCalculationVS_O
         input.UV,
         input.pixcoord,
         input.offset,
-        SMAAGetTexture2D(moer_constants.param.edges_tex),
-        SMAAGetTexture2D(moer_constants.param.area_tex),
-        SMAAGetTexture2D(moer_constants.param.search_tex),
+        edges_tex,
+        area_tex,
+        search_tex,
         moer_constants.param.aa_mode != SMAA_AA_MODE_T2x ? float4(0, 0, 0, 0) :
                    moer_constants.param.frame_index == 0 ? float4(1, 1, 1, 0) :
                                             float4(2, 2, 2, 0)
@@ -201,16 +196,16 @@ float4 SMAANeighborhoodBlendingPS_Wrapper(SMAANeighborhoodBlendingVS_Output inpu
         return SMAANeighborhoodBlendingPS(
             input.UV,
             input.offset,
-            SMAAGetTexture2D(moer_constants.param.color_tex),
-            SMAAGetTexture2D(moer_constants.param.blend_tex),
-            SMAAGetTexture2D(moer_constants.param.edges_tex)
+            color_tex,
+            blend_tex,
+            edges_tex
         );
     #else
         return SMAANeighborhoodBlendingPS(
             input.UV,
             input.offset,
-            SMAAGetTexture2D(moer_constants.param.color_tex),
-            SMAAGetTexture2D(moer_constants.param.blend_tex)
+            color_tex,
+            blend_tex
         );
     #endif
 }
@@ -219,15 +214,15 @@ float4 SMAAResolvePS_Wrapper(SMAAResolveVS_Output input) : SV_TARGET {
     #if SMAA_REPROJECTION
         return SMAAResolvePS(
             input.UV,
-            SMAAGetTexture2D(moer_constants.param.current_color_tex),
-            SMAAGetTexture2D(moer_constants.param.previous_color_tex),
-            SMAAGetTexture2D(moer_constants.param.edges_tex)
+            current_color_tex,
+            previous_color_tex,
+            edges_tex
         );
     #else
         return SMAAResolvePS(
             input.UV,
-            SMAAGetTexture2D(moer_constants.param.current_color_tex),
-            SMAAGetTexture2D(moer_constants.param.previous_color_tex)
+            current_color_tex,
+            previous_color_tex
         );
     #endif
 }

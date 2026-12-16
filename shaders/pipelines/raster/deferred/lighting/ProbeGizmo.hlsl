@@ -1,13 +1,14 @@
-#include "core/common/Bindless.hlsl"
-BINDLESS_BINDINGS(3, 2, 4, 5)
+#include "core/common/DrawIndices.hlsli"
+#include "shared/ShaderConstants.h"
 
 #include "shared/raster/ShaderParameters.h"
 
 DEFINE_SHADER_CONSTANT(Moer::ProbeGizmoParam, param)
+StructuredBuffer<Moer::ProbeGridProbeData> probe_buffer;
 
 struct ProbeGizmoVSOutput {
     float4                     position : SV_POSITION;
-    [[vk::location(0)]] float4 color : COLOR0;
+    float4 color : COLOR0;
 };
 
 float3 ProbeGizmoGetAxis(uint axis_index) {
@@ -158,15 +159,9 @@ float3 ProbeGizmoGetColor(Moer::ProbeGridProbeData probe, uint axis_index) {
     return fixed_color * (0.55 + axis_tint * 0.45) * moer_constants.param.gizmo_config.y * state_tint;
 }
 
-ProbeGizmoVSOutput ProbeGizmoVS(uint vertex_id : SV_VertexID, uint probe_index : SV_InstanceID
-#if DXIL
-    , int base_vertex : SV_StartVertexLocation, uint base_instance : SV_StartInstanceLocation
-#endif
-) {
-#if DXIL
-    vertex_id = uint(int(vertex_id) + base_vertex);
-    probe_index += base_instance;
-#endif
+ProbeGizmoVSOutput ProbeGizmoVS(Moer::DrawIndices indices) {
+    const uint vertex_id = indices.VertexIndex();
+    const uint probe_index = indices.InstanceIndex();
     if (moer_constants.param.probe_volume_config.x == Moer::RASTER_PROBE_GIZMO_DRAW_MODE_BOUNDS ||
         moer_constants.param.probe_volume_config.x == Moer::RASTER_PROBE_GIZMO_DRAW_MODE_ADAPTIVE_CELL_BOUNDS) {
         return ProbeVolumeBoundsVS(vertex_id);
@@ -175,8 +170,7 @@ ProbeGizmoVSOutput ProbeGizmoVS(uint vertex_id : SV_VertexID, uint probe_index :
     ProbeGizmoVSOutput output = (ProbeGizmoVSOutput)0;
 
     const uint safe_probe_index = min(probe_index, max(moer_constants.param.probe_volume_config.w, 1u) - 1u);
-    ArrayBuffer probe_buffer = ArrayBuffer(moer_constants.param.probe_volume_config.z);
-    Moer::ProbeGridProbeData probe = probe_buffer.Load<Moer::ProbeGridProbeData>(safe_probe_index);
+    Moer::ProbeGridProbeData probe = probe_buffer[safe_probe_index];
 
     const uint axis_index = vertex_id / 6u;
     const uint corner_index = ProbeGizmoGetQuadCornerIndex(vertex_id);

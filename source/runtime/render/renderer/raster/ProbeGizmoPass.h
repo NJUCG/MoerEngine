@@ -22,10 +22,10 @@ inline uint32 ProbeGizmoPackFloat(float value) {
 class ProbeGizmoPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(ProbeGizmoPipeline);
-
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_BUFFER(probe_buffer);
     DEFINE_SHADER_CONSTANT(ProbeGizmoParam, param);
-    DEFINE_SHADER_ARGS(bdls, param);
+    DEFINE_SHADER_ARGS(probe_buffer, param);
 };
 
 class ProbeGizmoPass {
@@ -42,8 +42,8 @@ public:
     };
 
     struct RecordParameters {
-        BindlessArrayRef bindless{};
-        TextureWithHandle output{};
+        BufferView       probe_buffer{};
+        RasterTexture    output{};
         Array<DrawBatch> batches{};
     };
 
@@ -69,7 +69,7 @@ public:
         const Camera&        camera
     ) const {
         RecordParameters parameters{};
-        parameters.bindless = context.bdls;
+        parameters.probe_buffer       = context.probe_volume.GetProbeBufferView();
         parameters.output   = context.textures.lighting_output;
         const uint32 probe_count      = context.probe_volume.GetPhysicalAllocatorCapacity();
         const uint32 gizmo_color_mode = static_cast<uint32>(Clamp(
@@ -77,9 +77,9 @@ public:
             int(RASTER_PROBE_GIZMO_COLOR_FIXED),
             int(RASTER_PROBE_GIZMO_COLOR_APV_LEVEL)
         ));
-        const bool draw_probes = config.probe_gi_enabled && config.probe_gi_gizmo_enabled &&
+        const bool   draw_probes      = config.probe_gi_enabled && config.probe_gi_gizmo_enabled &&
                                  context.probe_volume.GetResidentProbeCount() != 0 &&
-                                 context.probe_volume.GetBufferHandle() != 0;
+                                 parameters.probe_buffer.GetBuffer() != nullptr;
         const bool draw_bounds = config.probe_gi_enabled && config.probe_gi_volume_bounds_enabled &&
                                  context.probe_volume.GetVolumeCount() != 0;
         const bool draw_apv_selected_level =
@@ -116,7 +116,7 @@ public:
                 param.probe_volume_config = uint4(
                     RASTER_PROBE_GIZMO_DRAW_MODE_PROBES,
                     color_mode,
-                    context.probe_volume.GetBufferHandle(),
+                    0u,
                     probe_count
                 );
                 param.gizmo_config = float4(
@@ -280,7 +280,7 @@ public:
 
     void Record(CommandList& cmd_list, const RecordParameters& parameters) {
         for (const DrawBatch& batch : parameters.batches) {
-            cmd_list.Gfx(m_pipeline, parameters.bindless, batch.shader)
+            cmd_list.Gfx(m_pipeline, parameters.probe_buffer, batch.shader)
                 .Draw(
                     batch.name,
                     parameters.output.GetRect2D(),

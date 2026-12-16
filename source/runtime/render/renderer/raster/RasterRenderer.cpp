@@ -112,7 +112,6 @@ RasterRenderer::RasterRenderer(
 
     raster_context.CreateFrameBuffers(resolution, resolution);
     raster_context.UploadExternalFrameBuffers();
-    raster_context.AllocateFrameBuffers();
 
     RHIExecutor::Get().Submit(
         EQueueType::Graphics, cmd_list.Submit(), ERHIExecSubmitFlags::FlushGPU
@@ -141,17 +140,19 @@ RasterRenderer::RasterRenderer(
     tonemapping_pass             = MakeUnique<TonemappingPass>(raster_context);
 
 #if WITH_CUDA
-    // 固定CudaPass位于AoPass之后（需要保证AoPass必定往 ao_output 中写入数据
-    cuda_pass      = MakeUnique<CudaPass>(raster_context, raster_context.textures.ao_output.tex);
-    tensor_rt_pass = MakeUnique<TensorRTPass>(
-        raster_context,
-        raster_context.textures.ao_output_ambient_only.tex,
-        raster_context.textures.depth_linear_sampler.tex->CastToTextureRef(),
-        // 下面这个color，需要传入lighting_output，而非ao_output，因为模型的输入需要不带ao的color
-        raster_context.textures.lighting_output.tex,
-        raster_context.textures.camera_motion_vector.tex,
-        raster_context.textures.ao_output_ambient_only_1.tex
-    );
+    // CudaVulkanTools requires Vulkan images and timeline semaphores even during construction.
+    if (device.GetRHIType() == ERHIType::Vulkan) {
+        cuda_pass      = MakeUnique<CudaPass>(raster_context, raster_context.textures.ao_output.tex);
+        tensor_rt_pass = MakeUnique<TensorRTPass>(
+            raster_context,
+            raster_context.textures.ao_output_ambient_only.tex,
+            raster_context.textures.depth->CastToTextureRef(),
+            // 模型的输入需要不带 AO 的颜色。
+            raster_context.textures.lighting_output.tex,
+            raster_context.textures.camera_motion_vector.tex,
+            raster_context.textures.ao_output_ambient_only_1.tex
+        );
+    }
 #endif
 
     cmd_list.UpdateBindlessArray(bindless_array);
@@ -246,8 +247,6 @@ struct LightingUploadRecordParameters {
     lighting_data->pcss_enabled     = ui_config.shadow_pcss_enabled ? 1 : 0;
 
     // BRDF
-    lighting_data->lut_ggx_emu_handle  = context.textures.lut_ggx_emu.hdl;
-    lighting_data->lut_ggx_eavg_handle = context.textures.lut_ggx_eavg.hdl;
 
     lighting_data->brdf_enable_multi_scatter = ui_config.shading_brdf_enable_multi_scatter ? 1 : 0;
     lighting_data->brdf_NDF_mode             = static_cast<uint32>(ui_config.shading_brdf_NDF_mode);
@@ -342,7 +341,7 @@ struct LightingUploadRecordParameters {
 
     return LightingUploadRecordParameters{
         .data = std::move(prepared_data),
-        .output = context.lighting_data_buffer.buf
+        .output = context.lighting_data_buffer
     };
 }
 
@@ -723,31 +722,19 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
         recreate_frame_resources &&
         ensure_profile_source(cmd_list, graphics_profile_binding, 0);
     if (recreate_frame_resources) {
-        raster_context.FreeFrameBuffers(
-            false, recreate_scene_resources, recreate_output_resources
-        );
-        raster_context.CreateFrameBuffers(
-            active_scene_extent,
-            presentation_resolution,
-            recreate_scene_resources,
-            recreate_output_resources
-        );
-        // External assets are resolution-independent and retain their bindless
-        // handles. Only the selected resource domains are allocated again.
+        const auto recreate = [&] {
+            raster_context.FreeFrameBuffers(false, recreate_scene_resources, recreate_output_resources);
+            raster_context.CreateFrameBuffers(
+                active_scene_extent, presentation_resolution, recreate_scene_resources, recreate_output_resources
+            );
+        };
         if (resize_prefix_profile_bound) {
             ScopedGpuMarker resize_marker(
-                cmd_list,
-                "Raster Resource Resize",
-                GpuMarkerPalette::Transfer(),
-                EGpuMarkerMode::Timestamp
+                cmd_list, "Raster Resource Resize", GpuMarkerPalette::Transfer(), EGpuMarkerMode::Timestamp
             );
-            raster_context.AllocateFrameBuffers(
-                recreate_scene_resources, recreate_output_resources
-            );
+            recreate();
         } else {
-            raster_context.AllocateFrameBuffers(
-                recreate_scene_resources, recreate_output_resources
-            );
+            recreate();
         }
 
         if (recreate_scene_resources) {
@@ -756,15 +743,17 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             ao_pass->ResetHistory();
 
 #if WITH_CUDA
-            cuda_pass->RecreateResource(raster_context.textures.ao_output.tex);
-            tensor_rt_pass->RecreateResource(
-                raster_context,
-                raster_context.textures.ao_output_ambient_only.tex,
-                raster_context.textures.depth_linear_sampler.tex->CastToTextureRef(),
-                raster_context.textures.lighting_output.tex,
-                raster_context.textures.camera_motion_vector.tex,
-                raster_context.textures.ao_output_ambient_only_1.tex
-            );
+            if (cuda_pass) {
+                cuda_pass->RecreateResource(raster_context.textures.ao_output.tex);
+                tensor_rt_pass->RecreateResource(
+                    raster_context,
+                    raster_context.textures.ao_output_ambient_only.tex,
+                    raster_context.textures.depth->CastToTextureRef(),
+                    raster_context.textures.lighting_output.tex,
+                    raster_context.textures.camera_motion_vector.tex,
+                    raster_context.textures.ao_output_ambient_only_1.tex
+                );
+            }
 #endif
         }
 
@@ -902,7 +891,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             if (!m_gaussian_splat_pass)
                 m_gaussian_splat_pass = MakeUnique<GaussianSplatPass>(manager);
             if (!m_gaussian_composite_pass)
-                m_gaussian_composite_pass = MakeUnique<GaussianCompositePass>(manager, raster_context.bdls);
+                m_gaussian_composite_pass = MakeUnique<GaussianCompositePass>(manager);
             m_gaussian_splat_pass->SetPairCapacity(frame_packet.gaussian_view_settings.tile_pair_capacity);
         }
         const Camera& main_camera = scene_updates.main_camera;
@@ -945,7 +934,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
         if (has_meshes) {
             raster_ao_frame = ao_pass->SelectFrameResources(raster_context, raster_config);
         }
-        TextureWithHandle   processing_image = raster_context.textures.ao_output;
+        RasterTexture   processing_image = raster_context.textures.ao_output;
         RenderGraph::TextureHandle processing_image_resource{};
         TextureView         selected_framebuffer_view{};
         TextureView         window_framebuffer_view{};
@@ -1038,7 +1027,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             gaussian_parameters = m_gaussian_splat_pass->Prepare(render_scene->GetGaussianGpuScene(), camera,
                 raster_context.GetResolution(), frame_packet.active_viewport_mode == EEditorViewportMode::Scene,
                 frame_packet.gaussian_view_settings,
-                TextureRef(raster_context.textures.depth_nearest_sampler.tex->GetView().GetTexture()), needs_reference);
+                TextureRef(raster_context.textures.depth->GetView().GetTexture()), needs_reference);
         }
         gaussian_parameters.shadow_data =
             has_meshes ? shadow_depth_pass->GetGaussianShadowData() : BufferRef{};
@@ -1116,7 +1105,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 graph_resources.shadow_maps = graph.ImportToken("shadow_maps", &raster_context.csm_data);
                 graph_resources.probe_volume =
                     graph.ImportToken("probe_volume", &raster_context.probe_volume);
-                auto* lighting_data_buffer = raster_context.lighting_data_buffer.buf.Get();
+                auto* lighting_data_buffer = raster_context.lighting_data_buffer.Get();
                 assert(lighting_data_buffer != nullptr);
                 graph_resources.lighting_data =
                     ImportRasterBuffer(graph, "lighting_data", lighting_data_buffer);
@@ -1131,12 +1120,8 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 graph_resources.metal_rough_ao =
                     import_texture("metal_rough_ao", raster_context.textures.metal_rough_ao.tex);
                 graph_resources.depth =
-                    import_texture("depth", raster_context.textures.depth_linear_sampler.tex);
+                    import_texture("depth", raster_context.textures.depth);
                 graph_resources.cubemap = import_texture("cubemap", raster_context.textures.cubemap_tex.tex);
-                const auto depth_nearest_alias = import_texture(
-                    "depth_nearest_sampler", raster_context.textures.depth_nearest_sampler.tex
-                );
-                assert(depth_nearest_alias == graph_resources.depth);
                 graph_resources.hiz_current =
                     import_texture("hiz_current", raster_context.textures.hiz_current.tex);
                 graph_resources.hiz_previous =
@@ -1296,7 +1281,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                             .depth = graph_resources.depth,
                             .shadow_mask = graph_resources.shadow_mask,
                             .lighting_data = graph_resources.lighting_data,
-                            .cubemap = graph_resources.cubemap,
                             .probe_volume = graph_resources.probe_volume,
                             .lighting_output = graph_resources.lighting_output,
                             .scene_lights = graph_resources.scene_lights,
@@ -1360,7 +1344,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                     );
                     rtao_denoiser_pass->AddToGraph(
                         graph,
-                        raster_context,
                         raster_config,
                         camera,
                         ao_frame,
@@ -1396,7 +1379,8 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             }
 
 #if WITH_CUDA
-            if (has_meshes && raster_config.ai_is_cuda_enabled) {
+            const bool run_cuda = tensor_rt_pass && has_meshes && raster_config.ai_is_cuda_enabled;
+            if (run_cuda) {
                 compile_and_record(graph);
                 const auto prefix_accepted = device.CreateFence();
                 cmd_list.Signal(prefix_accepted, 1);
@@ -1422,7 +1406,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 if (has_meshes) {
                     bilateral_filter_denoiser_pass->AddToGraph(
                         graph,
-                        raster_context,
                         raster_config,
                         processing_image,
                         {.input           = processing_image_resource,
@@ -1484,7 +1467,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                     processing_image,
                     smaa_t2x_phase,
                     {.input     = processing_image_resource,
-                     .depth     = graph_resources.depth,
                      .aa_output = graph_resources.aa_output}
                 );
                 processing_image          = raster_context.textures.aa_output;
@@ -1614,7 +1596,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 }
             };
 #if WITH_CUDA
-            if (has_meshes && raster_config.ai_is_cuda_enabled) {
+            if (run_cuda) {
                 RenderGraph postprocess_graph("RasterAfterCUDA", RenderGraph::QueueTopology::FromRHI());
                 import_graph_resources(postprocess_graph);
                 processing_image_resource = graph_resources.lighting_output;

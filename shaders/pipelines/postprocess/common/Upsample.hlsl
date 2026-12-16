@@ -1,11 +1,11 @@
-#include "core/common/Bindless.hlsl"
+#include "shared/ShaderConstants.h"
 #include "core/common/Common.hlsl"
-SamplerState gLinearClamp : register(s0);
-BINDLESS_BINDINGS(3, 2, 4, 5)
+SamplerState gLinearClamp;
+Texture2D<float4> input_image;
 
 #include "shared/raster/ShaderParameters.h"
 
-DEFINE_SHADER_CONSTANT(Moer::UpsamplePipelineBindlessParam, param)
+DEFINE_SHADER_CONSTANT(Moer::UpsamplePipelineParam, param)
 
 
 #define UPSAMPLE_DEPTH_MODE 0
@@ -13,7 +13,7 @@ DEFINE_SHADER_CONSTANT(Moer::UpsamplePipelineBindlessParam, param)
 
 
 float3 BicubicFilterNoCornersWithFallbackToBilinearFilterWithCustomWeights_Color(
-    TextureHandle tex,
+    Texture2D<float4> tex,
     float4 uv01,
     float4 uv23,
     float2 uv4,
@@ -24,11 +24,11 @@ float3 BicubicFilterNoCornersWithFallbackToBilinearFilterWithCustomWeights_Color
     float3 color = 0.0;
 
     // 五点采样�?个主方向�?+ 1个中心）
-    color  = tex.SampleLevel(uv01.xy, 0).rgb * w.x;
-    color += tex.SampleLevel(uv01.zw, 0).rgb * w.y;
-    color += tex.SampleLevel(uv23.xy, 0).rgb * w.z;
-    color += tex.SampleLevel(uv23.zw, 0).rgb * w.w;
-    color += tex.SampleLevel(uv4, 0).rgb * w4;
+    color  = tex.SampleLevel(gLinearClamp, uv01.xy, 0).rgb * w.x;
+    color += tex.SampleLevel(gLinearClamp, uv01.zw, 0).rgb * w.y;
+    color += tex.SampleLevel(gLinearClamp, uv23.xy, 0).rgb * w.z;
+    color += tex.SampleLevel(gLinearClamp, uv23.zw, 0).rgb * w.w;
+    color += tex.SampleLevel(gLinearClamp, uv4, 0).rgb * w4;
 
     // 归一化（避免除零�?
     if (sum > 0.0001)
@@ -40,7 +40,7 @@ float3 BicubicFilterNoCornersWithFallbackToBilinearFilterWithCustomWeights_Color
 }
 
 // 简单的双线性采�?
-float3 BilinearUpsample(float2 uv, float2 inSize, float2 outSize, uint input_image)
+float3 BilinearUpsample(float2 uv, float2 inSize, float2 outSize)
 {
 
     // 将当前输出像素的 UV 映射回输入图像的归一�?UV
@@ -75,13 +75,13 @@ float3 BilinearUpsample(float2 uv, float2 inSize, float2 outSize, uint input_ima
     uv23.zw = (base + float2( 2.0, 0.5)) / inSize;  // �?
     uv4     = (base + float2(0.5, 0.5)) / inSize;   // 中心点（可选）
     
-    float3 color = BicubicFilterNoCornersWithFallbackToBilinearFilterWithCustomWeights_Color(TextureHandle(input_image), uv01, uv23, uv4, w, w4, sum);
+    float3 color = BicubicFilterNoCornersWithFallbackToBilinearFilterWithCustomWeights_Color(input_image, uv01, uv23, uv4, w, w4, sum);
 
     return color;
 }
 
 
-float3 BilinearUpsample_1(float2 uv, float2 inSize, float2 outSize, uint input_image)
+float3 BilinearUpsample_1(float2 uv, float2 inSize, float2 outSize)
 {
     // --- 1. 将高分输出UV映射回低分输入UV ---
     // 例如 inSize=960x540, outSize=1920x1080 �?scale=0.5
@@ -99,11 +99,10 @@ float3 BilinearUpsample_1(float2 uv, float2 inSize, float2 outSize, uint input_i
     float2 uv11 = (base + float2(1.5, 1.5)) / inSize; // 右下
 
     // --- 4. 从低分图采样颜色 ---
-    TextureHandle tex = TextureHandle(input_image);
-    float3 c00 = tex.SampleLevel(uv00, 0).rgb;
-    float3 c10 = tex.SampleLevel(uv10, 0).rgb;
-    float3 c01 = tex.SampleLevel(uv01, 0).rgb;
-    float3 c11 = tex.SampleLevel(uv11, 0).rgb;
+    float3 c00 = input_image.SampleLevel(gLinearClamp, uv00, 0).rgb;
+    float3 c10 = input_image.SampleLevel(gLinearClamp, uv10, 0).rgb;
+    float3 c01 = input_image.SampleLevel(gLinearClamp, uv01, 0).rgb;
+    float3 c11 = input_image.SampleLevel(gLinearClamp, uv11, 0).rgb;
 
     // --- 5. 双线性插�?---
     float3 cx0 = lerp(c00, c10, fracUV.x);
@@ -113,11 +112,11 @@ float3 BilinearUpsample_1(float2 uv, float2 inSize, float2 outSize, uint input_i
     return color;
 }
 
-float3 DepthGuidedUpsample(TextureHandle lowTex, TextureHandle highDepth, float2 uv, float2 pixelSize)
+float3 DepthGuidedUpsample(Texture2D<float4> lowTex, Texture2D<float> highDepth, float2 uv, float2 pixelSize)
 {
     // 当前像素对应的高分深�?
-    float depthCenter = highDepth.SampleLevel(uv, 0).r;
-    float3 colorCenter = lowTex.SampleLevel(uv, 0).rgb;
+    float depthCenter = highDepth.SampleLevel(gLinearClamp, uv, 0).r;
+    float3 colorCenter = lowTex.SampleLevel(gLinearClamp, uv, 0).rgb;
 
     float3 colorSum = 0;
     float weightSum = 0;
@@ -128,8 +127,8 @@ float3 DepthGuidedUpsample(TextureHandle lowTex, TextureHandle highDepth, float2
         for (int x = -radius; x <= radius; ++x)
         {
             float2 offset = float2(x, y) * pixelSize;
-            float3 c = lowTex.SampleLevel(uv + offset, 0).rgb;
-            float d = highDepth.SampleLevel(uv + offset, 0).r;
+            float3 c = lowTex.SampleLevel(gLinearClamp, uv + offset, 0).rgb;
+            float d = highDepth.SampleLevel(gLinearClamp, uv + offset, 0).r;
 
             // 权重 = 深度�?+ 距离�?
             float wDepth = exp(-abs(d - depthCenter) * 50.0);
@@ -146,26 +145,11 @@ float3 DepthGuidedUpsample(TextureHandle lowTex, TextureHandle highDepth, float2
 
 float4 main(float2 uv : TEXCOORD0) : SV_TARGET
 {
-    //TextureHandle lowTex = TextureHandle(moer_constants.param.input_image);
-
-    float3 color = TextureHandle(moer_constants.param.input_image).Sample2D<float4>(uv).rgb;
-    float3 precolor = TextureHandle(moer_constants.param.input_image).Sample2D<float4>(uv).rgb;
-    //printf("color before upsample: %f, %f, %f, %f, %f\n", uv.x, uv.y, color.r, color.g, color.b);
-    //printf("uv: %f, %f\n", uv.x * 540, uv.y * 960);
-
+    float3 color = input_image.Sample(gLinearClamp, uv).rgb;
     if (moer_constants.param.upsample_mode == 0)
-        color = BilinearUpsample(uv, 540, 1080, moer_constants.param.input_image);
-        //color = DepthGuidedUpsample(lowTex, TextureHandle(moer_constants.param.high_res_depth), uv, moer_constants.param.inv_high_res);
-    else if(moer_constants.param.upsample_mode == 1)
-        color = BilinearUpsample_1(uv, moer_constants.param.inSize, moer_constants.param.outSize, moer_constants.param.input_image);
-
-    // 锐化控制（可选）
-    //color = pow(color, moer_constants.param.sharpness);
-    if(precolor.r != color.r || precolor.g != color.g || precolor.b != color.b)
-    {
-        printf("NaN detected at uv: %f, %f, precolor: %f, %f, %f, color: %f, %f, %f mode:%d\n", uv.x, uv.y, precolor.r, precolor.g, precolor.b, color.r, color.g, color.b, moer_constants.param.upsample_mode);
-    }
-    //printf("color after upsample: %f, %f, %f, %f, %f\n", uv.x, uv.y, color.r, color.g, color.b);
+        color = BilinearUpsample(uv, 540, 1080);
+    else if (moer_constants.param.upsample_mode == 1)
+        color = BilinearUpsample_1(uv, moer_constants.param.inSize, moer_constants.param.outSize);
 
     return float4(color, 1.0);
 }

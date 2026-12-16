@@ -14,7 +14,7 @@ SkyboxPass::SkyboxPass(RasterContext& context) {
         {},
         {RHIColorAttachmentInfo::Preset(context.textures.lighting_output.tex->GetFormat())},
         depth_stencil_info,
-        context.textures.depth_linear_sampler.tex->GetFormat()
+        context.textures.depth->GetFormat()
     );
 
     skybox_pipeline = context.manager.Raster()
@@ -31,7 +31,6 @@ SkyboxPass::RecordParameters SkyboxPass::Prepare(
 ) const {
     RecordParameters parameters{};
     auto&            skybox_param = parameters.pass_param;
-    skybox_param.cubemap_handle = context.textures.cubemap_tex.hdl;
     const auto& directional_light = updates.main_directional_light;
     if (directional_light && ui_config.skybox_exposure_correct_enabled) {
         skybox_param.exposure_factor = directional_light->color * directional_light->intensity *
@@ -42,9 +41,8 @@ SkyboxPass::RecordParameters SkyboxPass::Prepare(
     skybox_param.camera_pos = camera.GetPosition();
     skybox_param.clip2world = Transpose(camera.GetViewProjectionMatrixInv());
 
-    parameters.bindless      = context.bdls;
-    parameters.cubemap_owner = context.textures.cubemap_tex.tex;
-    parameters.depth_owner   = context.textures.depth_linear_sampler.tex;
+    parameters.cubemap       = context.textures.cubemap_tex.tex;
+    parameters.depth_owner   = context.textures.depth;
     parameters.output        = context.textures.lighting_output.tex;
     parameters.render_area   = context.textures.lighting_output.GetRect2D();
     return parameters;
@@ -54,7 +52,7 @@ void SkyboxPass::Record(CommandList& cmd_list, const RecordParameters& parameter
     DepthAttachment depth_attachment(parameters.depth_owner->GetView().GetTexture());
     depth_attachment.action = parameters.clear_depth ? EAttachmentAction::AC_DS_CLEAR_STORE : EAttachmentAction::AC_DS_LOAD_STORE;
 
-    cmd_list.Gfx(skybox_pipeline, parameters.bindless, parameters.pass_param)
+    cmd_list.Gfx(skybox_pipeline, parameters.cubemap->GetView(), Sampler(SF_LINEAR, SAM_REPEAT), parameters.pass_param)
         .Draw(
             "Skybox Pass",
             parameters.render_area,

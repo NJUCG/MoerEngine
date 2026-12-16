@@ -1,8 +1,9 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "shared/gaussian/GaussianRasterParameters.h"
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
-[[vk::binding(0, 0)]] StructuredBuffer<uint> histogram;
-[[vk::binding(1, 0)]] StructuredBuffer<uint4> status;
-[[vk::binding(2, 0)]] RWStructuredBuffer<uint> offsets;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianDispatchParams> param;
+StructuredBuffer<uint> histogram;
+StructuredBuffer<uint4> status;
+RWStructuredBuffer<uint> offsets;
 groupshared uint bin_totals[256];
 [numthreads(256,1,1)]
 void main(uint3 local_id : SV_GroupThreadID) {

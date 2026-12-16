@@ -473,8 +473,7 @@ void RunInFlightResize(ShaderManager& manager) {
     scene.ApplyUpdate(snapshot, upload);
     RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::None);
     Raster::GaussianSplatPass     pass(manager);
-    auto                          bindless = RenderDevice::Get().CreateBindlessArray();
-    Raster::GaussianCompositePass composite(manager, bindless);
+    Raster::GaussianCompositePass composite(manager);
     Camera                        camera;
     camera.Initialize(float3(0), -90, 0, 60, 1, .01f, 100.f);
     std::vector<ReadbackFuture> results;
@@ -499,7 +498,7 @@ void RunInFlightResize(ShaderManager& manager) {
             );
             RecordNewTextureClear(commands, background, float4(.1f, .2f, .3f, 1));
             auto parameters_composite = composite.Prepare(
-                TextureWithHandle{.tex = background},
+                Raster::RasterTexture{.tex = background},
                 pass.GetColor(),
                 pass.GetTransmittance(),
                 BufferRef(pass.GetStatusBuffer().GetBuffer()),
@@ -697,7 +696,7 @@ void RunHybrid(
         }
     auto                          bindless = device.CreateBindlessArray();
     Raster::GaussianSplatPass     splats(manager, {.tile_pair_capacity = 1024});
-    Raster::GaussianCompositePass composite(manager, bindless);
+    Raster::GaussianCompositePass composite(manager);
     CommandList                   commands(EQueueType::Graphics);
     scene.ApplyUpdate(snapshot, commands);
     RecordNewGraphicsTextureUpload(commands, std::as_bytes(std::span(depths)), depth->GetView());
@@ -735,7 +734,7 @@ void RunHybrid(
                 cube_shadow ? shadow_texture->GetView().Slice(face, 1) : shadow_texture->GetView()
             );
         shadow_handle =
-            bindless->AllocateTexture(shadow_texture->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
+            bindless->AllocateSampledTexture(shadow_texture->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
         shadow.mesh_maps.x = shadow_handle;
         shadow_buffer      = device.CreateBuffer<byte>(
             "Mesh shadow view reference",
@@ -756,7 +755,7 @@ void RunHybrid(
             parameters.settings.debug_view = EGaussianDebugView::ShadowVisibility;
     }
     auto merge = composite.Prepare(
-        TextureWithHandle{.tex = mesh},
+        Raster::RasterTexture{.tex = mesh},
         splats.GetColor(),
         splats.GetTransmittance(),
         BufferRef(splats.GetStatusBuffer().GetBuffer()),
@@ -918,7 +917,7 @@ void RunGaussianShadows(ShaderManager& manager, bool cube, float opacity_multipl
         parameters.data.world_to_clip[0]=float4x4::Identity();
         parameters.data.world_to_clip[0][2][2]=.1f; parameters.data.world_to_clip[0][2][3]=1.f;
     }
-    uint map_handle=bindless->AllocateTexture(parameters.maps[0]->GetView(),Sampler(SF_NEAREST,SAM_CLAMP_TO_EDGE));
+    uint map_handle=bindless->AllocateSampledTexture(parameters.maps[0]->GetView(),Sampler(SF_NEAREST,SAM_CLAMP_TO_EDGE));
     parameters.data.gaussian_maps.x=map_handle;
     InitializeGraphicsTexture(parameters.maps[0]);
     RecordShadowGraph(commands, shadows, parameters);
@@ -941,7 +940,7 @@ void RunGaussianShadows(ShaderManager& manager, bool cube, float opacity_multipl
         InitializeGraphicsTexture(legacy_cube);
         RecordShadowGraph(commands, shadows, legacy);
         legacy_handle =
-            bindless->AllocateTexture(legacy_cube->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
+            bindless->AllocateSampledTexture(legacy_cube->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
     }
     auto debug = RecordShadowDebugGraph(commands, shadows, parameters);
     auto readback = RecordReadback(commands, debug->GetView(),"Gaussian shadow depth contract");

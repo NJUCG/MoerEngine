@@ -1,10 +1,11 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include <core/common/Common.hlsl>
 #include <shared/utils/MoerMath.hlsli>
 #include <shared/utils/ShaderParameters.h>
 
-[[vk::binding(0, 0)]] RWTexture2D<float4> mips[] : register(u0);
+RWTexture2D<float4> mips[];
 
-[[vk::push_constant]] ConstantBuffer<Moer::BuildMipsParam> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::BuildMipsParam> param;
 
 groupshared float4 g_colors[16];
 

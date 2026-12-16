@@ -12,6 +12,7 @@ namespace Moer::Render::Raytracing {
 class RaytracingGBufferPipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(RaytracingGBufferPipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
 
     DEFINE_SHADER_CONSTANT(GBufferPassParams, param);
     DEFINE_SHADER_BUFFER(gbuffer_constants);

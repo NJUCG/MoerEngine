@@ -49,7 +49,6 @@ struct ReflectParamInfo {
 
     static constexpr std::string_view bdls_name                   = "bdls_114514";
     static constexpr std::string_view constants_name              = "moer_constants";
-    static constexpr std::string_view bindless_index_address_name = "moer_bindless_index_address";
 
     struct Bindless {
         uint32      set;
@@ -63,7 +62,6 @@ struct ReflectParamInfo {
 
     struct BindlessArray {
         // Vulkan: address of the plain index table in push constants.
-        std::optional<Constant> index_table_address;
         // Metal/DXIL: the index table is still a descriptor-backed resource.
         std::optional<Bindless> array;
         std::optional<Bindless> buffer;
@@ -131,12 +129,62 @@ struct ReflectParamInfo {
     RENDER_API Moer::InputStream& operator>>(Moer::InputStream& stream);
 };
 
+enum class IndexedResourceKind : uint8 {
+    ByteAddressBuffer,
+    StructuredBuffer,
+    Texture2D,
+    Texture2DArray,
+    Texture3D,
+    TextureCube,
+    TextureCubeArray,
+    Sampler,
+    AccelerationStructure,
+    RWByteAddressBuffer,
+    RWStructuredBuffer,
+    RWTexture2D,
+    RWTexture2DArray,
+    RWTexture3D,
+    TypedBuffer,
+    RWTypedBuffer,
+    ConstantBuffer
+};
+
+struct ShaderConstantCopy {
+    uint32 source;
+    uint32 destination;
+    uint32 size;
+    bool operator==(const ShaderConstantCopy&) const = default;
+};
+
+// DXIL heap lookups do not retain the named view's element or constant layout.
+struct ShaderBufferLayout {
+    uint32                    structure_stride = 0;
+    EPixelFormat              format           = PF_UNDEFINED;
+    uint32                    constant_size    = 0;
+    Array<ShaderConstantCopy> constant_copies;
+    bool operator==(const ShaderBufferLayout&) const = default;
+};
+
+// A logical C++ argument survives even when DXC only sees the index block.
+struct ShaderResourceIndex {
+    std::string         name;
+    IndexedResourceKind kind;
+    uint32              byte_offset;
+    ShaderBufferLayout  layout{};
+
+    bool operator==(const ShaderResourceIndex&) const = default;
+    RENDER_API Moer::OutputStream& operator<<(Moer::OutputStream& stream) const;
+    RENDER_API Moer::InputStream&  operator>>(Moer::InputStream& stream);
+};
+
 struct ShaderParametersInfoMap {
     friend class ::ShaderCompiler;
     friend class ::DXCompiler;
 
 public:
+    static constexpr std::string_view index_block_name = "moer_resource_indices";
     Moer::UnorderedMap<std::string, ReflectParamInfo> reflect_map;
+    Array<ShaderResourceIndex>                       resource_indices;
     uint3                                             compute_local_size{0, 0, 0};
 };
 

@@ -1,10 +1,16 @@
-#include "core/common/Bindless.hlsl"
+#include "shared/ShaderConstants.h"
 #include "core/common/Common.hlsl"
-BINDLESS_BINDINGS(3, 2, 4, 5)
 #include "shared/raster/ShaderParameters.h"
 #include "pipelines/postprocess/lighting_effects/AoHistory.hlsli"
 
-DEFINE_SHADER_CONSTANT(Moer::RtaoDenoiserPassBindlessParam, param)
+DEFINE_SHADER_CONSTANT(Moer::RtaoDenoiserPassParam, param)
+
+Texture2D<float> history_ao_tex;
+Texture2D<float> curr_ao_tex;
+Texture2D<float2> motion_vector_tex;
+Texture2D<uint4> current_geometry_tex;
+Texture2D<uint4> history_geometry_tex;
+SamplerState ao_sampler;
 
 struct RtaoDenoiserOutput {
     float accumulate_ao : SV_TARGET0;
@@ -21,7 +27,7 @@ void get_curr_ao_bounds(float2 uv, out float out_min_ao, out float out_max_ao) {
     [unroll] for (int y = -1; y <= 1; y++) {
         [unroll] for (int x = -1; x <= 1; x++) {
             float2 sample_uv = saturate(uv + float2(x, y) * moer_constants.param.inv_resolution);
-            float  sample_ao = TextureHandle(moer_constants.param.curr_ao_tex).Sample2D<float>(sample_uv);
+            float  sample_ao = curr_ao_tex.Sample(ao_sampler, sample_uv);
             out_min_ao       = min(out_min_ao, sample_ao);
             out_max_ao       = max(out_max_ao, sample_ao);
         }
@@ -32,7 +38,7 @@ float ReadNeighborFootprint(int2 pixel, uint2 size, uint4 current) {
     if (any(pixel < 0) || any(pixel >= int2(size))) {
         return 1e30;
     }
-    uint4 neighbor = TextureHandle(moer_constants.param.current_geometry_tex).GetTexture2D<uint4>().Load(int3(pixel, 0));
+    uint4 neighbor = current_geometry_tex.Load(int3(pixel, 0));
     return AoNeighborFootprint(current, neighbor, moer_constants.param.valid_normal_threshold);
 }
 
@@ -52,7 +58,7 @@ float get_motion_history_scale(float2 motion_vector_uv) {
 
 RtaoDenoiserOutput main(float2 uv : TEXCOORD0) {
     RtaoDenoiserOutput output;
-    float curr_ao = TextureHandle(moer_constants.param.curr_ao_tex).Sample2D<float>(uv);
+    float curr_ao = curr_ao_tex.Sample(ao_sampler, uv);
     output.accumulate_ao = curr_ao;
 
     // No fetch from uninitialized histories on the first accepted frame or after reset/mode changes.
@@ -61,17 +67,17 @@ RtaoDenoiserOutput main(float2 uv : TEXCOORD0) {
     }
 
     uint width, height;
-    TextureHandle(moer_constants.param.current_geometry_tex).GetTexture2D<uint4>().GetDimensions(width, height);
+    current_geometry_tex.GetDimensions(width, height);
     uint2 size = uint2(width, height);
     int2 pixel = min(int2(uv * size), int2(size) - 1);
-    uint4 current = TextureHandle(moer_constants.param.current_geometry_tex).GetTexture2D<uint4>().Load(int3(pixel, 0));
+    uint4 current = current_geometry_tex.Load(int3(pixel, 0));
     if (!IsAoGeometryValid(current)) {
         return output;
     }
 
     float2 motion_vector_uv = float2(0, 0);
     if (moer_constants.param.is_reprojection_enable != 0) {
-        motion_vector_uv = get_motion_vector_uv(TextureHandle(moer_constants.param.motion_vector_tex).Sample2D<float2>(uv));
+        motion_vector_uv = get_motion_vector_uv(motion_vector_tex.Sample(ao_sampler, uv));
     }
     float2 prev_uv = uv - motion_vector_uv;
     if (!all(isfinite(prev_uv)) || any(prev_uv <= 0.0) || any(prev_uv >= 1.0)) {
@@ -80,7 +86,7 @@ RtaoDenoiserOutput main(float2 uv : TEXCOORD0) {
 
     // AO and its geometry are sampled from the very same history texel and accepted generation.
     int2 history_pixel = min(int2(prev_uv * size), int2(size) - 1);
-    uint4 history = TextureHandle(moer_constants.param.history_geometry_tex).GetTexture2D<uint4>().Load(int3(history_pixel, 0));
+    uint4 history = history_geometry_tex.Load(int3(history_pixel, 0));
     if (!IsAoGeometryValid(history)) {
         return output;
     }
@@ -91,7 +97,7 @@ RtaoDenoiserOutput main(float2 uv : TEXCOORD0) {
         return output;
     }
 
-    float history_ao = TextureHandle(moer_constants.param.history_ao_tex).GetTexture2D<float>().Load(int3(history_pixel, 0));
+    float history_ao = history_ao_tex.Load(int3(history_pixel, 0));
     if (!isfinite(history_ao)) {
         return output;
     }

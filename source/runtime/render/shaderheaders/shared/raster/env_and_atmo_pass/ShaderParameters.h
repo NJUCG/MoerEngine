@@ -22,8 +22,7 @@ namespace Moer {
 
 // MARK: Main Content Begin
 
-struct SkyboxPassBindlessParam {
-    uint     cubemap_handle;
+struct SkyboxPassParam {
     float3   exposure_factor;
     float3   camera_pos;
     float4x4 clip2world;

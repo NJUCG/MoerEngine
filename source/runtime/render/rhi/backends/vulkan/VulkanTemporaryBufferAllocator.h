@@ -33,6 +33,7 @@ public:
     BufferView AllocateReadbackBuffer(uint64 size, uint32 alignment);
     BufferView AllocateScratch(uint64 size);
     BufferView AllocateShaderBuffer(uint64 size);
+    BufferView AllocateUniformBuffer(uint64 size);
 
     // Call only after GPU completion or abandonment of an unsubmitted recording.
     void Reset();
@@ -84,6 +85,7 @@ private:
     // Linear blocks are retained for reuse across safe recording resets.
     LinearBufferAllocator upload_allocator;
     LinearBufferAllocator readback_allocator;
+    std::unique_ptr<LinearBufferAllocator> uniform_allocator;
 
     // Independent buffers are released together when this recording retires.
     Array<TemporaryBufferPtr> temporary_buffers;

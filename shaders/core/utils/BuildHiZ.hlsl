@@ -1,3 +1,4 @@
+#include "core/common/ShaderAttributes.hlsli"
 #ifndef HIZ_BATCH_CNT
 #define HIZ_BATCH_CNT 1
 #endif
@@ -9,15 +10,15 @@ struct HiZConfig {
 
 groupshared float group_depth[16][16];
 
-[[vk::binding(0, 0)]] RWTexture2D<float> target0 : register(u0);
-[[vk::binding(1, 0)]] RWTexture2D<float> target1 : register(u1);
-[[vk::binding(2, 0)]] RWTexture2D<float> target2 : register(u2);
-[[vk::binding(3, 0)]] RWTexture2D<float> target3 : register(u3);
+RWTexture2D<float> target0;
+RWTexture2D<float> target1;
+RWTexture2D<float> target2;
+RWTexture2D<float> target3;
 
-[[vk::push_constant]] ConstantBuffer<HiZConfig> config : register(b0);
+MOER_PUSH_CONSTANT ConstantBuffer<HiZConfig> config;
 
-[[vk::binding(0, 1)]] SamplerState depth_sampler : register(t0);
-[[vk::binding(0, 2)]] Texture2D<float> depth_buffer : register(t1);
+SamplerState depth_sampler;
+Texture2D<float> depth_buffer;
 
 #define SetMip(level, coord, val) target##level[coord] = val;
 

@@ -1,3 +1,5 @@
+#include "AutomaticBindlessReadback.h"
+#include "TessellationGeometryReadback.h"
 #include "config/ConfigManager.h"
 #include "rhi/RHI.h"
 #include "rhi/RHICommand.h"
@@ -100,6 +102,12 @@ public:
     DEFINE_RASTER_PIPELINE_CLASS(Triangle);
     DEFINE_SHADER_ARGS();
 };
+class SharedColorTriangle : public RasterPipeline {
+public:
+    DEFINE_RASTER_PIPELINE_CLASS(SharedColorTriangle);
+    DEFINE_SHADER_BUFFER(draw_color);
+    DEFINE_SHADER_ARGS(draw_color);
+};
 class DrawOffsets : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(DrawOffsets);
@@ -115,7 +123,12 @@ void Transfers() {
     for (uint32 i = 0; i < data.size(); ++i)
         data[i] = i * 17 + 3;
     CommandList upload(EQueueType::Copy);
+    const RHIResourceAccess writes[] = {
+        {a->GetView(), {ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_WRITE}}
+    };
+    upload.BeginResourceAccesses(writes, "Upload.source");
     upload.CopyFrom(Bytes(data), a->GetView());
+    upload.EndResourceAccesses();
     upload.CopyFrom(a->GetView(), b->GetView());
     auto future    = upload.Readback(b->GetView());
     auto timestamp = upload.BeginTimestampQuery("copy timestamp");
@@ -188,8 +201,10 @@ void Compute() {
         for (uint32 i = 0; i < 3; ++i)
             Require(Result(reads[i]).ReadValue<uint32>() == data[i].key, "Unbounded buffer/texture descriptor array indexing mismatch");
     }
-    {
-        auto             packing = ShaderManager::Get().Compute<PackingCompute>("test/D3D12ConstantPacking.hlsl");
+    for (auto mode : {ShaderBindingMode::Ordinary, ShaderBindingMode::AutomaticBindless}) {
+        ShaderAsset asset("test/D3D12ConstantPacking.hlsl");
+        asset.environment.binding_mode = mode;
+        auto packing = ShaderManager::Get().Compute<PackingCompute>(std::move(asset));
         auto             input   = RenderDevice::Get().CreateBuffer("packed constant buffer", BufferInfo{1, sizeof(D3D12PackingData), EBufferUsageFlags::CONSTANT_BUFFER});
         auto             output  = RenderDevice::Get().CreateBuffer<uint32>("packing results", 2, EBufferUsageFlags::UNORDERED_ACCESS);
         D3D12PackingData data{1, {1, 2, 5}, {1, 17, 3}, float4x4::Identity(), {2, 3, 13}};
@@ -306,14 +321,21 @@ void SubresourcesAndClears() {
 void Raster() {
     auto&               device = RenderDevice::Get();
     GfxPsoCreateInfo    info(RHIRasterizeInfo::Preset<Rast::CULL_NONE>(), VertexStream{}, {RHIColorAttachmentInfo::Preset<>(PF_R8G8B8A8_UNORM)});
-    auto                pipeline = ShaderManager::Get().Raster().Vertex("test/D3D12Backend.hlsl", "VertexMain").Pixel("test/D3D12Backend.hlsl", "PixelMain").Build<Triangle>(std::move(info));
+    auto pipeline = ShaderManager::Get().Raster()
+                        .Vertex("test/D3D12Backend.hlsl", "SharedColorVS")
+                        .Pixel("test/D3D12Backend.hlsl", "SharedColorPS")
+                        .Build<SharedColorTriangle>(std::move(info));
+    auto color = device.CreateBuffer<float4>("shared draw color", 1, EBufferUsageFlags::NONE);
+    std::array<float4, 1> data{float4(0.25f, 0.5f, 0.75f, 1.f)};
     auto                texture  = device.CreateTexture(Extent2D(7, 5), PF_R8G8B8A8_UNORM, ETextureUsageFlags::COLOR_ATTACHMENT | ETextureUsageFlags::TRANSFER_SRC);
     CommandList         commands;
+    commands.CopyFrom(Bytes(data), color->GetView());
     const auto          timestamp = commands.BeginTimestampQuery("draw timestamp");
     const auto          occlusion = commands.BeginOcclusionQuery("draw occlusion");
     Array<MeshDrawData> meshes;
     meshes.emplace_back().EmplaceDraw(3, 0, 0);
-    commands.Gfx(pipeline).Draw(Rect2D(0, 0, 7, 5), std::move(meshes), ColorAttachment{.target = texture.Get()});
+    commands.Gfx(pipeline, color->GetView())
+        .Draw(Rect2D(0, 0, 7, 5), std::move(meshes), ColorAttachment{.target = texture.Get()});
     commands.EndOcclusionQuery(occlusion);
     commands.EndTimestampQuery(timestamp);
     auto read = commands.Readback(texture->GetView());
@@ -362,10 +384,10 @@ void Raster() {
         CommandList      task_commands;
         DrawBatch        task_batch;
         task_batch.Emplace<Triangle>(task_pipeline.handle).RegisterMeshDispatch(DispatchMeshData::Dispatch({1, 1, 1}));
-        task_commands.Gfx("amplification shader", Rect2D(0, 0, 7, 5), ColorAttachment{.target = texture.Get()}).AcceptDrawBatch(std::move(task_batch)).Dispatch();
+        task_commands.Gfx("task shader", Rect2D(0, 0, 7, 5), ColorAttachment{.target = texture.Get()}).AcceptDrawBatch(std::move(task_batch)).Dispatch();
         auto task_read = task_commands.Readback(texture->GetView());
         Submit(task_commands);
-        Require(std::memcmp(Result(task_read).Bytes().data(), pixels.Bytes().data(), pixels.ByteSize()) == 0, "Amplification shader payload dispatch mismatch");
+        Require(std::memcmp(Result(task_read).Bytes().data(), pixels.Bytes().data(), pixels.ByteSize()) == 0, "Task shader payload dispatch mismatch");
     }
     GfxPsoCreateInfo      offset_info(RHIRasterizeInfo::Preset<Rast::CULL_NONE>(), VertexStream{}, {RHIColorAttachmentInfo::Preset<>(PF_R8G8B8A8_UNORM)});
     auto                  offset_pipeline = ShaderManager::Get().Raster().Vertex("test/D3D12Backend.hlsl", "OffsetVertexMain").Pixel("test/D3D12Backend.hlsl", "PixelMain").Build<DrawOffsets>(std::move(offset_info));
@@ -441,6 +463,7 @@ void Raytracing() {
     instance.geom        = geometry.Get();
     instance.transform   = Matrix3x4f(float4{1, 0, 0, 0}, float4{0, 1, 0, 0}, float4{0, 0, 1, 0});
     auto        pipeline = ShaderManager::Get().Compute<RayCompute>("test/D3D12Backend.hlsl", "RayMain");
+    auto        indexed  = Moer::Render::Testing::CreateIndexedRayQuery();
     auto        output   = device.CreateBuffer<uint32>("ray hit", 1, EBufferUsageFlags::UNORDERED_ACCESS);
     CommandList commands;
     commands.CopyFrom(Bytes(data), vertices->GetView());
@@ -461,7 +484,13 @@ void Raytracing() {
     auto miss = update.Readback(output->GetView());
     update.Compute(pipeline, output, old_tlas).Dispatch(1);
     auto old_hit = update.Readback(output->GetView());
+    update.Compute(indexed, output, scene->GetTlas(), scene->GetPrevTlas()).Dispatch(1);
+    auto history = update.Readback(output->GetView());
+    update.Compute(indexed, output, scene->GetPrevTlas(), scene->GetTlas()).Dispatch(1);
+    auto reversed = update.Readback(output->GetView());
     Submit(update);
+    Require(Result(history).ReadValue<uint32>() == 2 && Result(reversed).ReadValue<uint32>() == 1,
+            "Automatic TLAS indices were aliased or reused after the arguments changed");
     Require(Result(miss).ReadValue<uint32>() == 0 && Result(old_hit).ReadValue<uint32>() == 1, "TLAS history or instance transform update mismatch");
     for (auto& vertex : data)
         vertex.x += 20;
@@ -603,8 +632,15 @@ int main() {
         RenderDevice::Init(DeviceInitInfo{.rhi_type = ERHIType::D3D12, .name = "D3D12BackendTest"});
         Transfers();
         Compute();
+        Moer::Render::Testing::CheckAutomaticBindlessReadback();
+        Moer::Render::Testing::CheckIndexedGraphicsReadback();
+        Moer::Render::Testing::CheckIndexedWrites();
+        Moer::Render::Testing::CheckIndexedFormats();
+        Moer::Render::Testing::CheckIndexedUniform();
+        Moer::Render::Testing::CheckIndexedSlices();
         SubresourcesAndClears();
         Raster();
+        Moer::Render::Testing::CheckTessellationGeometryReadback();
         Multiview();
         Raytracing();
         IndirectAndRecovery();

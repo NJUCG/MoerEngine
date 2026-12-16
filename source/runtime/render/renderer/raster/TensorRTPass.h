@@ -831,7 +831,7 @@ public:
 
     */
 
-    TextureWithHandle Process(RasterContext& context, const RasterConfig& ui_config, const AoFrameResources& frame) {
+    RasterTexture Process(RasterContext& context, const RasterConfig& ui_config, const AoFrameResources& frame) {
         assert(ui_config.ai_is_cuda_enabled);
         if (!context.cmd_list.IsEmpty()) {
             throw std::logic_error("TensorRT requires a submitted compiled graphics prefix");
@@ -845,7 +845,7 @@ public:
             RecreateResource(
                 context,
                 ao,
-                context.textures.depth_linear_sampler.tex->CastToTextureRef(),
+                context.textures.depth->CastToTextureRef(),
                 context.textures.lighting_output.tex,
                 motion,
                 previous_ao

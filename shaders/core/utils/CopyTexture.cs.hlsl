@@ -1,8 +1,9 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include <shared/utils/MoerMath.hlsli>
 
-[[vk::binding(0, 0)]] Texture2D src_color : register(t0);
-[[vk::binding(1, 0)]] SamplerState spl : register(s0);
-[[vk::binding(2, 0), vk::image_format("rgba16f")]] RWTexture2D<float4> dst_color : register(u1);
+Texture2D src_color;
+SamplerState spl;
+MOER_IMAGE_FORMAT("rgba16f") RWTexture2D<float4> dst_color;
 
 [numthreads(256, 1, 1)] void main(uint2 gid
                                   : SV_GroupID, uint tid

@@ -4,7 +4,7 @@
 
 #include "core/common/Bindless.hlsl"
 #include "core/common/Common.hlsl"
-BINDLESS_BINDINGS(3, 2, 4, 5)
+DECLARE_BINDLESS_RESOURCES()
 #include "shared/Geometry.h"
 #include "shared/raster/ShaderParameters.h"
 #include "shared/scene/SharedSceneStruct.h"
@@ -12,7 +12,8 @@ BINDLESS_BINDINGS(3, 2, 4, 5)
 #include "materials/Material.hlsli"
 #include "pipelines/raster/deferred/geometry/GeometryPassCommon.hlsli"
 
-DEFINE_SHADER_CONSTANT(Moer::GeometryPassBindlessParam, param)
+DEFINE_SHADER_CONSTANT(Moer::GeometryPassParam, param)
+StructuredBuffer<Moer::GMaterial> material_buf;
 
 float SampleMaterialAlpha(Moer::GMaterial mat, float2 uv_in_map) {
     const int albedo_map_hdl = int(mat.albedo_map_hdl);
@@ -27,9 +28,8 @@ void DiscardByAlphaTest(uint material_id, float2 uv_in_map) {
         return;
     }
     
-    ArrayBuffer material_buf = ArrayBuffer(moer_constants.param.material_buf_hdl);
 
-    Moer::GMaterial mat = material_buf.Load<Moer::GMaterial>(material_id);
+    Moer::GMaterial mat = material_buf[material_id];
 
     // 是否需要discard该像素（AlphaMode为BLEND或MASK时，需要进行discard）
     if (mat.alpha_mode == Moer::EAlphaMode::Mask) {
@@ -103,8 +103,7 @@ PsOutput main(VsOutput input) : SV_TARGET {
         return output;
     }
 
-    ArrayBuffer material_buf = ArrayBuffer(moer_constants.param.material_buf_hdl);
-    Moer::GMaterial mat = material_buf.Load<Moer::GMaterial>(input.material_id);
+    Moer::GMaterial mat = material_buf[input.material_id];
 
     float3 base_color = SampleTextureAndApplyFactor(
         mat.albedo_map_hdl,

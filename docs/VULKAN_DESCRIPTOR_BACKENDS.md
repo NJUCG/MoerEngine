@@ -4,7 +4,7 @@
 
 Pass 只声明 shader 参数并传入资源。set、binding、数组下标仍然是 shader 接口的一部分，选择原生存储方式属于 Vulkan RHI。设备支持某个扩展，并不意味着每个 pipeline 都必须使用它。
 
-GPU 执行晚于 CPU 录制。每次 draw/dispatch 使用的描述符、索引表和资源都必须活到使用结束；分配方式改变不能取消这条约束。传统 sets 把描述符存储交给驱动，buffer/heap 把字节存储交给引擎，完成条件仍由已有提交系统提供。
+GPU 执行晚于 CPU 录制。每次 draw/dispatch 使用的描述符、索引参数和资源都必须活到使用结束；分配方式改变不能取消这条约束。传统 sets 把描述符存储交给驱动，buffer/heap 把字节存储交给引擎，完成条件仍由已有提交系统提供。
 
 ## 设备能力与 pipeline 策略
 
@@ -32,7 +32,7 @@ Push descriptors 只负责少量显式 UB 绑定的临时描述符存储，将�
 
 Sets 和 Buffer 共用按 set 编号升序的绑定过程，统一处理 UB push、普通 sets 与 descriptor buffer offsets。布局切换时，低编号 set 的重新绑定可能使高编号 set 失效，因此不能先绑定全部 buffer sets，再回头推送低编号 UB set。
 
-Heap 路径通过 `VkShaderDescriptorSetAndBindingMappingInfoEXT` 保留现有 SPIR-V 的 set/binding 接口，原生 pipeline 不创建 `VkPipelineLayout`。Push data 包含用户常量、bindless 索引表地址和资源表字节偏移。启用 robust buffer access 时仍编码 buffer descriptor，保留范围语义；只有未启用该保证时，单个普通 buffer 才可以使用 push address 映射。
+Heap 路径通过 `VkShaderDescriptorSetAndBindingMappingInfoEXT` 保留现有 SPIR-V 的 set/binding 接口，原生 pipeline 不创建 `VkPipelineLayout`。Push data 包含用户常量和资源表字节偏移。启用 robust buffer access 时仍编码 buffer descriptor，保留范围语义；只有未启用该保证时，单个普通 buffer 才可以使用 push address 映射。
 
 Push descriptors 直接更新一个传统 set 的绑定状态；push data 提供 heap shader 的立即数据。两者不是同一操作。Heap 与非 heap pipeline 可以在同一命令录制中使用，每次绑定重新建立需要的原生状态，不依赖另一种路径留下的状态。
 
@@ -44,19 +44,21 @@ Push descriptors 直接更新一个传统 set 的绑定状态；push data 提供
 | `VulkanDescriptorHeap` | 设备级描述符编码缓存及所选后端的 GPU 存储；sets 模式不创建描述符字节存储 |
 | 提交的 descriptor lease | 普通参数的不可变字节区间；录制合流后 flush，GPU 完成或全部录制被丢弃后回收 |
 | `VulkanCommandList` | 传统临时 descriptor pools 和 texel buffer views；已有 command context 完成并允许重新 Begin 时释放 |
-| `VulkanBindlessArray` | 索引表、持久化描述符及资源成员；沿用原有更新提交与 slot retirement 规则 |
+| `VulkanBindlessTables` | 设备级 storage buffer、采样图像和采样器表，持有兼容的原生 sets 及其 layout |
+| `DirectBindlessArray` | 手动注册的视图及注册次数。录制的命令独立保留使用时的成员快照 |
+| `VulkanAutomaticDescriptors` | 持有共享视图以及本次提交专用的 Set 8～12 描述符页 |
 
-Buffer 模式保留原有瞬态存储和 bindless 描述符 buffers；绑定偏移、sampler set 大小均查询原生 layout，不能用描述符数量推断驱动是否添加 padding。
+Buffer 模式将持久表和瞬态分配放在同一个 descriptor buffer 中。表大小与绑定偏移取自原生 layout，计入驱动填充。持久槽位可能与 GPU 正在读取的相邻槽位共享一个非一致内存原子，因此描述符存储要求 host-coherent 内存，写入新槽位不必刷新相邻字节。
 
-Heap 模式使用一块 resource heap 和一块 sampler heap，预留驱动要求的 reserved range。Resource heap 按设备上限缩减，最多使用 64 MiB 的应用空间。Bindless 持久表和提交临时区间使用同一个已有分配器，但 lease 的结束条件不同：前者随 bindless array 生命周期结束，后者随提交完成。驱动 reserved range 不交给应用分配器。
+Heap 模式使用一块 resource heap 和一块 sampler heap，预留驱动要求的 reserved range。Resource heap 按设备上限缩减，最多使用 64 MiB 的应用空间。Bindless 持久表和提交临时区间使用同一个已有分配器，但 lease 的结束条件不同：前者随设备结束，后者随提交完成。驱动 reserved range 不交给应用分配器。
 
 普通参数写入独占的新范围，不覆盖仍被 GPU 使用的数据。CPU 编码缓存仍由资源持有，slot 编号不是 shader 下标，也不是 GPU 地址。原生编码成功、缓存发布成功之后才把 slot 视为有效；失败时回收未发布的 slot。
 
-传统 bindless sets 使用 update-after-bind。CPU 只写新分配且尚未由索引表发布的物理 slot；旧 slot 继续受原有 retirement 约束。GPU 索引表更新独立于描述符字节上传：sets 模式没有字节上传，但仍必须提交索引更新。
+传统 bindless sets 使用 update-after-bind。Set 5 和 6 各容纳 8192 个描述符，0 号保留。单个注册集合仍按创建时的容量限制不同视图的总数，同一视图在不同集合或自动绑定中共享物理槽位。Set 7 按 sampler 参数直接编号。CPU 只写尚未发布的新槽位，最后一个注册、录制快照和自动绑定的提交引用全部释放后才能复用。切换回兼容 sets 时索引不变。
 
 ## 当前选择的代价
 
-为了让同一 bindless array 同时服务现代路径和传统回退，每个 array 都维护一套持久化传统 sets。现代路径因此额外承担一份驱动描述符存储和相应更新。这里明确选择了直接可用的 fallback；尚未引入按首次使用延迟构建副本的额外状态和同步。
+设备为 Set 5～7 统一保留一套兼容的传统 sets。这样使用 heap 或 buffer 的管线回退时可以直接复用相同的索引。代价是多占一份驱动描述符存储，创建新槽位时还要写入兼容的 set。不同注册集合共用这套存储。
 
 CPU 描述符字节缓存和固定资源表容量继续保留。临时资源表采用[提交前批量预留、录制时本地游标](VULKAN_DESCRIPTOR_RESERVATION.md)，GPU 完成后的 lease 回收继续复用提交系统。Heap 不会消除所有 CPU 副本，也不意味着无需容量规划。普通 sets 的临时 pools 按 command context 回收，没有再加入全局 set 缓存或独立完成队列。每个 pool 记录剩余 set 数和各类型描述符数量，只有完整 layout 能容纳时才从中分配，不能根据本次活跃写入数量推断 pool 消耗。
 
@@ -83,7 +85,7 @@ python tools/descriptor_backends/run_matrix.py --validation-layer-dir build/desc
 
 GPU 测试对同一工作负载切换 auto/heap/buffer/sets、开启/关闭 push descriptors、串行/并行录制。每项包含 1,536 次 dispatch、8 批提交、每 4 批一次 GPU 完成等待，检查每个输出值；覆盖 UBO、普通 storage/texel buffer、bindless buffer/image/sampler、真实深度纹理、40 元素数组、binding/set 空洞、模式切换及分配器复用。纯 UB set 与 UB/SSBO 混合 set 在同一命令缓冲区中交替使用，检查只有前者按能力启用 push，并验证包含更高编号 buffer sets 的布局切换。设备允许 256 B push constants 时还覆盖大常量 pipeline；本机 256 B heap push data 限制使它回退到传统 sets，并验证同一 bindless array 可继续访问。
 
-CPU 合约检查能力缺失、push 独立性、pipeline 接口限制，以及原有分配器的并发、回滚和回收；完整 Heap 布局超限后的回退由 GPU 测试覆盖。Push constant 反射保留完整声明范围，同时只上传活跃参数；shader cache 格式版本已升级，旧反射缓存会重建。Shader constants 合约也编译实际的 BilateralFilterDenoiser，避免它遗留的常量声明漏掉 bindless 索引表地址；该遗漏曾使本机 DXC 在冷编译时崩溃。
+CPU 合约检查能力缺失、push 独立性、pipeline 接口限制，以及原有分配器的并发、回滚和回收；完整 Heap 布局超限后的回退由 GPU 测试覆盖。Push constant 反射保留完整声明范围，同时只上传活跃参数；shader cache 格式版本已升级，旧反射缓存会重建。Shader constants 合约检查手动句柄不会挤占用户常量空间。混合绑定测试对比两条路径在 GPU 收到的实际索引，并校验同一纹理切换 sampler 后的结果。
 
 集成验证同时统一了采样深度图的描述符 layout 与资源屏障规则，并显式声明 Hi-Z、光追后处理和环境图拷贝 storage images 的实际格式。这些约束在三种后端上都成立，不能依赖某一路径恰好容忍不一致。
 

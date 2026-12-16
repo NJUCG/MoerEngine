@@ -1,6 +1,7 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "core/common/Common.hlsl"
 
-[[vk::push_constant]] ConstantBuffer<CameraData> camera_data : register(b0);
+MOER_PUSH_CONSTANT ConstantBuffer<CameraData> camera_data;
 
 StructuredBuffer<InstanceData> instance_data_buffer;
 

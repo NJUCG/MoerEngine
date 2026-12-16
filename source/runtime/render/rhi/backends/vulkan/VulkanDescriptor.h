@@ -22,9 +22,6 @@ class BufferView;
 struct TextureView;
 struct Sampler;
 
-// Byte offset of the image table after the shared sampler table.
-uint64 GetBindlessTextureDescriptorOffset(const VulkanDevice& device);
-
 // Non-owning location in the CPU cache. The resource must outlive every copy.
 struct VulkanCachedDescriptor {
     VkDescriptorType type       = VK_DESCRIPTOR_TYPE_MAX_ENUM;
@@ -63,12 +60,6 @@ public:
         return sampler_heap_binding;
     }
     RENDER_API uint64 GetStorageAlignment() const;
-    uint64 GetBindlessSamplerSetSize() const {
-        return bindless_sampler_set_size;
-    }
-    uint64 GetBindlessSamplerBindingOffset() const {
-        return bindless_sampler_binding_offset;
-    }
 
     // Resource objects retain slot indices for release. Cache byte offsets
     // stay internal; GPU destination offsets are supplied only when copying.
@@ -90,9 +81,6 @@ public:
     void FreeImageDescriptorSlot(uint32 slot_index);
     void FreeAccelerationStructureDescriptorSlot(uint32 slot_index);
 
-    // Copy one cached descriptor to bindless update data or to a reserved GPU
-    // descriptor-buffer range. The owning resource must remain alive.
-    void CopyDescriptorToMemory(VulkanCachedDescriptor descriptor, std::span<byte> destination);
     void CopyDescriptorToBuffer(VulkanCachedDescriptor descriptor, uint64 destination_byte_offset);
 
     // Creation reserves no storage. Flush after recorders join; recycle only
@@ -124,7 +112,6 @@ private:
     };
 
     void InitializeSamplerDescriptors();
-    void InitializeSamplerSetLayout();
     void CreateNativeHeaps();
     void CreateDescriptorBuffer();
     void MapDescriptorBuffer();
@@ -142,8 +129,6 @@ private:
     Array<VkDescriptorType> image_descriptor_types;
     DescriptorCache         acceleration_structure_cache;
     Array<byte>             sampler_descriptors;
-    uint64                        bindless_sampler_set_size       = 0;
-    uint64                        bindless_sampler_binding_offset = 0;
     std::mutex              cache_mutex;
     std::unique_ptr<VulkanBuffer> sampler_heap;
     VkBindHeapInfoEXT             resource_heap_binding{VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT};

@@ -22,7 +22,7 @@ GaussianShadowPass::GaussianShadowPass(RasterContext& context) :
     GaussianShadowPass(
         context.manager,
         context.bdls,
-        context.textures.depth_linear_sampler.tex->GetFormat()
+        context.textures.depth->GetFormat()
     ) {}
 GaussianShadowPass::GaussianShadowPass(
     ShaderManager&   manager,
@@ -142,7 +142,7 @@ GaussianShadowPass::RecordParameters GaussianShadowPass::Prepare(
                     m_bindless->UnbindTexture(m_mesh_handles[i]);
                 m_mesh_maps[i] = source;
                 m_mesh_handles[i] =
-                    m_bindless->AllocateTexture(source->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
+                    m_bindless->AllocateSampledTexture(source->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
             }
             data.mesh_maps[i] = m_mesh_handles[i];
         }
@@ -170,18 +170,18 @@ void GaussianShadowPass::EnsureResources(RasterContext& context, const RasterCon
                             TextureRef(context.device.CreateCubeMap(
                                 "Gaussian point shadow",
                                 Extent2D(uint32(config.shadow_csm_sm_size), uint32(config.shadow_csm_sm_size)),
-                                context.textures.depth_linear_sampler.tex->GetFormat(),
+                                context.textures.depth->GetFormat(),
                                 usage
                             )) :
                             context.device.CreateTexture(
                                 "Gaussian cascade shadow",
                                 Extent3D(uint32(config.shadow_csm_sm_size), uint32(config.shadow_csm_sm_size), 1),
-                                context.textures.depth_linear_sampler.tex->GetFormat(),
+                                context.textures.depth->GetFormat(),
                                 usage
                             );
             InitializeGraphicsTexture(m_maps[i]);
             m_handles[i] =
-                m_bindless->AllocateTexture(m_maps[i]->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
+                m_bindless->AllocateSampledTexture(m_maps[i]->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
         }
     }
     m_cube = cube;

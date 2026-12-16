@@ -25,7 +25,7 @@ class BindlessConstants : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(BindlessConstants);
     DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(uint32, index);
+    DEFINE_SHADER_CONSTANT(uint2, index);
     DEFINE_SHADER_CONSTANT(float, scale);
     DEFINE_SHADER_ARGS(bdls, index, scale);
 };
@@ -56,9 +56,11 @@ public:
 class BilateralConstants : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(BilateralConstants);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(BilateralFilterDenoiserPipelineBindlessParam, param);
-    DEFINE_SHADER_ARGS(bdls, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(source_tex);
+    DEFINE_SHADER_SAMPLER(source_sampler);
+    DEFINE_SHADER_CONSTANT(BilateralFilterDenoiserPipelineParam, param);
+    DEFINE_SHADER_ARGS(source_tex, source_sampler, param);
 };
 class MixedConstants : public ComputePipeline {
 public:
@@ -182,7 +184,6 @@ ShaderCompilerInput MakeInput(EShaderType stage, const char* entry, EShaderPlatf
     const auto info = MakeInfo();
     input.environment.SetDefine("MOER_PC_LAYOUT_VERSION", uint32(1));
     const auto& metadata = info.argument_metadata;
-    input.environment.SetDefine("MOER_PC_BYTE_SIZE", metadata.GetConstantByteSize());
     for (const auto& argument : metadata.GetConstantLayouts()) {
         const auto name = metadata.GetArguments()[argument.argument_index].name;
         input.environment.SetDefine("MOER_PC_OFFSET_" + std::string(name), argument.byte_offset);
@@ -275,62 +276,50 @@ void CheckReflection(EShaderPlatform platform) {
 
 ShaderCompilerOutput CompileBindlessTest(
     const PipelineArgumentMetadata& metadata, EShaderPlatform platform,
-    EShaderType stage, const char* entry, bool single = false, bool address_only = false,
-    const char* source = "test/ShaderBindlessAddress.hlsl"
+    EShaderType stage, const char* entry, bool single = false, bool without_constants = false,
+    const char* source = "test/ShaderBindlessConstants.hlsl",
+    ShaderBindingMode mode = ShaderBindingMode::Ordinary
 ) {
     ShaderCompilerInput input{};
     input.target_info = {stage, platform};
     input.entry_point = entry;
     input.relative_source_file_path = source;
+    input.environment.binding_mode = mode;
     input.shader_name = entry;
-    input.environment.SetDefine("MOER_PC_BYTE_SIZE", metadata.GetConstantByteSize());
     input.environment.SetDefine("MOER_TEST_SINGLE_CONSTANT", uint32(single));
-    input.environment.SetDefine("MOER_TEST_ADDRESS_ONLY", uint32(address_only));
+    input.environment.SetDefine("MOER_TEST_NO_CONSTANTS", uint32(without_constants));
     for (const auto& layout : metadata.GetConstantLayouts()) {
         const auto name = metadata.GetArguments()[layout.argument_index].name;
         input.environment.SetDefine("MOER_PC_OFFSET_" + std::string(name), layout.byte_offset);
     }
     auto output = ShaderCompiler::Compile(std::move(input));
     for (const auto& error : output.errors) std::cerr << error << '\n';
-    Require(output.b_succeeded, "Bindless address shader failed to compile");
+    Require(output.b_succeeded, "Bindless shader failed to compile");
     return output;
 }
 
-void CheckBindlessAddress(EShaderPlatform platform) {
+void CheckBindlessConstants(EShaderPlatform platform) {
     const bool vulkan = platform == SP_VULKAN_SM6;
-    const auto check = [&](const PipelineArgumentMetadata& metadata, bool single, bool address_only) {
-        auto output = CompileBindlessTest(metadata, platform, ST_COMPUTE, "ComputeMain", single, address_only);
+    const auto check = [&](const PipelineArgumentMetadata& metadata, bool single, bool without_constants) {
+        auto output = CompileBindlessTest(metadata, platform, ST_COMPUTE, "ComputeMain", single, without_constants);
         const auto* bindings = output.parameter_map.reflect_map.at(std::string(ReflectParamInfo::bdls_name))
             .GetSpirvReflection().TryGetBindlessArray();
         Require(bindings && bindings->buffer && bindings->image && bindings->sampler,
                 "Bindless descriptor arrays disappeared");
         Require(bindings->buffer->binding == (vulkan ? 0 : 1), "Wrong buffer descriptor binding");
+        Require(bindings->buffer->set == 5 && bindings->image->set == 6 && bindings->sampler->set == 7,
+                "Bindless resources must stay above the stage descriptor sets");
+        const auto* result = output.parameter_map.reflect_map.at("result").GetSpirvReflection().TryGetResource();
+        Require(result && result->set == 0, "Compute output must use the default set");
         Require(bindings->array.has_value() == !vulkan, "Vulkan retained the index-table descriptor");
-        Require(bindings->index_table_address.has_value() == vulkan, "Wrong index-table access mechanism");
-        const uint32       user_size  = metadata.GetConstantByteSize();
-        const uint32       total_size = ((user_size + 7u) & ~7u) + 8u;
+        const uint32 user_size = metadata.GetConstantByteSize();
         PipelineShaderInfo info{
             .shaders = {{.name = "bindless", .shader_type = ST_COMPUTE, .shader_param_map = &output.parameter_map}},
             .argument_metadata = metadata
         };
-        Require(ValidatePipelineConstants(info, total_size) == user_size, "Address leaked into user upload");
-        if (!vulkan) return;
-        Require(bindings->index_table_address->offset == total_size - 8 &&
-                bindings->index_table_address->size == 8, "Address alignment or size is wrong");
-        RequireRejected([&] { ValidatePipelineConstants(info, total_size - 1); });
-        auto wrong = output.parameter_map;
-        auto& address = std::get<ReflectParamInfo::BindlessArray>(
-            wrong.reflect_map.at(std::string(ReflectParamInfo::bdls_name)).GetSpirvReflection().data
-        ).index_table_address.value();
-        info.shaders.push_back({.name = "wrong-stage", .shader_type = ST_FRAGMENT, .shader_param_map = &wrong});
-        address.offset += 8;
-        RequireRejected([&] { ValidatePipelineConstants(info, 256); });
-        address.offset -= 8;
-        address.size = 4;
-        RequireRejected([&] { ValidatePipelineConstants(info, 256); });
-        info.shaders.pop_back();
-        info.argument_metadata = NoConstants::GetArgumentMetadata();
-        RequireRejected([&] { ValidatePipelineConstants(info, 256); });
+        Require(ValidatePipelineConstants(info, user_size) == user_size, "Bindless consumed extra constant bytes");
+        if (user_size)
+            RequireRejected([&] { ValidatePipelineConstants(info, user_size - 1); });
     };
     check(BindlessOnly::GetArgumentMetadata(), false, true);
     check(BindlessSingleConstant::GetArgumentMetadata(), true, false);
@@ -344,28 +333,22 @@ void CheckBindlessAddress(EShaderPlatform platform) {
                     {.name = "ps", .shader_type = ST_FRAGMENT, .shader_param_map = &ps.parameter_map}},
         .argument_metadata = metadata
     };
-    Require(ValidatePipelineConstants(graphics, 16) == 8, "Graphics address layout disagrees across stages");
+    Require(ValidatePipelineConstants(graphics, metadata.GetConstantByteSize()) == 12, "Graphics constant layout disagrees across stages");
     auto unused = CompileBindlessTest(metadata, platform, ST_COMPUTE, "NoBindlessMain");
     graphics.shaders = {{.name = "unused", .shader_type = ST_COMPUTE, .shader_param_map = &unused.parameter_map}};
-    Require(ValidatePipelineConstants(graphics, 8) == 8, "Unused address consumed push constant capacity");
+    Require(ValidatePipelineConstants(graphics, metadata.GetConstantByteSize()) == 12, "Unused bindless tables consumed push constant capacity");
     if (vulkan) {
         const auto only_metadata = BindlessOnly::GetArgumentMetadata();
-        auto index_only = CompileBindlessTest(only_metadata, platform, ST_COMPUTE, "IndexOnlyMain", false, true);
-        const auto& bindings = *index_only.parameter_map.reflect_map.at(std::string(ReflectParamInfo::bdls_name))
+        const auto ray = CompileBindlessTest(
+            only_metadata, platform, ST_COMPUTE, "AccelerationStructureMain", false, true
+        );
+        const auto* ray_tables = ray.parameter_map.reflect_map.at(std::string(ReflectParamInfo::bdls_name))
             .GetSpirvReflection().TryGetBindlessArray();
-        // DXC preserves declared interfaces; unused tables may remain in reflection.
-        const auto inactive = [](const std::optional<ReflectParamInfo::Bindless>& binding) {
-            return !binding || !binding->custom_flag.active;
-        };
-        Require(bindings.index_table_address && bindings.index_table_address->custom_flag.active &&
-                !bindings.array && inactive(bindings.buffer) && inactive(bindings.image) &&
-                inactive(bindings.sampler) && inactive(bindings.acceleration_structure),
-                "Index-only reads activate descriptor tables");
-        PipelineShaderInfo info{
-            .shaders = {{.name = "index-only", .shader_type = ST_COMPUTE, .shader_param_map = &index_only.parameter_map}},
-            .argument_metadata = only_metadata
-        };
-        Require(ValidatePipelineConstants(info, 8) == 0, "Address-only upload requires user constant data");
+        Require(ray_tables && ray_tables->acceleration_structure &&
+                ray_tables->acceleration_structure->custom_flag.active &&
+                ray_tables->acceleration_structure->set == 8 && ray_tables->acceleration_structure->binding == 0,
+                "The bindless acceleration structure must use set 8, binding 0");
+
     }
 
     auto lighting_metadata = LightingConstants::GetArgumentMetadata();
@@ -379,15 +362,29 @@ void CheckBindlessAddress(EShaderPlatform platform) {
     };
     Require(ValidatePipelineConstants(lighting_info, 128) == lighting_metadata.GetConstantByteSize(),
             "Lighting pipeline's user constants changed");
+}
+
+void CheckBilateralResources(EShaderPlatform platform) {
     const auto bilateral_metadata = BilateralConstants::GetArgumentMetadata();
-    const auto bilateral = CompileBindlessTest(
-        bilateral_metadata, platform, ST_FRAGMENT, "main", false, false,
-        "pipelines/postprocess/denoise/BilateralFilterDenoiser.hlsl"
-    );
-    const auto* bilateral_bindings = bilateral.parameter_map.reflect_map.at(std::string(ReflectParamInfo::bdls_name))
-        .GetSpirvReflection().TryGetBindlessArray();
-    Require(bilateral_bindings && (!vulkan || bilateral_bindings->index_table_address),
-            "Bilateral filter lost its bindless index-table address");
+    for (auto mode : {ShaderBindingMode::Ordinary, ShaderBindingMode::AutomaticBindless}) {
+        if (platform == SP_METAL_MSL && mode == ShaderBindingMode::AutomaticBindless)
+            continue;
+        const auto bilateral = CompileBindlessTest(
+            bilateral_metadata, platform, ST_FRAGMENT, "main", false, false,
+            "pipelines/postprocess/denoise/BilateralFilterDenoiser.hlsl", mode
+        );
+        const auto& map = bilateral.parameter_map;
+        Require(!map.reflect_map.contains(std::string(ReflectParamInfo::bdls_name)),
+                "Bilateral filter still requires a manual descriptor table");
+        if (mode == ShaderBindingMode::Ordinary) {
+            Require(map.reflect_map.contains("source_tex") && map.reflect_map.contains("source_sampler"),
+                    "Bilateral filter lost its named resources");
+        } else {
+            Require(map.resource_indices.size() == 2 && map.resource_indices[0].name == "source_tex" &&
+                    map.resource_indices[1].name == "source_sampler",
+                    "Bilateral filter indices do not match the declared texture and sampler");
+        }
+    }
 }
 
 void CheckLightSamplingRanges() {
@@ -421,10 +418,15 @@ int main() {
         CheckLightSamplingRanges();
         CheckMetadataOwnership();
         CheckReflection(SP_VULKAN_SM6);
-        CheckBindlessAddress(SP_VULKAN_SM6);
+        CheckBindlessConstants(SP_VULKAN_SM6);
+        CheckBilateralResources(SP_VULKAN_SM6);
+#if defined(_WIN32)
+        CheckBilateralResources(SP_WIN_D3D_SM6);
+#endif
 #if defined(__APPLE__)
         CheckReflection(SP_METAL_MSL);
-        CheckBindlessAddress(SP_METAL_MSL);
+        CheckBindlessConstants(SP_METAL_MSL);
+        CheckBilateralResources(SP_METAL_MSL);
 #endif
         std::cout << "Shader constant packing, reflection and validation: success\n";
     } catch (const std::exception& error) {

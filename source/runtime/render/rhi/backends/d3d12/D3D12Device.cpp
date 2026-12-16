@@ -78,6 +78,7 @@ D3D12Device::D3D12Device(D3D12RHIConfig config) :
     const D3D12MA::ALLOCATOR_DESC allocator_info{.pDevice = ctx.device.Get(), .pAdapter = ctx.adapter.Get()};
     DX_CHECK_HRESULT(D3D12MA::CreateAllocator(&allocator_info, &ctx.allocator));
     ctx.views     = std::make_unique<DescriptorHeap>(ctx.device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1000000, true);
+    ctx.views->Allocate(1); // Zero is the invalid manual handle.
     ctx.cpu_views = std::make_unique<DescriptorHeap>(ctx.device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8192, false);
     ctx.samplers  = std::make_unique<DescriptorHeap>(ctx.device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, true);
     ctx.rtvs      = std::make_unique<DescriptorHeap>(ctx.device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8192, false);
@@ -124,7 +125,7 @@ TextureRef D3D12Device::CreateTexture(std::string_view name, const TextureInfo& 
     return owner;
 }
 BindlessArrayRef D3D12Device::CreateBindlessArray(uint32 count) {
-    return MoerNew(Bindless)(count);
+    return MoerNew(DirectBindlessArray)(*native, count);
 }
 RaytracingGeometryRef D3D12Device::CreateRaytracingGeometry(const RaytracingGeometryInfo& info) {
     if (!native->raytracing)
@@ -208,6 +209,6 @@ BufferRef DeviceContext::Buffer(uint64 size, EBufferUsageFlags usage, D3D12_HEAP
     return MoerNew(GpuBuffer)(*this, BufferInfo{size, 1, usage}, heap);
 }
 uint32 DeviceContext::SamplerIndex(Sampler sampler) const {
-    return uint32(sampler.filter) + SF_Num * (uint32(sampler.address_mode) + SAM_Num * uint32(sampler.compare_function));
+    return Moer::Render::SamplerIndex(sampler);
 }
 } // namespace Moer::Render::D3D12

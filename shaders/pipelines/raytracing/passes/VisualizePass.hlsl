@@ -1,21 +1,22 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include <shared/ShaderParameters.h>
 
 #include <pipelines/raytracing/lighting/lib/restir/GridCommon.hlsli>
 #include <core/math/Math.hlsli>
 #include <shared/utils/Packing.h>
 
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::VisualizeParams> param;
-[[vk::binding(1, 0)]] Texture2D<float3> direct_lighting : register(t0);
-[[vk::binding(2, 0)]] Texture2D<float4> diffuse_lighting : register(t1);
-[[vk::binding(3, 0)]] Texture2D<float4> specular_lighting : register(t2);
-[[vk::binding(4, 0)]] Texture2D<float> view_depth : register(t3);
-[[vk::binding(5, 0)]] Texture2D<float> clip_depth : register(t4);
-[[vk::binding(6, 0)]] Texture2D<float4> emission : register(t5);
-[[vk::binding(7, 0)]] Texture2D<uint> normal : register(t6);
-[[vk::binding(8, 0)]] Texture2D<uint> specular_roughness : register(t7);
-[[vk::binding(9, 0)]] Texture2D<float4> motion : register(t8);
-[[vk::binding(10, 0)]] Texture2D<float4> normal_roughness : register(t9);
-[[vk::binding(11, 0), vk::image_format("rgba8")]] RWTexture2D<float4> output : register(u0);
+ConstantBuffer<Moer::VisualizeParams> param;
+Texture2D<float3> direct_lighting;
+Texture2D<float4> diffuse_lighting;
+Texture2D<float4> specular_lighting;
+Texture2D<float> view_depth;
+Texture2D<float> clip_depth;
+Texture2D<float4> emission;
+Texture2D<uint> normal;
+Texture2D<uint> specular_roughness;
+Texture2D<float4> motion;
+Texture2D<float4> normal_roughness;
+MOER_IMAGE_FORMAT("rgba8") RWTexture2D<float4> output;
 
 static const float s_fp16_max = 65504.0f;
 

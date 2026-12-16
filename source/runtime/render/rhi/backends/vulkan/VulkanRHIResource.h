@@ -40,6 +40,7 @@ using VulkanBufferDescriptorCacheSlots =
 struct VulkanBufferAllocationInfo {
     VkBufferUsageFlags       vk_usage{0};
     VmaAllocationCreateFlags allocation_flags{0};
+    VkMemoryPropertyFlags    required_memory{0};
     VmaMemoryUsage           memory_usage{VMA_MEMORY_USAGE_AUTO};
     // Borrowed only during creation. Two or more distinct families use concurrent sharing.
     std::span<const uint32>   queue_family_indices{};

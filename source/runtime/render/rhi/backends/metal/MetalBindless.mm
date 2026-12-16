@@ -33,7 +33,7 @@ MetalBindlessArray::MetalBindlessArray(id<MTLDevice> device, uint32 capacity) :
     free_slots_.reserve(capacity);
 }
 
-uint32 MetalBindlessArray::AllocateTexture(const TextureView& view, Sampler sampler) {
+uint32 MetalBindlessArray::AllocateSampledTexture(const TextureView& view, Sampler sampler) {
     auto* texture = dynamic_cast<MetalTexture*>(view.GetTexture());
     if (texture == nullptr || view.format != texture->GetFormat() ||
         view.num_mips == 0 || view.mip_level + view.num_mips > texture->GetNumMips() ||
@@ -68,8 +68,8 @@ uint32 MetalBindlessArray::AllocateTexture(const TextureView& view, Sampler samp
     const uint64 generation = NextGeneration(slot);
     TextureRef reference(view.GetTexture());
     pending_.emplace_back(TextureUpdateInfo{
-        reference, sampler, view.format, index, index, view.mip_level, view.num_mips,
-        view.array_layer, view.num_array, generation, generation, 0, false
+        reference, sampler, view.format, index, view.mip_level, view.num_mips,
+        view.array_layer, view.num_array, generation, false
     });
     slot.texture = std::move(reference);
     slot.texture_view = native_view;
@@ -94,7 +94,7 @@ uint32 MetalBindlessArray::AllocateBuffer(BufferView view) {
     const uint64 generation = NextGeneration(slot);
     BufferRef reference(view.GetBuffer());
     pending_.emplace_back(BufferUpdateInfo{
-        reference, index, index, view.format, generation, generation, 0, false,
+        reference, index, generation, false,
         view.GetByteOffset()
     });
     slot.buffer = std::move(reference);
@@ -122,64 +122,62 @@ void MetalBindlessArray::Apply(const Array<UpdateCmd>& updates) {
     for (const UpdateCmd& update : updates) {
         std::visit([&](const auto& item) {
             using T = std::decay_t<decltype(item)>;
-            if constexpr (!std::is_same_v<T, InvalidUpdateInfo>) {
-                if (item.array_idx == 0 || item.array_idx >= capacity_) return;
-                AppliedSlot& applied = applied_slots_[item.array_idx];
-                if (applied.generation > item.array_generation) return;
-                if (item.free) {
-                    indices[item.array_idx] = 0;
-                    textures[item.array_idx] = 0;
-                    buffers[item.array_idx + 1] = 0;
-                    applied = AppliedSlot{};
-                    applied.generation = item.array_generation;
-                    Slot& slot = slots_[item.array_idx];
-                    if (slot.generation == item.array_generation && !slot.active &&
-                        slot.kind != Kind::Empty) {
-                        slot.texture = {};
-                        slot.texture_view = nil;
-                        slot.buffer = {};
-                        slot.kind = Kind::Empty;
-                        free_slots_.push_back(item.array_idx);
-                    }
-                } else if constexpr (std::is_same_v<T, TextureUpdateInfo>) {
-                    auto* texture = dynamic_cast<MetalTexture*>(item.texture.Get());
-                    if (texture == nullptr) Unsupported("a foreign bindless texture update");
-                    id<MTLTexture> native_view = texture->Native();
-                    if (item.mip_level != 0 || item.num_mips != texture->GetNumMips() ||
-                        item.array_layer != 0 || item.array_count != texture->GetNumArray()) {
-                        const bool cube = texture->GetDimension() == ETextureDimension::TEX_CUBE;
-                        const MTLTextureType type = cube && item.array_count == 6 ?
-                            MTLTextureTypeCube : item.array_count > 1 ?
-                            MTLTextureType2DArray : MTLTextureType2D;
-                        native_view = [texture->Native()
-                            newTextureViewWithPixelFormat:ToMetalFormat(item.format)
-                                              textureType:type
-                                                   levels:NSMakeRange(item.mip_level, item.num_mips)
-                                                   slices:NSMakeRange(item.array_layer, item.array_count)];
-                        if (native_view == nil) Unsupported("this bindless texture update view");
-                    }
-                    applied.texture = item.texture;
-                    applied.texture_view = native_view;
-                    applied.buffer = {};
-                    applied.generation = item.array_generation;
-                    const uint32 sampler_index  = SamplerIndex(item.sampler);
-                    textures[item.array_idx] = native_view.gpuResourceID._impl;
-                    buffers[item.array_idx + 1] = 0;
-                    indices[item.array_idx] = (item.array_idx << 8) | sampler_index;
-                } else {
-                    auto* buffer = dynamic_cast<MetalBuffer*>(item.buffer.Get());
-                    if (buffer == nullptr || item.byte_offset >= buffer->GetByteSize()) {
-                        Unsupported("this bindless buffer update");
-                    }
-                    applied.buffer = item.buffer;
-                    applied.texture = {};
-                    applied.texture_view = nil;
-                    applied.generation = item.array_generation;
-                    buffers[item.array_idx + 1] =
-                        buffer->Native().gpuAddress + item.byte_offset;
-                    textures[item.array_idx] = 0;
-                    indices[item.array_idx] = item.array_idx;
+            if (item.array_idx == 0 || item.array_idx >= capacity_) return;
+            AppliedSlot& applied = applied_slots_[item.array_idx];
+            if (applied.generation > item.array_generation) return;
+            if (item.free) {
+                indices[item.array_idx] = 0;
+                textures[item.array_idx] = 0;
+                buffers[item.array_idx + 1] = 0;
+                applied = AppliedSlot{};
+                applied.generation = item.array_generation;
+                Slot& slot = slots_[item.array_idx];
+                if (slot.generation == item.array_generation && !slot.active &&
+                    slot.kind != Kind::Empty) {
+                    slot.texture = {};
+                    slot.texture_view = nil;
+                    slot.buffer = {};
+                    slot.kind = Kind::Empty;
+                    free_slots_.push_back(item.array_idx);
                 }
+            } else if constexpr (std::is_same_v<T, TextureUpdateInfo>) {
+                auto* texture = dynamic_cast<MetalTexture*>(item.texture.Get());
+                if (texture == nullptr) Unsupported("a foreign bindless texture update");
+                id<MTLTexture> native_view = texture->Native();
+                if (item.mip_level != 0 || item.num_mips != texture->GetNumMips() ||
+                    item.array_layer != 0 || item.array_count != texture->GetNumArray()) {
+                    const bool cube = texture->GetDimension() == ETextureDimension::TEX_CUBE;
+                    const MTLTextureType type = cube && item.array_count == 6 ?
+                        MTLTextureTypeCube : item.array_count > 1 ?
+                        MTLTextureType2DArray : MTLTextureType2D;
+                    native_view = [texture->Native()
+                        newTextureViewWithPixelFormat:ToMetalFormat(item.format)
+                                          textureType:type
+                                               levels:NSMakeRange(item.mip_level, item.num_mips)
+                                               slices:NSMakeRange(item.array_layer, item.array_count)];
+                    if (native_view == nil) Unsupported("this bindless texture update view");
+                }
+                applied.texture = item.texture;
+                applied.texture_view = native_view;
+                applied.buffer = {};
+                applied.generation = item.array_generation;
+                const uint32 sampler_index  = SamplerIndex(item.sampler);
+                textures[item.array_idx] = native_view.gpuResourceID._impl;
+                buffers[item.array_idx + 1] = 0;
+                indices[item.array_idx] = (item.array_idx << 8) | sampler_index;
+            } else {
+                auto* buffer = dynamic_cast<MetalBuffer*>(item.buffer.Get());
+                if (buffer == nullptr || item.byte_offset >= buffer->GetByteSize()) {
+                    Unsupported("this bindless buffer update");
+                }
+                applied.buffer = item.buffer;
+                applied.texture = {};
+                applied.texture_view = nil;
+                applied.generation = item.array_generation;
+                buffers[item.array_idx + 1] =
+                    buffer->Native().gpuAddress + item.byte_offset;
+                textures[item.array_idx] = 0;
+                indices[item.array_idx] = item.array_idx;
             }
         }, update);
     }
@@ -243,7 +241,7 @@ void MetalBindlessArray::UseComputeResources(id<MTLComputeCommandEncoder> encode
 
 UniquePtr<Command> MetalBindlessArray::CreateUpdateCommand() {
     std::lock_guard lock(mutex_);
-    auto command = MakeUnique<UpdateBindlessArrayCmd>(this, std::move(pending_));
+    auto command = MakeUnique<MetalBindlessUpdate>(this, std::move(pending_));
     pending_.clear();
     return command;
 }
@@ -253,13 +251,10 @@ void MetalBindlessArray::DiscardUpdateCommand(const Array<UpdateCmd>& updates) {
     Array<UpdateCmd> recovered;
     for (const UpdateCmd& update : updates) {
         std::visit([&](const auto& item) {
-            using T = std::decay_t<decltype(item)>;
-            if constexpr (!std::is_same_v<T, InvalidUpdateInfo>) {
-                if (item.array_idx > 0 && item.array_idx < capacity_) {
-                    const Slot& slot = slots_[item.array_idx];
-                    if (slot.generation == item.array_generation && slot.active != item.free) {
-                        recovered.emplace_back(update);
-                    }
+            if (item.array_idx > 0 && item.array_idx < capacity_) {
+                const Slot& slot = slots_[item.array_idx];
+                if (slot.generation == item.array_generation && slot.active != item.free) {
+                    recovered.emplace_back(update);
                 }
             }
         }, update);
@@ -296,8 +291,7 @@ uint32 MetalBindlessArray::SamplerIndex(Sampler sampler) {
         sampler.compare_function >= SCF_Num) {
         Unsupported("this bindless sampler");
     }
-    return (uint32(SF_Num) * uint32(SAM_Num)) * uint32(sampler.compare_function) +
-           uint32(SF_Num) * uint32(sampler.address_mode) + uint32(sampler.filter);
+    return Moer::Render::SamplerIndex(sampler);
 }
 
 void MetalBindlessArray::EnsureSampler(Sampler sampler, uint32 index) {
@@ -347,12 +341,11 @@ void MetalBindlessArray::Unbind(uint32 index, Kind kind) {
     if (kind == Kind::Texture) {
         pending_.emplace_back(TextureUpdateInfo{
             slot.texture, Sampler(SF_NEAREST, SAM_REPEAT), slot.texture->GetFormat(),
-            index, index, 0, 1, 0, 1, slot.generation, slot.generation, 0, true
+            index, 0, 1, 0, 1, slot.generation, true
         });
     } else {
         pending_.emplace_back(BufferUpdateInfo{
-            slot.buffer, index, index, PF_UNDEFINED,
-            slot.generation, slot.generation, 0, true, slot.buffer_offset
+            slot.buffer, index, slot.generation, true, slot.buffer_offset
         });
     }
     slot.active = false;

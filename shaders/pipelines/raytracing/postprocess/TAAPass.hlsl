@@ -1,25 +1,25 @@
-// #include <core/math/STL.hlsli>
+#include "core/common/ShaderAttributes.hlsli"
 #include <shared/postprocess/ShaderParameters.h>
 
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::TAAParams> params : register(b0);
+ConstantBuffer<Moer::TAAParams> params;
 
 #ifndef SAMPLE_COUNT
 #define SAMPLE_COUNT 1
 #endif
 
 #if SAMPLE_COUNT == 1
-[[vk::binding(1, 0)]] Texture2D<float4> unfiltered_rt : register(t0);
-[[vk::binding(2, 0)]] Texture2D<float2> motion : register(t1);
+Texture2D<float4> unfiltered_rt;
+Texture2D<float2> motion;
 #else
-[[vk::binding(1, 0)]] Texture2DMS<float4> unfiltered_rt : register(t0);
-[[vk::binding(2, 0)]] Texture2DMS<float2> motion : register(t1);
+Texture2DMS<float4> unfiltered_rt;
+Texture2DMS<float2> motion;
 #endif
 
-[[vk::binding(3, 0)]] Texture2D<float4> feedback_rt : register(t2);
-[[vk::binding(4, 0)]] SamplerState s_sampler : register(s0);
+Texture2D<float4> feedback_rt;
+SamplerState s_sampler;
 
-[[vk::binding(5, 0), vk::image_format("rgba16f")]] RWTexture2D<float4> output_rt : register(u0);
-[[vk::binding(6, 0), vk::image_format("rgba16_snorm")]] RWTexture2D<float4> rw_feedback_rt : register(u1);
+MOER_IMAGE_FORMAT("rgba16f") RWTexture2D<float4> output_rt;
+MOER_IMAGE_FORMAT("rgba16_snorm") RWTexture2D<float4> rw_feedback_rt;
 
 #define GROUP_X 16
 #define GROUP_Y 16

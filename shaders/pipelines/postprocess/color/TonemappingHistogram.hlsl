@@ -1,11 +1,12 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "core/common/Histogram.hlsli"
 #include "core/math/STL.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-[[vk::push_constant]] ConstantBuffer<Moer::TonemappingPipelineBindlessParam> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::TonemappingPipelineParam> param;
 
-[[vk::binding(0, 0)]] Texture2D      input_image;
-[[vk::binding(1, 0)]] RWStructuredBuffer<uint> histogram;
+Texture2D      input_image;
+RWStructuredBuffer<uint> histogram;
 
 groupshared uint s_histogram[Moer::TONEMAPPING_HISTOGRAM_BIN_COUNT];
 

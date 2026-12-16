@@ -21,11 +21,11 @@ GPU 按描述符表的基址和偏移访问数据，存储必须满足对应布�
 
 预留跟随命令分配，而不是池中的 context 编号。调度器原本就保证一条命令同一时刻只交给一个 context；录制这个命令的 context 因而独占其区间。一个 context 可以依次取得多条命令的游标，一条命令也可以跨多个区间。RDG 编译执行后，每个 source 按已编译顺序录制，独立 source 可以并行翻译；预留不依赖线程或 context 的编号。
 
-计划只是 CPU 元数据。录制结束后可以销毁；GPU 存储仍由提交 lease 保留。persistent bindless 表继续使用自己的 lease 和 slot retirement，与临时命令游标分开。
+普通参数的录制游标可在录制结束时丢弃，提交 lease 继续持有 GPU 存储。存在自动索引参数时，命令上下文保留对应的视图引用、临时表和录制计划，直到 GPU 使用结束。设备持久表使用独立的 lease，手动注册与录制快照共同决定各个槽位的有效期。
 
 ## 预留与录制
 
-1. 提交进入 preprocessing 和 native command recording 之前，读取 pipeline 已生成的 binding template，收集各次 bind 的资源表大小。Dispatch 和 SetDrawState 各一次，MultiDraw 按 batch element 逐次计算；条件执行的 bindless 更新最多三次内部绑定，TLAS 实例更新最多一次。Sets、push descriptors、直接地址路径没有临时描述符字节需求时不占空间。
+1. 提交进入 preprocessing 和 native command recording 之前，读取 pipeline 已生成的 binding template，收集各次 bind 的资源表大小。Dispatch 和 SetDrawState 各一次，MultiDraw 按 batch element 逐次计算。TLAS 实例更新最多一次内部绑定。手动注册直接写入持久槽位，无需预留更新命令。Sets、push descriptors、直接地址路径没有临时描述符字节需求时不占空间。
 2. allocator 在候选 free list 中按绑定顺序做 first-fit。每次绑定保持连续，同一命令的相邻区间合并；整个批次可以利用多个空洞。
 3. 只有各个 lease 占用区间的末端向 `max(descriptor alignment, nonCoherentAtomSize)` 取整。一个 lease 内的命令可以共享 atom，但不同 lease 不共享。临时预留不再逐 block 向 64 KiB 取整。
 4. CPU 元数据和 GPU 区间全部准备成功后，一次提交 allocator 状态变更。空间不足或准备时 CPU 分配失败不会留下部分 GPU 预留。

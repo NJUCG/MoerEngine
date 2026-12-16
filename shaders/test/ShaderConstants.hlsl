@@ -1,7 +1,7 @@
 #include "shared/test/ShaderConstants.h"
 
 DEFINE_SHADER_CONSTANTS(SHADER_TEST_CONSTANTS)
-[[vk::binding(0, 0)]] RWStructuredBuffer<float4> values;
+RWStructuredBuffer<float4> values;
 
 [numthreads(1, 1, 1)]
 void ComputeMain(uint3 index : SV_DispatchThreadID) {

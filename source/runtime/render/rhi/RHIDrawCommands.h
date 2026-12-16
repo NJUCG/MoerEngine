@@ -8,86 +8,11 @@
 #include "rhi/RHIResource.h"
 #include "shader/ShaderPipeline.h"
 
-#include <array>
-#include <atomic>
-#include <memory>
 #include <string_view>
 #include <utility>
 #include <variant>
 
 namespace Moer::Render {
-
-struct UpdateBindlessArrayCmd : public Command {
-    // The shuffle shader reads a source index and destination slot per entry.
-    struct TableUpload {
-        Array<byte>                  data;
-        Array<std::array<uint32, 2>> indices;
-
-        TableUpload() = default;
-        TableUpload(uint32 count, uint64 stride) : data(count * stride), indices(count) {}
-    };
-
-private:
-    BindlessArrayRef                  array;
-    mutable std::atomic_bool          updates_handed_off{false};
-    std::shared_ptr<std::atomic_bool> updates_finalized{std::make_shared<std::atomic_bool>(false)};
-    Array<BindlessArray::UpdateCmd>   update_cmds;
-
-public:
-    // Vulkan stages these immutable snapshots during recording. Other backends
-    // consume only the logical updates and leave the uploads empty.
-    const TableUpload index_table;
-    const TableUpload textures;
-    const TableUpload buffers;
-
-    UpdateBindlessArrayCmd(
-        BindlessArrayRef                  _array,
-        Array<BindlessArray::UpdateCmd>&& _update_cmds,
-        TableUpload&&                     _index_table = {},
-        TableUpload&&                     _textures    = {},
-        TableUpload&&                     _buffers     = {}
-    ) :
-        Command(EType::UpdateBindlessArray),
-        array(std::move(_array)),
-        update_cmds(std::move(_update_cmds)),
-        index_table(std::move(_index_table)),
-        textures(std::move(_textures)),
-        buffers(std::move(_buffers)) {}
-
-    ~UpdateBindlessArrayCmd() override {
-        if (array && !updates_handed_off.load(std::memory_order_acquire)) {
-            try {
-                array->DiscardUpdateCommand(update_cmds);
-            } catch (...) {
-                // Destructors must not turn a dropped command list into a
-                // process termination. Backends keep membership ownership
-                // alive independently, so a failed rollback remains safe.
-            }
-        }
-    }
-
-    auto* Handle() const {
-        return array.Get();
-    }
-    EQueueType GetQueueType() const override {
-        return EQueueType::Graphics;
-    }
-    const auto& UpdateCommands() const {
-        return update_cmds;
-    }
-    bool HandOffUpdates() const {
-        bool expected = false;
-        return updates_handed_off.compare_exchange_strong(
-            expected, true, std::memory_order_acq_rel, std::memory_order_acquire
-        );
-    }
-    bool UpdatesHandedOff() const {
-        return updates_handed_off.load(std::memory_order_acquire);
-    }
-    const auto& UpdateFinalizationToken() const {
-        return updates_finalized;
-    }
-};
 
 using TClearResource = std::variant<BufferView, TextureView>;
 using TClearVar      = std::variant<uint32, float4>;

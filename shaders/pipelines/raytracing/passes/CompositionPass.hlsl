@@ -2,8 +2,7 @@
 #include <core/common/Bindless.hlsl>
 #include <core/common/Common.hlsl>
 
-BINDLESS_BINDINGS(3, 2, 4, 5);
-DEFINE_SHADER_BINDLESS_CONSTANTS()
+DECLARE_BINDLESS_RESOURCES()
 
 #include <materials/Material.hlsli>
 
@@ -23,28 +22,21 @@ DEFINE_SHADER_BINDLESS_CONSTANTS()
 #include <external/nrd/NRD.hlsli>
 #endif
 
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::CompositingConstants> params
-    : register(b0);
+ConstantBuffer<Moer::CompositingConstants> params;
 
-[[vk::binding(1, 0)]] RWTexture2D<float4> out_color : register(u0, space0);
-[[vk::binding(2, 0)]] RWTexture2D<float4> out_motion : register(u1, space0);
+RWTexture2D<float4> out_color;
+RWTexture2D<float4> out_motion;
 
-[[vk::binding(3, 0)]] Texture2D<float> gbuffer_view_depth
-    : register(t0, space0);
-[[vk::binding(4, 0)]] Texture2D<uint> gbuffer_diffuse_albedo
-    : register(t1, space0);
-[[vk::binding(5, 0)]] Texture2D<uint> gbuffer_specular_roughness
-    : register(t2, space0);
-[[vk::binding(6, 0)]] Texture2D<uint> gbuffer_normal : register(t3, space0);
-[[vk::binding(7, 0)]] Texture2D<float4> gbuffer_emissive : register(t4, space0);
+Texture2D<float> gbuffer_view_depth;
+Texture2D<uint> gbuffer_diffuse_albedo;
+Texture2D<uint> gbuffer_specular_roughness;
+Texture2D<uint> gbuffer_normal;
+Texture2D<float4> gbuffer_emissive;
 
-[[vk::binding(8, 0)]] Texture2D<float4> diffuse_lighting : register(t5, space0);
-[[vk::binding(9, 0)]] Texture2D<float4> specular_lighting
-    : register(t6, space0);
-[[vk::binding(10, 0)]] Texture2D<float4> denoised_diffuse_lighting
-    : register(t7, space0);
-[[vk::binding(11, 0)]] Texture2D<float4> denoised_specular_lighting
-    : register(t8, space0);
+Texture2D<float4> diffuse_lighting;
+Texture2D<float4> specular_lighting;
+Texture2D<float4> denoised_diffuse_lighting;
+Texture2D<float4> denoised_specular_lighting;
 
 [numthreads(8, 8, 1)] void main(uint2 gtid
                                 : SV_DISPATCHTHREADID) {
@@ -98,12 +90,6 @@ DEFINE_SHADER_BINDLESS_CONSTANTS()
       float2 uv = Math::DirToEquirectangularUV(primary_ray.Direction);
       uv.x -= params.env_rotation;
       composited_color = env_handle.SampleLevel<float3>(uv, 0);
-
-      //     uint tex_handle =
-      //     g__array_114514_bdls[NonUniformResourceIndex(env_handle.handle)];
-      // uint tex_idx = tex_handle >> 8;
-      // uint sampler_idx = tex_handle & 0xff;
-      // printf("sampler_idx %d\n", tex_handle);
 
       composited_color *= params.env_scale;
     }

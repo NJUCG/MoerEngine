@@ -365,7 +365,7 @@ static uint32 UploadFontAtlasAndCreatePipelines(
 
             _backend_data->font_texture = font_texture;
             font_texture_handle =
-                _backend.bindless_array->AllocateTexture(font_texture, Sampler(SF_CUBIC, SAM_REPEAT));
+                _backend.bindless_array->AllocateSampledTexture(font_texture, Sampler(SF_CUBIC, SAM_REPEAT));
             _backend.registered_images.try_emplace(font_texture, font_texture_handle);
 
             LOG_INFO(
@@ -466,7 +466,7 @@ void ImGuiRenderBackend::RegisterImage(Texture* _texture, Sampler _sampler) {
         auto iter = registered_images.try_emplace(texture.Get(), 0);
         if (iter.second) {
             uint32 handle =
-                bindless_array->AllocateTexture(texture->GetView(0, texture->GetNumMips()), _sampler);
+                bindless_array->AllocateSampledTexture(texture->GetView(0, texture->GetNumMips()), _sampler);
             iter.first->second = handle;
         }
     });

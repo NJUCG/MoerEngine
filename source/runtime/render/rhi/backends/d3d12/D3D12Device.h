@@ -33,6 +33,9 @@ public:
     bool                  SupportsMultiview(uint32) const override;
     uint32                GetMaxTessellationFactor() const override;
     bool                  SupportsRaytracingAccelerationStructures() const override;
+    bool SupportsAutomaticBindless(IndexedResourceKind kind) const override {
+        return kind != IndexedResourceKind::AccelerationStructure || SupportsRaytracingAccelerationStructures();
+    }
     void                  FlushDebugMessages() const override;
 
 private:

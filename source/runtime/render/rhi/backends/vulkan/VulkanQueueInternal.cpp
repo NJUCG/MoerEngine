@@ -9,39 +9,6 @@
 
 namespace Moer::Render {
 
-void FinalizeBindlessUpdatesOnce(
-    BindlessArrayRef                         array,
-    const Array<BindlessArray::UpdateCmd>&   updates,
-    const std::shared_ptr<std::atomic_bool>& finalized,
-    bool                                     gpu_update_succeeded
-) {
-    if (!array || !finalized || finalized->exchange(true, std::memory_order_acq_rel)) {
-        return;
-    }
-    try {
-        static_cast<VulkanBindlessArray*>(array.Get())->FinalizeUpdateCommand(updates, gpu_update_succeeded);
-    } catch (const std::exception& error) {
-        LogQueueErrorNoexcept("Failed to finalize bindless update lifecycle: {}", error.what());
-    } catch (...) {
-        LogQueueErrorNoexcept("Failed to finalize bindless update lifecycle: unknown error");
-    }
-}
-
-void FinalizeRejectedBindlessUpdates(const CmdSubmit& submit) {
-    for (const UniquePtr<Command>& command : submit.cmds) {
-        if (!command || command->Type() != Command::EType::UpdateBindlessArray) {
-            continue;
-        }
-        const auto& update = *static_cast<const UpdateBindlessArrayCmd*>(command.get());
-        if (!update.UpdatesHandedOff()) {
-            continue;
-        }
-        FinalizeBindlessUpdatesOnce(
-            BindlessArrayRef(update.Handle()), update.UpdateCommands(), update.UpdateFinalizationToken(), false
-        );
-    }
-}
-
 void InvokeCallbacksNoexcept(Array<std::function<void()>>& callbacks, std::string_view context) noexcept {
     for (std::function<void()>& callback : callbacks) {
         if (!callback) {

@@ -1,6 +1,6 @@
 #include "core/common/Bindless.hlsl"
 #include "core/common/Common.hlsl"
-BINDLESS_BINDINGS(3, 2, 4, 5)
+DECLARE_BINDLESS_RESOURCES()
 #include "pipelines/raster/deferred/lighting/shadows/PCSS.hlsli"
 
 // Isolate the search/filter contract from quad sharing. Unroll only this

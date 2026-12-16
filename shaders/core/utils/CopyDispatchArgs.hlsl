@@ -1,3 +1,4 @@
+#include "core/common/ShaderAttributes.hlsli"
 struct Args {
   uint src_offset;
   uint dst_offset;
@@ -5,10 +6,10 @@ struct Args {
 };
 // size should be power of 2
 
-[[vk::push_constant]] ConstantBuffer<Args> args : register(b0);
+MOER_PUSH_CONSTANT ConstantBuffer<Args> args;
 
-[[vk::binding(0, 0)]] RWStructuredBuffer<uint> target : register(u0);
-[[vk::binding(1, 0)]] StructuredBuffer<uint> src_buffer : register(t0);
+RWStructuredBuffer<uint> target;
+StructuredBuffer<uint> src_buffer;
 
 [numthreads(1, 1, 1)] void main(uint3 dtid
                                 : SV_DispatchThreadID) {

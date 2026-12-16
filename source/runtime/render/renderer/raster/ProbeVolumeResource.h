@@ -72,7 +72,6 @@ public:
 
     UpdateInfo PrepareUpdate(
         const RasterConfig&     config,
-        const GpuScene::Res&    gpu_scene,
         const SceneUpdateBatch& scene_updates,
         float3                  camera_position,
         uint64                  frame_index
@@ -273,10 +272,6 @@ public:
 
     const ProbeVolumeGpuDesc& GetVolumeDesc(uint32 volume_index) const {
         return m_gpu_volume_descs[volume_index];
-    }
-
-    uint32 GetBufferHandle() const {
-        return m_probe_buffer.hdl;
     }
 
     uint32 GetVisibilityAtlasHandle() const {
@@ -492,7 +487,6 @@ private:
         const VolumeSnapshot& volume,
         uint32                volume_index,
         uint32                brick_index,
-        const GpuScene::Res&  gpu_scene,
         uint32                light_count,
         bool                  history_valid
     ) const;

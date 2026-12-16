@@ -69,7 +69,7 @@ supports bufferless push descriptors. Pass authors do not select these APIs.
 |---|---|
 | `VulkanDescriptorHeap` | Encode/cache native descriptors and own the selected backend's GPU storage; no descriptor byte storage in sets mode. |
 | `VulkanDescriptorBufferAllocator` | Reserve byte ranges and recycle them under existing submission or persistent-array lifetime guarantees. |
-| `VulkanBindlessArray` | Own the index table and persistent descriptors; maintain compatible traditional sets for pipeline fallback. |
+| `VulkanBindlessTables` | Share storage buffers, sampled images and samplers across manual and automatic bindings. Keep compatible sets and their layouts alive for pipeline fallback. |
 | `VulkanPipelineState` | Retain backend choice, layouts or heap mappings, binding offsets, and immediate-data metadata. |
 | `VulkanCommandList` / `VulkanDescriptorBinding.cpp` | Write/bind descriptors and immediate data; own transient native pools and texel views until context completion. |
 

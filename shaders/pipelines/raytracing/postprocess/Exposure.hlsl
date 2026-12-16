@@ -1,9 +1,8 @@
 #include <shared/postprocess/ShaderParameters.h>
 
-[[vk::binding(0, 0)]] ConstantBuffer<Moer::ToneMappingParams> params
-    : register(b0);
-[[vk::binding(1, 0)]] Buffer<uint> histogram : register(t0);
-[[vk::binding(2, 0)]] RWBuffer<uint> exposure : register(u0);
+ConstantBuffer<Moer::ToneMappingParams> params;
+Buffer<uint> histogram;
+RWBuffer<uint> exposure;
 #define POINT_FRAC_BITS 6
 #define POINT_FRAC_MULTIPLIER (1 << POINT_FRAC_BITS)
 

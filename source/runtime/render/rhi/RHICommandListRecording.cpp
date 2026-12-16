@@ -519,11 +519,11 @@ void CommandList::SetMultiRenderCmds(
     commands.push_back(MakeUnique<MultiDrawCmd>(std::move(batch), std::move(pass_info), name));
 }
 
+UniquePtr<Command> BindlessArray::CreateUpdateCommand() { return {}; }
+
 void CommandList::UpdateBindlessArray(BindlessArrayRef array) {
     ValidateRHICommandAccess("CommandList::UpdateBindlessArray");
     assert(array && "Bindless array is null");
-    RetainResource(array.Get());
-
     if (auto update = array->CreateUpdateCommand()) {
         commands.push_back(std::move(update));
     }

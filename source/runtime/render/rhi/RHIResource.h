@@ -50,22 +50,8 @@ using RaytracingSceneRef    = CountableRef<RaytracingScene>;
 using RaytracingTlasRef     = CountableRef<RaytracingTlas>;
 
 struct TextureWithHandle {
-    TextureRef  tex;
-    uint32        hdl;         //主Handle
-    Array<uint32> mip_handles; //每个Mip的Handle
-
-    uint2  GetSize(uint32 mip = 0) const;
-    uint32 GetSizeX(uint32 mip = 0) const;
-    uint32 GetSizeY(uint32 mip = 0) const;
-    Rect2D GetRect2D(uint32 mip = 0) const;
-    uint32 GetMipHandle(uint32 mip) const;
-};
-
-struct DepthBufferWithHandle {
-    DepthBufferRef tex;
-    uint32         hdl = 0;
-
-    uint2 GetSize();
+    TextureRef tex;
+    uint32     hdl = 0;
 };
 
 struct BufferWithHandle {
@@ -271,6 +257,23 @@ struct Sampler {
     ESamplerAddressMode     address_mode;
     ESamplerCompareFunction compare_function;
 };
+
+// Both APIs number the same immutable sampler set. A sampled texture is a
+// compact data payload, not an allocation in a combined descriptor table.
+inline uint32 SamplerIndex(Sampler sampler) {
+    static_assert(uint32(SF_Num) * SAM_Num * SCF_Num <= 256);
+    return uint32(sampler.filter) + SF_Num * (uint32(sampler.address_mode) + SAM_Num * uint32(sampler.compare_function));
+}
+
+inline constexpr uint32 TextureIndex(uint32 sampled) {
+    return sampled & 0x00ffffffu;
+}
+inline constexpr uint32 TextureSamplerIndex(uint32 sampled) {
+    return sampled >> 24;
+}
+inline constexpr uint32 SampledTexture(uint32 texture, uint32 sampler) {
+    return TextureIndex(texture) | (sampler << 24);
+}
 
 class BufferView {
 public:
@@ -667,67 +670,31 @@ struct ExportBuffer {
     EBufferState state;
 };
 
-// Backend-owned descriptor/argument table. AllocateTexture/AllocateBuffer
-// return logical indices used by shaders; the backend owns their representation,
-// resource lifetime, and any residency declarations required during submission.
+struct BindlessSnapshot;
+
+// A registration keeps the view alive until unbound. Commands also retain
+// the membership they captured, independently of subsequent registrations.
 class RENDER_API BindlessArray : public RHIResource {
 public:
-    struct TextureUpdateInfo {
-        TextureRef   texture;
-        Sampler      sampler;
-        EPixelFormat format;
-        uint32        array_idx;
-        uint32        slot;
-        uint8        mip_level;
-        uint8        num_mips;
-        uint8        array_layer;
-        uint8        array_count;
-        uint64        array_generation;
-        uint64        slot_generation;
-        uint64        command_token;
-        bool         free;
-    };
-
-    struct BufferUpdateInfo {
-        BufferRef    buffer;
-        uint32       array_idx;
-        uint32       slot;
-        EPixelFormat format;
-        uint64       array_generation;
-        uint64       slot_generation;
-        uint64       command_token;
-        bool         free;
-        uint64       byte_offset{0};
-        uint64       byte_size{0};
-    };
-
-    struct InvalidUpdateInfo {
-        uint32 array_idx;
-    };
-
-    using UpdateCmd = std::variant<TextureUpdateInfo, BufferUpdateInfo, InvalidUpdateInfo>;
-
     BindlessArray();
     virtual ~BindlessArray() = default;
 
-    virtual uint32 AllocateTexture(const TextureView& texture, Sampler sampler) = 0;
-    virtual uint32 AllocateBuffer(BufferView buffer)                             = 0;
+    virtual uint32 AllocateTexture(const TextureView& view)                            = 0;
+    virtual uint32 AllocateSampledTexture(const TextureView& texture, Sampler sampler) = 0;
+    virtual uint32 AllocateBuffer(BufferView buffer)                                   = 0;
 
     virtual void UnbindTexture(uint32 handle) = 0;
     virtual void UnbindBuffer(uint32 handle)  = 0;
 
-    // Opaque backend token for command translation. It is not a shader index
-    // or a portable GPU address; only the matching backend may interpret it.
-    virtual uint64 ArrayHandle() const = 0;
+    virtual std::shared_ptr<const BindlessSnapshot> CaptureViews() {
+        return {};
+    }
 
 protected:
     friend class CommandList;
-    friend class UpdateBindlessArrayCmd;
 
-    // Bindless membership changes travel through the command stream. A backend
-    // finalizes or discards each update when submission succeeds or is dropped.
-    virtual UniquePtr<struct Command> CreateUpdateCommand() = 0;
-    virtual void DiscardUpdateCommand(const Array<UpdateCmd>&) {}
+    // Only backends with deferred registration need a command.
+    virtual UniquePtr<struct Command> CreateUpdateCommand();
 };
 
 struct ArrayArgReference {

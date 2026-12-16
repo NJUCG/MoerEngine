@@ -1,3 +1,4 @@
+#include "rhi/DirectBindless.h"
 #include "Core.h"
 #include "config/ConfigManager.h"
 #include "log/LogSystem.h"
@@ -180,7 +181,7 @@ public:
     DEFINE_COMPUTE_PIPELINE_CLASS(CompiledBindlessPipeline);
     DEFINE_SHADER_BUFFER(result);
     DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(uint32, index);
+    DEFINE_SHADER_CONSTANT(uint2, index);
     DEFINE_SHADER_CONSTANT(float, scale);
     DEFINE_SHADER_ARGS(result, bdls, index, scale);
 };
@@ -188,25 +189,34 @@ public:
 class SsrTraceRegressionPipeline final : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(SsrTraceRegressionPipeline);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(SsrPipelineBindlessParam, param);
-    DEFINE_SHADER_ARGS(bdls, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(depth_tex);
+    DEFINE_SHADER_SAMPLER(depth_sampler);
+    DEFINE_SHADER_CONSTANT(SsrPipelineParam, param);
+    DEFINE_SHADER_ARGS(depth_tex, depth_sampler, param);
 };
 
 class AoCompositeRegressionPipeline final : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(AoCompositeRegressionPipeline);
-    DEFINE_SHADER_CONSTANT(AoCompositeParam, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(ao_tex);
+    DEFINE_SHADER_TEX(color_tex);
+    DEFINE_SHADER_TEX(depth_tex);
+    DEFINE_SHADER_TEX(normal_tex);
+    DEFINE_SHADER_TEX(indirect_tex);
     DEFINE_SHADER_TEX(rw_output);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_ARGS(param, rw_output, bdls);
+    DEFINE_SHADER_SAMPLER(ao_sampler);
+    DEFINE_SHADER_SAMPLER(color_sampler);
+    DEFINE_SHADER_CONSTANT(AoCompositeParam, param);
+    DEFINE_SHADER_ARGS(ao_tex, color_tex, depth_tex, normal_tex, indirect_tex, rw_output, ao_sampler, color_sampler, param);
 };
 
 struct CompiledBindlessParameters {
     RGBufferAccess<RenderGraph::AccessMode::Read, RenderGraph::BufferAccessType::ShaderRead>  input;
     RGTextureAccess<RenderGraph::AccessMode::Read, RenderGraph::TextureAccessType::Sampled>   texture;
     RGBufferAccess<RenderGraph::AccessMode::Write, RenderGraph::BufferAccessType::Storage>    output;
-    uint32                                                                                    index = 0;
+    uint2 index{};
     RGOptionalAccess<RGTokenAccess<RenderGraph::AccessMode::Read>> publication;
 
     void DeclareRGAccess(RGParameterAccessCollector& accesses) const {
@@ -1809,7 +1819,7 @@ void RunCompiledSubrangeSubmission(EQueueType queue) {
 
 void RunCompiledKnownBindlessAccess(ShaderManager& manager, bool parallel, bool publish_in_graph = false) {
     auto& device = RenderDevice::Get();
-    auto pipeline = manager.Compute<CompiledBindlessPipeline>("test/ShaderBindlessAddress.hlsl", "ComputeMain");
+    auto pipeline = manager.Compute<CompiledBindlessPipeline>("test/ShaderBindlessConstants.hlsl", "ComputeMain");
     const auto buffer_usage = EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_DST |
                               EBufferUsageFlags::TRANSFER_SRC;
     auto input   = device.CreateBuffer<uint32>("compiled_bindless_input", 1, buffer_usage);
@@ -1822,9 +1832,8 @@ void RunCompiledKnownBindlessAccess(ShaderManager& manager, bool parallel, bool 
     );
     auto       table = device.CreateBindlessArray();
     const uint32 index = table->AllocateBuffer(input->GetView());
-    if (table->AllocateTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)) != index + 1) {
-        throw std::runtime_error("bindless address fixture requires consecutive buffer/texture handles");
-    }
+    const auto sample = table->AllocateSampledTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
+
     if (!publish_in_graph) {
         // Stable-table case: publication is complete before entering the graph.
         CommandList publish;
@@ -1838,7 +1847,7 @@ void RunCompiledKnownBindlessAccess(ShaderManager& manager, bool parallel, bool 
     const auto  input_handle   = graph.ImportBuffer("Input", input, {.byte_size = input->GetByteSize()});
     const auto  output_handle  = graph.ImportBuffer("Output", output, {.byte_size = output->GetByteSize()});
     const auto  texture_handle = graph.ImportTexture("Texture", texture, {});
-    CompiledBindlessParameters parameters{input_handle, texture_handle, output_handle, index};
+    CompiledBindlessParameters parameters{input_handle, texture_handle, output_handle, uint2(index, sample)};
     if (publish_in_graph) {
         const auto publication = graph.ImportToken("BindlessPublication", table.Get());
         parameters.publication = RGTokenAccess<RenderGraph::AccessMode::Read>{publication};
@@ -1960,15 +1969,15 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
     };
     auto& device = RenderDevice::Get();
     auto  pipeline =
-        manager.Compute<CompiledBindlessPipeline>("test/ShaderBindlessAddress.hlsl", "IndirectMain");
+        manager.Compute<CompiledBindlessPipeline>("test/ShaderBindlessConstants.hlsl", "IndirectMain");
     const auto usage = EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_DST |
                        EBufferUsageFlags::TRANSFER_SRC;
     auto                          table          = device.CreateBindlessArray();
-    auto                          selector       = device.CreateBuffer<uint32>("bindless_selector", 1, usage);
+    auto                          selector       = device.CreateBuffer<uint2>("bindless_selector", 1, usage);
     const uint32                  selector_index = table->AllocateBuffer(selector->GetView());
     Array<BufferRef>              buffers;
     Array<TextureRef>             textures;
-    Array<uint32>                 indices;
+    Array<uint2>                  indices;
     std::array<ReadbackFuture, 2> readbacks;
     size_t                        previous_count = 0;
     for (uint32 generation = 0; generation < readbacks.size(); ++generation) {
@@ -1984,11 +1993,8 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
                 ETextureUsageFlags::SAMPLED | ETextureUsageFlags::TRANSFER_DST
             ));
             const auto index = table->AllocateBuffer(buffers.back()->GetView());
-            if (table->AllocateTexture(textures.back()->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)) !=
-                index + 1) {
-                throw std::runtime_error("candidate fixture requires adjacent buffer/texture handles");
-            }
-            indices.push_back(index);
+            const auto sample = table->AllocateSampledTexture(textures.back()->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
+            indices.emplace_back(index, sample);
         }
         auto       output = device.CreateBuffer<float>("bindless_candidate_output", 1, usage);
         Graph      graph("CompiledBindlessCandidates");
@@ -2044,7 +2050,7 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
                     builder.Write(access.resource, Graph::TextureAccessType::TransferDestination);
             },
             [=](CommandList& commands) {
-                commands.CopyFrom(OwnedBytes(std::array<uint32, 1>{indices.back()}), selector->GetView());
+                commands.CopyFrom(OwnedBytes(std::array<uint2, 1>{indices.back()}), selector->GetView());
                 for (size_t i = 0; i < buffers.size(); ++i) {
                     commands.CopyFrom(
                         OwnedBytes(std::array<uint32, 1>{41 + static_cast<uint32>(i)}), buffers[i]->GetView()
@@ -2073,7 +2079,7 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
                 builder.ExecuteOn(Graph::QueueRole::Graphics, Graph::GpuWorkType::Compute);
             },
             [=, &pipeline](CommandList& commands, const Parameters&) {
-                commands.Compute(pipeline, output, table, selector_index, 2.0f).Dispatch(uint3(1, 1, 1));
+                commands.Compute(pipeline, output, table, uint2(selector_index, 0), 2.0f).Dispatch(uint3(1, 1, 1));
             },
             Graph::PassRecordPolicy::ParallelAllowed
         );
@@ -2121,29 +2127,15 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
             throw std::runtime_error("GPU-selected bindless candidate readback mismatch");
         }
     }
-    // Free-only updates have no shuffle payload but must still finalize through
-    // the existing completion protocol on the compiled path.
     table->UnbindBuffer(selector_index);
-    for (const auto index : indices) {
-        table->UnbindBuffer(index);
-        table->UnbindTexture(index + 1);
+    for (const auto& index : indices) {
+        table->UnbindBuffer(index.x);
+        table->UnbindTexture(index.y);
     }
-    CommandList retire;
-    retire.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    retire.UpdateBindlessArray(table);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, retire.Submit(), ERHIExecSubmitFlags::FlushGPU);
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-    const auto recycled = table->AllocateBuffer(buffers.front()->GetView());
-    if (recycled == 0 || recycled > indices.back() + 1) {
-        throw std::runtime_error("compiled free-only update did not retire its bindless slots");
-    }
-    table->UnbindBuffer(recycled);
-    // Destroying an unpublished update uses the existing discard path.
-    CommandList discard;
-    discard.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    discard.UpdateBindlessArray(table);
+    if (!table->CaptureViews()->views.empty())
+        throw std::runtime_error("Compiled candidates retained unregistered descriptors");
     LOG_INFO("[TESTCASE][PASS] name=CompiledBindlessCandidates graphs=2 gpu-indexed=true "
-             "results=86,88 slots=recycled");
+             "results=86,88 registrations=released");
 }
 
 void ExecutePostprocessRegressionGraph(RenderGraph& graph) {
@@ -2307,8 +2299,7 @@ void RunSsrTraceExitRegression(ShaderManager& manager) {
             "ssr_trace_result", Extent3D(2, 2, 1), PF_R32G32B32A32_SFLOAT,
             ETextureUsageFlags::COLOR_ATTACHMENT | ETextureUsageFlags::TRANSFER_SRC
         );
-        auto table = device.CreateBindlessArray();
-        SsrPipelineBindlessParam params{};
+        SsrPipelineParam params{};
         params.world2clip = float4x4::Identity();
         params.world2clip[3][3] = test.clip_w;
         params.camera_position = test.origin;
@@ -2316,12 +2307,6 @@ void RunSsrTraceExitRegression(ShaderManager& manager) {
         params.far_clip = 10.f;
         params.ssr_step_base = test.step;
         params.ssr_sample_count = test.samples;
-        params.depth_tex = table->AllocateTexture(depth->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
-        CommandList publish;
-        publish.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-        publish.UpdateBindlessArray(table);
-        RHIExecutor::Get().Submit(EQueueType::Graphics, publish.Submit(), ERHIExecSubmitFlags::FlushGPU);
-        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
         RenderGraph graph("SsrTraceExitRegression");
         const auto depth_handle = graph.ImportTexture("Depth", depth, {});
@@ -2345,7 +2330,7 @@ void RunSsrTraceExitRegression(ShaderManager& manager) {
                     .Write(output_handle, RenderGraph::TextureAccessType::ColorAttachment);
             },
             [&](CommandList& commands) {
-                commands.Gfx(pipeline, table, params).Draw("SSR Trace Regression", Rect2D(0, 0, 2, 2),
+                commands.Gfx(pipeline, depth, Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE), params).Draw("SSR Trace Regression", Rect2D(0, 0, 2, 2),
                     Raster::RasterTool::GetFullScreenDrawDatas(), ColorAttachment(output));
             },
             RenderGraph::PassRecordPolicy::ParallelAllowed
@@ -2417,7 +2402,6 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
             auto indirect = device.CreateTexture("ao_indirect", Extent3D(ao_width, ao_height, 1), PF_R32G32B32A32_SFLOAT, sampled_usage);
             auto output = device.CreateTexture("ao_composite", Extent3D(width, height, 1), PF_R32G32B32A32_SFLOAT,
                 ETextureUsageFlags::UNORDERED_ACCESS | ETextureUsageFlags::TRANSFER_SRC);
-            auto table = device.CreateBindlessArray();
             const Sampler sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE);
             AoCompositeParam params{};
             params.full_resolution = float2(width, height);
@@ -2425,16 +2409,6 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
             params.ao_resolution = float2(ao_width, ao_height);
             params.ao_mode = test.mode;
             params.is_half_resolution = half_resolution;
-            params.color_tex = table->AllocateTexture(color->GetView(), sampler);
-            params.ao_tex = table->AllocateTexture(ao->GetView(), sampler);
-            params.indirect_tex = table->AllocateTexture(indirect->GetView(), sampler);
-            params.depth_tex = table->AllocateTexture(depth->GetView(), sampler);
-            params.normal_tex = table->AllocateTexture(normal->GetView(), sampler);
-            CommandList publish;
-            publish.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-            publish.UpdateBindlessArray(table);
-            RHIExecutor::Get().Submit(EQueueType::Graphics, publish.Submit(), ERHIExecSubmitFlags::FlushGPU);
-            RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
             RenderGraph graph("AoCompositeRgbRegression");
             const auto color_handle = graph.ImportTexture("Color", color, {});
@@ -2474,7 +2448,10 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
                     }
                     builder.Write(output_handle, RenderGraph::TextureAccessType::Storage);
                 },
-                [&](CommandList& commands) { commands.Compute(pipeline, params, output, table).Dispatch(uint3(1, 1, 1)); },
+                [&](CommandList& commands) {
+                    commands.Compute(pipeline, ao, color, depth, normal, indirect, output, sampler, sampler, params)
+                        .Dispatch(uint3(1, 1, 1));
+                },
                 RenderGraph::PassRecordPolicy::ParallelAllowed
             );
             ReadbackFuture readback;
@@ -2532,7 +2509,7 @@ void RunCompiledBloom(ShaderManager& manager, bool parallel) {
         auto up = device.CreateTexture(
             "bloom_up", Extent3D(width, height, 1), PF_B10G11R11_UFLOAT_PACK32, usage, mip_count
         );
-        auto                  params = bloom.Prepare(true, {input, 0, {}}, {down, 0, {}}, {up, 0, {}});
+        auto                  params = bloom.Prepare(true, {input}, {down}, {up});
         Array<ReadbackFuture> readbacks;
         auto                  readback = [&](CommandList& commands) {
             readbacks.push_back(commands.Readback(input->GetView()));
@@ -2687,8 +2664,8 @@ void RunCompiledTonemapping(ShaderManager& manager, bool parallel, bool with_blo
         std::array<float4, width * height> pixels{};
         pixels.fill(with_bloom ? float4(32.0f, 24.0f, 12.0f, 1.0f) : float4(0.25f, 0.5f, 0.75f, 1.0f));
         TonemappingPass::RecordParameters params{};
-        params.input                 = {input, 0, {}};
-        params.output                = {output, 0, {}};
+        params.input                 = {input};
+        params.output                = {output};
         params.exposure              = pass.GetExposureBuffer();
         params.histogram_groups      = uint3(1, 1, 1);
         params.shader.resolution     = uint2(width, height);
@@ -2779,7 +2756,7 @@ void RunCompiledTonemapping(ShaderManager& manager, bool parallel, bool with_blo
             );
             auto bloom_prepared = graph.AddSetupPass(
                 "Bloom.Prepare",
-                bloom->Prepare(true, params.input, {down, 0, {}}, {up, 0, {}}),
+                bloom->Prepare(true, params.input, {down}, {up}),
                 [](const auto& parameters) {
                     return parameters;
                 }
@@ -9982,7 +9959,7 @@ void RunResourceStateValidation() {
     present(source->GetView(), true);
 
     // A descriptor update does not itself access the target texture.
-    table->AllocateTexture(source->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
+    table->AllocateSampledTexture(source->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
     CommandList update;
     update.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     update.UpdateBindlessArray(table);

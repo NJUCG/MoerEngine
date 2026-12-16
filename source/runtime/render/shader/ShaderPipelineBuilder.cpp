@@ -2,8 +2,10 @@
 #include "shader/ShaderResourceManager.h"
 
 #include "rhi/ShaderStageUtils.h"
+#include "rhi/RHIDeviceImpl.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -15,11 +17,9 @@ namespace {
 
 void ApplyShaderConstantLayoutDefines(
     ShaderAsset&                    asset,
-    const PipelineArgumentMetadata& metadata,
-    EShaderPlatform                 platform
+    const PipelineArgumentMetadata& metadata
 ) {
     asset.environment.SetDefine("MOER_PC_LAYOUT_VERSION", uint32(1));
-    asset.environment.SetDefine("MOER_PC_BYTE_SIZE", metadata.GetConstantByteSize());
     for (const ShaderConstantArgumentLayout& argument : metadata.GetConstantLayouts()) {
         const std::string_view name = metadata.GetArguments()[argument.argument_index].name;
         asset.environment.SetDefine("MOER_PC_OFFSET_" + std::string(name), argument.byte_offset);
@@ -103,7 +103,21 @@ Shader& ShaderManager::ResolvePipelineShader(
     }
 
     ShaderAsset& asset = std::get<ShaderAsset>(source);
-    ApplyShaderConstantLayoutDefines(asset, argument_metadata, GetDevice().GetShaderPlatform());
+    const auto platform = GetDevice().GetShaderPlatform();
+    ApplyShaderConstantLayoutDefines(asset, argument_metadata);
+    if (asset.environment.binding_mode == ShaderBindingMode::AutomaticBindless) {
+        const auto* enabled = std::getenv("MOER_AUTO_BINDLESS");
+        if ((!enabled || std::string_view(enabled) != "0") && platform != SP_METAL_MSL) {
+            // Only live resources need tables. A C++ buffer argument alone cannot tell
+            // us whether the shader needs a storage, texel or uniform descriptor.
+            auto& shader = CompileShader(shader_type, ShaderAsset(asset));
+            if (std::ranges::all_of(shader.reflection.resource_indices, [&](const auto& index) {
+                    return GetDevice().GetImpl()->SupportsAutomaticBindless(index.kind);
+                }))
+                return shader;
+        }
+        asset.environment.binding_mode = ShaderBindingMode::Ordinary;
+    }
     return CompileShader(shader_type, std::move(asset));
 }
 
@@ -112,8 +126,9 @@ RasterPipelineConstructor::RasterPipelineConstructor(Render::RenderDevice& _devi
     shader_manager(_manager) {}
 
 PipelineHandle RasterPipelineConstructor::CreatePipeline(
-    GfxPsoCreateInfo&&         pso_info,
-    PipelineArgumentMetadata&& argument_metadata
+    GfxPsoCreateInfo&&               pso_info,
+    PipelineArgumentMetadata&&       argument_metadata,
+    std::optional<ShaderBindingMode> binding_mode
 ) {
     const ShaderStageSource candidates[] = {
         {ST_VERTEX, &vertex_shader_source},
@@ -137,6 +152,8 @@ PipelineHandle RasterPipelineConstructor::CreatePipeline(
     pipeline_shader_info.shaders.reserve(stage_sources.size());
     for (const ShaderStageSource& stage : stage_sources) {
         ShaderSource source = *stage.source;
+        if (auto* asset = std::get_if<ShaderAsset>(&source); asset && binding_mode)
+            asset->environment.binding_mode = *binding_mode;
         ApplyGraphicsShaderDefines(source, stage.shader_type, platform, uses_tessellation);
         Shader& shader = shader_manager.ResolvePipelineShader(
             std::move(source), stage.shader_type, pipeline_shader_info.argument_metadata

@@ -13,7 +13,7 @@
 
 #if ENABLE_HIZ_OCCLUSION
 #include "core/common/Bindless.hlsl"
-BINDLESS_BINDINGS(3, 2, 4, 5)
+DECLARE_BINDLESS_RESOURCES()
 #endif
 
 #include "shared/raster/culling/ShaderParameters.h"
@@ -22,14 +22,14 @@ BINDLESS_BINDINGS(3, 2, 4, 5)
 
 DEFINE_SHADER_CONSTANT(Moer::CullParams, cull_params)
 
-[[vk::binding(0, 0)]] StructuredBuffer<Moer::DrawIndexedCmdData> source_draw_commands;
-[[vk::binding(1, 0)]] StructuredBuffer<Moer::GPrimitive> primitives;
-[[vk::binding(2, 0)]] StructuredBuffer<Moer::GInstance> instances;
-[[vk::binding(3, 0)]] RWStructuredBuffer<uint> visible_instance_ids;
-[[vk::binding(4, 0)]] RWStructuredBuffer<Moer::DrawIndexedCmdData> draw_commands;
-[[vk::binding(5, 0)]] RWStructuredBuffer<Moer::GpuCullingCounterData> counters;
-[[vk::binding(6, 0)]] ConstantBuffer<Moer::CullData> cull_data;
-[[vk::binding(7, 0)]] StructuredBuffer<Moer::GClusterGroup> cluster_groups;
+StructuredBuffer<Moer::DrawIndexedCmdData> source_draw_commands;
+StructuredBuffer<Moer::GPrimitive> primitives;
+StructuredBuffer<Moer::GInstance> instances;
+RWStructuredBuffer<uint> visible_instance_ids;
+RWStructuredBuffer<Moer::DrawIndexedCmdData> draw_commands;
+RWStructuredBuffer<Moer::GpuCullingCounterData> counters;
+ConstantBuffer<Moer::CullData> cull_data;
+StructuredBuffer<Moer::GClusterGroup> cluster_groups;
 
 // --------------------------------------------------------------------------
 // Cluster LOD 选择（平铺遍历方案，每个 cluster 独立 O(1) 判断）

@@ -23,6 +23,7 @@ void CheckShaderStageComposition() {
         {ST_VERTEX, ST_FRAGMENT},
         {ST_VERTEX, ST_GEOMETRY, ST_FRAGMENT},
         {ST_VERTEX, ST_HULL, ST_DOMAIN, ST_FRAGMENT},
+        {ST_VERTEX, ST_HULL, ST_DOMAIN, ST_GEOMETRY, ST_FRAGMENT},
         {ST_MESH, ST_FRAGMENT},
         {ST_AMPLIFICATION, ST_MESH, ST_FRAGMENT}
     };
@@ -61,7 +62,8 @@ void CheckShaderStageComposition() {
         {ST_MESH, ST_GEOMETRY, ST_FRAGMENT},
         {ST_VERTEX, ST_HULL, ST_FRAGMENT},
         {ST_VERTEX, ST_DOMAIN, ST_FRAGMENT},
-        {ST_VERTEX, ST_HULL, ST_DOMAIN, ST_GEOMETRY, ST_FRAGMENT}
+        {ST_VERTEX, ST_HULL, ST_GEOMETRY, ST_FRAGMENT},
+        {ST_VERTEX, ST_DOMAIN, ST_GEOMETRY, ST_FRAGMENT}
     };
     for (const auto shader_types : k_invalid_graphics) {
         assert(!ValidateGraphicsShaderStages(MakeShaders(shader_types)).empty());
@@ -91,6 +93,8 @@ int main() {
 
     assert(GetPlatform(ST_HULL, SP_VULKAN_SM6) == L"hs_6_7");
     assert(GetPlatform(ST_DOMAIN, SP_VULKAN_SM6) == L"ds_6_7");
+    assert(ToPipelineStageFlag(spv::ExecutionModelTaskEXT) == ERHIPipelineStageFlags::PS_TASK_SHADER);
+    assert(ToPipelineStageFlag(spv::ExecutionModelMeshEXT) == ERHIPipelineStageFlags::PS_MESH_SHADER);
     assert(
         ToPipelineStageFlag(spv::ExecutionModelTessellationControl) ==
         ERHIPipelineStageFlags::PS_TESSELLATION_CONTROL_SHADER

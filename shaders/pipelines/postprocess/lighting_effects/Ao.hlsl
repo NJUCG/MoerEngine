@@ -3,16 +3,21 @@
   * Reference: GAMES202
   */
 
-#include "core/common/Bindless.hlsl"
+#include "shared/ShaderConstants.h"
 #include "core/common/Common.hlsl"
-BINDLESS_BINDINGS(3, 2, 4, 5)
 #include "pipelines/RasterCommon.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-DEFINE_SHADER_CONSTANT(Moer::AoPipelineBindlessParam, param)
+DEFINE_SHADER_CONSTANT(Moer::AoPipelineParam, param)
 
 // 定义了AoOutput、CameraMotionVector等函�?
 #include "pipelines/postprocess/lighting_effects/AoCommon.hlsl"
+
+SamplerState surface_sampler;
+SamplerState depth_sampler;
+float3 WorldPosition(float2 uv) {
+    return WorldPosFromDepth(depth_tex.Sample(depth_sampler, uv), uv, moer_constants.param.clip2world);
+}
 
 // Per-pixel hash: 以整数像素坐标为输入，保证相邻像素得到不同的随机值，
 // 不依赖 noise texture，彻底避免 UV 采样粒度导致的 screen-fixed pattern。
@@ -25,8 +30,8 @@ float2 hash22(float2 pixel, uint sample_idx) {
 
 // reference: games202 & https://www.shadertoy.com/view/Ms33WB
 float CalculateSsao(float2 uv) {
-    float3 normal   = Raster::UnpackNormal(TextureHandle(moer_constants.param.normal_tex).Sample2D<float3>(uv));
-    float3 position = WorldPosFromDepthTexture(moer_constants.param.depth_tex, uv, moer_constants.param.clip2world);
+    float3 normal   = Raster::UnpackNormal(normal_tex.Sample(surface_sampler, uv).rgb);
+    float3 position = WorldPosition(uv);
 
     float  ao               = 0.0;
     float2 sample_radius_uv = moer_constants.param.ssao_radius * moer_constants.param.inv_resolution;
@@ -35,7 +40,7 @@ float CalculateSsao(float2 uv) {
     for (uint i = 0; i < moer_constants.param.ssao_sample_count; i++) {
         float2 offset = hash22(pixel, i) * 2.0 - 1.0;
         float3 sample_position =
-            WorldPosFromDepthTexture(moer_constants.param.depth_tex, uv + offset * sample_radius_uv, moer_constants.param.clip2world);
+            WorldPosition(uv + offset * sample_radius_uv);
 
         float3 sample_displacement = sample_position - position;
         float  sample_distance     = length(sample_displacement);

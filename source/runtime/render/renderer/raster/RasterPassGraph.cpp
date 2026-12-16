@@ -496,7 +496,6 @@ void LightingPass::AddToGraph(
                 .Read(resources.depth, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.shadow_mask, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.lighting_data, RenderGraph::BufferAccessType::ShaderRead)
-                .Read(resources.cubemap, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.probe_volume)
                 .Write(resources.lighting_output, RenderGraph::TextureAccessType::ColorAttachment);
             if (resources.scene_lights.IsValid()) {
@@ -627,9 +626,12 @@ void AoPass::AddToGraph(
     );
     const bool ray_query = ui_config.ao_mode == EAoMode::RTAO || ui_config.ao_mode == EAoMode::RTAO_AO_ONLY;
     const bool ssdo = ui_config.ao_mode == EAoMode::SSDO || ui_config.ao_mode == EAoMode::SSDO_AO_ONLY;
+    const auto noise = ray_query ?
+        ImportRasterTexture(graph, "RTAO.noise", context.textures.noise_tex.tex.Get()) :
+        RenderGraph::TextureHandle{};
     graph.AddRecordPass(
         "AmbientOcclusion",
-        [resources, ray_query, ssdo](RenderGraph::PassBuilder& builder) {
+        [resources, ray_query, ssdo, noise](RenderGraph::PassBuilder& builder) {
             builder
                 .ExecuteOn(
                     RenderGraph::QueueRole::Graphics,
@@ -637,7 +639,6 @@ void AoPass::AddToGraph(
                 )
                 .Read(resources.normal, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.depth, RenderGraph::TextureAccessType::Sampled)
-                .Read(resources.lighting_output, RenderGraph::TextureAccessType::Sampled)
                 .Write(
                     resources.ao_only,
                     ray_query ? RenderGraph::TextureAccessType::Storage :
@@ -650,9 +651,11 @@ void AoPass::AddToGraph(
                 )
                 .Read(resources.motion_vector_data, RenderGraph::BufferAccessType::ShaderRead);
             if (ssdo) {
+                builder.Read(resources.lighting_output, RenderGraph::TextureAccessType::Sampled);
                 builder.Write(resources.indirect, RenderGraph::TextureAccessType::ColorAttachment);
             }
             if (ray_query) {
+                builder.Read(noise, RenderGraph::TextureAccessType::Sampled);
                 builder.Write(resources.geometry, RenderGraph::TextureAccessType::Storage);
             }
         },
@@ -708,7 +711,6 @@ void AoPass::AddCompositeToGraph(
 
 void RtaoDenoiserPass::AddToGraph(
     RenderGraph&        graph,
-    RasterContext&      context,
     const RasterConfig& ui_config,
     const Camera&       camera,
     AoFrameResources    frame,
@@ -721,8 +723,8 @@ void RtaoDenoiserPass::AddToGraph(
     auto prepared = graph.AddSetupPass(
         "RtaoDenoise.Prepare",
         uint8{0},
-        [this, &context, &ui_config, &camera, frame](const uint8&) {
-            return Prepare(context, ui_config, camera, frame);
+        [this, &ui_config, &camera, frame](const uint8&) {
+            return Prepare(ui_config, camera, frame);
         }
     );
     if (!prepared.IsValid()) {
@@ -750,17 +752,16 @@ void RtaoDenoiserPass::AddToGraph(
 
 void BilateralFilterDenoiserPass::AddToGraph(
     RenderGraph& graph,
-    const RasterContext& context,
     const RasterConfig& ui_config,
-    TextureWithHandle input_image,
+    RasterTexture input_image,
     GraphResources resources
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.BilateralFilterDenoiserPass");
     auto prepared = graph.AddSetupPass(
         "BilateralDenoise.Prepare",
         std::move(input_image),
-        [this, &context, &ui_config](const TextureWithHandle& input) {
-            return Prepare(context, ui_config, input);
+        [this, &ui_config](const RasterTexture& input) {
+            return Prepare(ui_config, input);
         }
     );
     if (!prepared.IsValid()) {
@@ -787,14 +788,14 @@ void SsrPass::AddToGraph(
     const RasterContext& context,
     const RasterConfig& ui_config,
     const Camera& camera,
-    TextureWithHandle input_image,
+    RasterTexture input_image,
     GraphResources resources
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.SsrPass");
     auto prepared = graph.AddSetupPass(
         "ScreenSpaceReflection.Prepare",
         std::move(input_image),
-        [this, &context, &ui_config, &camera](const TextureWithHandle& input) {
+        [this, &context, &ui_config, &camera](const RasterTexture& input) {
             return Prepare(context, ui_config, camera, input);
         }
     );
@@ -825,7 +826,7 @@ void AaPass::AddToGraph(
     const RasterContext& context,
     const RasterConfig& ui_config,
     const Camera& camera,
-    TextureWithHandle input_image,
+    RasterTexture input_image,
     uint8 smaa_phase,
     GraphResources resources
 ) {
@@ -833,7 +834,7 @@ void AaPass::AddToGraph(
     auto prepared = graph.AddSetupPass(
         "AntiAliasing.Prepare",
         std::move(input_image),
-        [this, &context, &ui_config, &camera, smaa_phase](const TextureWithHandle& input) {
+        [this, &context, &ui_config, &camera, smaa_phase](const RasterTexture& input) {
             return Prepare(context, ui_config, camera, input, smaa_phase);
         }
     );
@@ -842,7 +843,7 @@ void AaPass::AddToGraph(
     }
 
     using State       = RenderGraph::TextureAccessType;
-    const auto import = [&](std::string_view name, const TextureWithHandle& texture) {
+    const auto import = [&](std::string_view name, const RasterTexture& texture) {
         return ImportRasterTexture(graph, name, texture.tex.Get());
     };
     const auto texture_1 = import("AA.edges_or_luma", context.textures.aa_texture_1);
@@ -854,9 +855,6 @@ void AaPass::AddToGraph(
             builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Graphics)
                 .Read(resources.input, State::Sampled)
                 .Write(texture_1, State::ColorAttachment);
-            if (temporal) {
-                builder.Read(resources.depth, State::Sampled);
-            }
         },
         [this, prepared](CommandList& commands) {
             RecordEdgesOrLuma(commands, prepared.Get());
@@ -866,8 +864,8 @@ void AaPass::AddToGraph(
     RenderGraph::TextureHandle texture_2{};
     if (smaa) {
         texture_2 = import("AA.weights", context.textures.aa_texture_2);
-        const auto area = import("AA.area", smaa_area_tex);
-        const auto search = import("AA.search", smaa_search_tex);
+        const auto area = ImportRasterTexture(graph, "AA.area", smaa_area_tex.Get());
+        const auto search = ImportRasterTexture(graph, "AA.search", smaa_search_tex.Get());
         graph.AddRecordPass(
             "AA.Weights",
             [=](RenderGraph::PassBuilder& builder) {
@@ -888,10 +886,11 @@ void AaPass::AddToGraph(
         "AA.Blend",
         [=](RenderGraph::PassBuilder& builder) {
             builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Graphics)
-                .Read(texture_1, State::Sampled)
                 .Write(blend_output, State::ColorAttachment);
             if (smaa) {
                 builder.Read(resources.input, State::Sampled).Read(texture_2, State::Sampled);
+            } else {
+                builder.Read(texture_1, State::Sampled);
             }
         },
         [this, prepared](CommandList& commands) {
@@ -900,7 +899,7 @@ void AaPass::AddToGraph(
         RenderGraph::PassRecordPolicy::ParallelAllowed
     );
     if (temporal) {
-        // An invalid history samples the current output, exactly as Prepare's shader handle does.
+        // An invalid history samples the current output, matching Prepare's previous_color.
         const auto previous = history_valid ? import("AA.previous", *aa_texture_34[smaa_phase ^ 1u]) : blend_output;
         graph.AddRecordPass(
             "AA.Resolve",
@@ -908,7 +907,6 @@ void AaPass::AddToGraph(
                 builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Graphics)
                     .Read(blend_output, State::Sampled)
                     .Read(previous, State::Sampled)
-                    .Read(texture_1, State::Sampled)
                     .Write(resources.aa_output, State::ColorAttachment);
             },
             [this, prepared](CommandList& commands) {
@@ -923,7 +921,7 @@ void BloomPass::AddToGraph(
     RenderGraph& graph,
     const RasterContext& context,
     const RasterConfig& raster_config,
-    TextureWithHandle input_texture,
+    RasterTexture input_texture,
     GraphResources resources
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.BloomPass");
@@ -933,7 +931,7 @@ void BloomPass::AddToGraph(
     auto prepared = graph.AddSetupPass(
         "Bloom.Prepare",
         std::move(input_texture),
-        [this, &context, &raster_config](const TextureWithHandle& input) {
+        [this, &context, &raster_config](const RasterTexture& input) {
             return Prepare(context, raster_config, input);
         }
     );
@@ -1071,7 +1069,7 @@ void CsmGizmoPass::AddToGraph(
         return;
     }
 
-    const auto data = ImportRasterBuffer(graph, "CsmGizmo.data", m_cascade_data_buffer.buf.Get());
+    const auto data = ImportRasterBuffer(graph, "CsmGizmo.data", m_cascade_data_buffer.Get());
     graph.AddRecordPass(
         "CsmGizmo.Upload",
         [=](RenderGraph::PassBuilder& builder) {

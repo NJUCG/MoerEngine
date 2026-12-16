@@ -18,9 +18,15 @@ namespace Moer::Render::Raster {
 class RtaoDenoiserPassPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(RtaoDenoiserPassPipeline);
-    DEFINE_SHADER_CONSTANT(RtaoDenoiserPassBindlessParam, param);
-    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_ARGS(bdls, param);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(history_ao_tex);
+    DEFINE_SHADER_TEX(curr_ao_tex);
+    DEFINE_SHADER_TEX(motion_vector_tex);
+    DEFINE_SHADER_TEX(current_geometry_tex);
+    DEFINE_SHADER_TEX(history_geometry_tex);
+    DEFINE_SHADER_SAMPLER(ao_sampler);
+    DEFINE_SHADER_CONSTANT(RtaoDenoiserPassParam, param);
+    DEFINE_SHADER_ARGS(history_ao_tex, curr_ao_tex, motion_vector_tex, current_geometry_tex, history_geometry_tex, ao_sampler, param);
 };
 
 // Reads noisy AO and the last accepted final output, then writes this frame's
@@ -37,9 +43,8 @@ public:
     };
 
     struct RecordParameters {
-        BindlessArrayRef              bindless{};
-        TextureWithHandle             output{};
-        RtaoDenoiserPassBindlessParam denoise{};
+        AoFrameResources      frame{};
+        RtaoDenoiserPassParam denoise{};
     };
 
     RtaoDenoiserPass(RasterContext& context) {
@@ -53,20 +58,13 @@ public:
     }
 
     [[nodiscard]] RecordParameters Prepare(
-        const RasterContext&    context,
         const RasterConfig&     config,
         const Camera&           camera,
         const AoFrameResources& frame
     ) const {
         RecordParameters parameters{};
-        parameters.bindless              = context.bdls;
-        parameters.output                = frame.Output();
+        parameters.frame                 = frame;
         auto& param                      = parameters.denoise;
-        param.history_ao_tex             = frame.PreviousOutput().hdl;
-        param.curr_ao_tex                = frame.EvaluationOutput().hdl;
-        param.motion_vector_tex          = frame.camera_motion.hdl;
-        param.current_geometry_tex       = frame.CurrentGeometry().hdl;
-        param.history_geometry_tex       = frame.PreviousGeometry().hdl;
         param.camera_position            = camera.GetPosition();
         param.inv_resolution             = float2(1.0f) / float2(frame.Output().GetSize());
         param.history_ratio              = frame.has_denoised_history ? config.rtao_denoiser_history_ratio : 0.f;
@@ -80,18 +78,20 @@ public:
     }
 
     void RecordDenoise(CommandList& cmd_list, const RecordParameters& parameters) {
-        cmd_list.Gfx(rtao_denoiser_pso, parameters.bindless, parameters.denoise)
+        const auto& frame = parameters.frame;
+        cmd_list.Gfx(
+                    rtao_denoiser_pso, frame.PreviousOutput().tex, frame.EvaluationOutput().tex, frame.camera_motion.tex, frame.CurrentGeometry().tex, frame.PreviousGeometry().tex, Sampler(SF_LINEAR, frame.half_resolution ? SAM_CLAMP_TO_EDGE : SAM_REPEAT), parameters.denoise
+        )
             .Draw(
                 "RtaoDenoiser Pass",
-                parameters.output.GetRect2D(),
+                frame.Output().GetRect2D(),
                 std::move(RasterTool::GetFullScreenDrawDatas()),
-                ColorAttachment(parameters.output.tex)
+                ColorAttachment(frame.Output().tex)
             );
     }
 
     void AddToGraph(
         RenderGraph&        graph,
-        RasterContext&      context,
         const RasterConfig& ui_config,
         const Camera&       camera,
         AoFrameResources    frame,

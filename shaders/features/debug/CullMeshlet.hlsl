@@ -1,3 +1,4 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "features/debug/Cull.hlsl"
 struct MeshletCullInput {
   uint counter_buffer_offset;
@@ -17,34 +18,26 @@ struct CameraCullData {
   float aspect_ratio;
 };
 
-[[vk::binding(0, 0)]] ConstantBuffer<VirtualView> views : register(b0);
+ConstantBuffer<VirtualView> views;
 
-[[vk::binding(0, 1)]] StructuredBuffer<InstanceData> instance_data
-    : register(t0, space0);
-[[vk::binding(1, 1)]] StructuredBuffer<InstanceMeshletInfo>
-    instance_meshlet_info : register(t1, space0);
+StructuredBuffer<InstanceData> instance_data;
+StructuredBuffer<InstanceMeshletInfo> instance_meshlet_info;
 
-[[vk::binding(0, 2)]] StructuredBuffer<InstanceMeshletCullInfo>
-    instance_meshlet_cull_info : register(t2, space0);
+StructuredBuffer<InstanceMeshletCullInfo> instance_meshlet_cull_info;
 
-[[vk::binding(1, 2)]] RWStructuredBuffer<InstanceMeshletCullInfo>
-    recheck_cull_info : register(u0, space0);
+RWStructuredBuffer<InstanceMeshletCullInfo> recheck_cull_info;
 
-[[vk::binding(0, 3)]] StructuredBuffer<MeshletDesc> meshlet_info_buffer
-    : register(t0, space1);
-[[vk::binding(1, 3)]] StructuredBuffer<MeshletBound> meshlet_bound_buffer
-    : register(t1, space1);
+StructuredBuffer<MeshletDesc> meshlet_info_buffer;
+StructuredBuffer<MeshletBound> meshlet_bound_buffer;
 
 // 0 for processed instance, 1 for processed meshlet
-[[vk::binding(0, 4)]] RWByteAddressBuffer counters_buffer
-    : register(u0, space1);
-[[vk::binding(1, 4)]] RWStructuredBuffer<DrawCommandData> command_buffer
-    : register(u1, space1);
+RWByteAddressBuffer counters_buffer;
+RWStructuredBuffer<DrawCommandData> command_buffer;
 
-[[vk::binding(0, 5)]] Texture2D<float> hiz_depth : register(t0, space2);
-[[vk::binding(1, 5)]] SamplerState depth_sampler : register(s0, space0);
+Texture2D<float> hiz_depth;
+SamplerState depth_sampler;
 
-[[vk::push_constant]] ConstantBuffer<MeshletCullInput> input;
+MOER_PUSH_CONSTANT ConstantBuffer<MeshletCullInput> input;
 
 [numthreads(64, 1, 1)] void prepass(uint3 dtid
                                     : SV_DispatchThreadID) {
@@ -97,7 +90,7 @@ struct CameraCullData {
   cmd_offset += lane_offset;
 
   if (visible) {
-    DrawCommandData cmd;
+    DrawCommandData cmd = (DrawCommandData)0;
     MeshletDesc meshlet_desc = meshlet_info_buffer[cull_info.meshlet_id];
     InstanceMeshletInfo instance_mesh_info =
         instance_meshlet_info[cull_info.instance_id];
@@ -144,7 +137,7 @@ struct CameraCullData {
   cmd_offset = WaveReadLaneFirst(cmd_offset) + lane_offset;
 
   if (visible) {
-    DrawCommandData cmd;
+    DrawCommandData cmd = (DrawCommandData)0;
     MeshletDesc meshlet_desc = meshlet_info_buffer[cull_info.meshlet_id];
     InstanceMeshletInfo instance_mesh_info =
         instance_meshlet_info[cull_info.instance_id];

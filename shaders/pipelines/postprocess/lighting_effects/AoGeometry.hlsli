@@ -10,15 +10,18 @@ struct AoSurface {
     float3 normal;
 };
 
-AoSurface LoadAoSurface(float2 uv, uint depth_handle, uint normal_handle) {
+Texture2D<float> depth_tex;
+Texture2D<float4> normal_tex;
+
+AoSurface LoadAoSurface(float2 uv) {
     uint width, height;
-    TextureHandle(depth_handle).GetTexture2D<float>().GetDimensions(width, height);
+    depth_tex.GetDimensions(width, height);
     uint2 size = uint2(width, height);
     uint2 pixel = min(uint2(saturate(uv) * size), size - 1);
     AoSurface surface;
     surface.uv = (float2(pixel) + 0.5) / size;
-    surface.depth = TextureHandle(depth_handle).GetTexture2D<float>().Load(int3(pixel, 0));
-    float3 normal = Raster::UnpackNormal(TextureHandle(normal_handle).GetTexture2D<float3>().Load(int3(pixel, 0)));
+    surface.depth = depth_tex.Load(int3(pixel, 0));
+    float3 normal = Raster::UnpackNormal(normal_tex.Load(int3(pixel, 0)).rgb);
     surface.normal = dot(normal, normal) > Epsilon ? normalize(normal) : float3(0, 0, 0);
     return surface;
 }

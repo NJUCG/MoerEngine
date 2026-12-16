@@ -40,11 +40,6 @@ void WriteBindlessArray(OutputStream& stream, const ReflectParamInfo::BindlessAr
         stream << value.set << value.binding << value.count << value.desc_type << value.resource_type
                << value.stage_bits << uint32(value.custom_flag.active);
     }
-    stream << uint8(bindings.index_table_address.has_value());
-    if (bindings.index_table_address) {
-        const auto& address = *bindings.index_table_address;
-        stream << address.offset << address.size << address.padded_size << uint32(address.custom_flag.active);
-    }
 }
 
 ReflectParamInfo::BindlessArray ReadBindlessArray(InputStream& stream) {
@@ -69,21 +64,20 @@ ReflectParamInfo::BindlessArray ReadBindlessArray(InputStream& stream) {
         value.custom_flag = ReadActiveFlag(stream);
         *binding          = value;
     }
-    uint8 address_present = 0;
-    stream >> address_present;
-    if (address_present > 1) {
-        throw std::invalid_argument("Invalid bindless address presence flag");
-    }
-    if (address_present) {
-        ReflectParamInfo::Constant address{};
-        stream >> address.offset >> address.size >> address.padded_size;
-        address.custom_flag = ReadActiveFlag(stream);
-        bindings.index_table_address = address;
-    }
     return bindings;
 }
 
 } // namespace
+
+OutputStream& ShaderResourceIndex::operator<<(OutputStream& stream) const {
+    return stream << name << kind << byte_offset
+                  << layout.structure_stride << layout.format << layout.constant_size << layout.constant_copies;
+}
+
+InputStream& ShaderResourceIndex::operator>>(InputStream& stream) {
+    return stream >> name >> kind >> byte_offset
+                  >> layout.structure_stride >> layout.format >> layout.constant_size >> layout.constant_copies;
+}
 
 OutputStream& ReflectParamInfo::operator<<(OutputStream& stream) const {
     const auto* spirv_reflection = std::get_if<SpirvParameterReflection>(&backend_data);

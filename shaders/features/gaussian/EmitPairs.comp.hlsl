@@ -1,10 +1,11 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "shared/gaussian/GaussianRasterParameters.h"
 #include "features/gaussian/GaussianTileCull.hlsli"
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
-[[vk::binding(0, 0)]] StructuredBuffer<Moer::GProjectedGaussian> projected;
-[[vk::binding(1, 0)]] StructuredBuffer<uint> prefix;
-[[vk::binding(2, 0)]] StructuredBuffer<uint4> status;
-[[vk::binding(3, 0)]] RWStructuredBuffer<uint4> pairs;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianDispatchParams> param;
+StructuredBuffer<Moer::GProjectedGaussian> projected;
+StructuredBuffer<uint> prefix;
+StructuredBuffer<uint4> status;
+RWStructuredBuffer<uint4> pairs;
 [numthreads(256,1,1)]
 void main(uint3 thread_id : SV_DispatchThreadID) {
     uint value_id = thread_id.x;

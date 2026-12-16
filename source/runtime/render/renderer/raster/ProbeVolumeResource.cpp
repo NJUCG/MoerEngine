@@ -170,7 +170,7 @@ void ProbeVolumeResource::Create(RenderDevice& device, BindlessArrayRef& bdls) {
         atlas_usage
     );
     m_visibility_atlas_texture.hdl =
-        bdls->AllocateTexture(m_visibility_atlas_texture.tex->GetView(), atlas_sampler);
+        bdls->AllocateSampledTexture(m_visibility_atlas_texture.tex->GetView(), atlas_sampler);
 
     m_irradiance_atlas_texture.tex = device.CreateTexture(
         "Raster::ProbeVolume::IrradianceTextureAtlas",
@@ -179,7 +179,7 @@ void ProbeVolumeResource::Create(RenderDevice& device, BindlessArrayRef& bdls) {
         atlas_usage
     );
     m_irradiance_atlas_texture.hdl =
-        bdls->AllocateTexture(m_irradiance_atlas_texture.tex->GetView(), atlas_sampler);
+        bdls->AllocateSampledTexture(m_irradiance_atlas_texture.tex->GetView(), atlas_sampler);
     const std::array<TextureRef, 2> atlas_textures{
         m_visibility_atlas_texture.tex, m_irradiance_atlas_texture.tex
     };
@@ -1990,7 +1990,6 @@ ProbeUpdateParam ProbeVolumeResource::BuildUpdateParam(
     const VolumeSnapshot& volume,
     uint32                volume_index,
     uint32                brick_index,
-    const GpuScene::Res&  gpu_scene,
     uint32                light_count,
     bool                  history_valid
 ) const {
@@ -2022,7 +2021,8 @@ ProbeUpdateParam ProbeVolumeResource::BuildUpdateParam(
     param.probe_sky_color      = float4(snapshot.sky_color.x, snapshot.sky_color.y, snapshot.sky_color.z, snapshot.sky_intensity);
     param.probe_ground_color =
         float4(snapshot.ground_color.x, snapshot.ground_color.y, snapshot.ground_color.z, 0.0f);
-    param.probe_update_context = uint4(gpu_scene.light_buf.hdl, light_count, 0u, brick_index);
+    param.light_count = light_count;
+    param.brick_index = brick_index;
     param.probe_ray_rotation = BuildProbeRayRotation(snapshot.frame_index, volume_index, brick_index);
     param.probe_trace_config =
         float4(snapshot.trace_distance, snapshot.visibility_bias, float(snapshot.trace_ray_count), 0.0f);
@@ -2032,7 +2032,6 @@ ProbeUpdateParam ProbeVolumeResource::BuildUpdateParam(
 ProbeVolumeResource::UpdateInfo
 ProbeVolumeResource::PrepareUpdate(
     const RasterConfig&     config,
-    const GpuScene::Res&    gpu_scene,
     const SceneUpdateBatch& scene_updates,
     float3                  camera_position,
     uint64                  frame_index
@@ -2316,7 +2315,6 @@ ProbeVolumeResource::PrepareUpdate(
             volume,
             brick.volume_index,
             brick_index,
-            gpu_scene,
             scene_updates.light_count,
             !mandatory
         );

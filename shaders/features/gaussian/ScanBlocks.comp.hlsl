@@ -1,8 +1,9 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "features/gaussian/GaussianMath.hlsli"
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
-[[vk::binding(0, 0)]] StructuredBuffer<uint> input_values;
-[[vk::binding(1, 0)]] RWStructuredBuffer<uint> prefix;
-[[vk::binding(2, 0)]] RWStructuredBuffer<uint> block_sums;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianDispatchParams> param;
+StructuredBuffer<uint> input_values;
+RWStructuredBuffer<uint> prefix;
+RWStructuredBuffer<uint> block_sums;
 groupshared uint values[256];
 [numthreads(256,1,1)]
 void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID) {

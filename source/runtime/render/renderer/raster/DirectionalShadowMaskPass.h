@@ -13,10 +13,14 @@ namespace Moer::Render::Raster {
 class DirectionalShadowMaskPassPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(DirectionalShadowMaskPassPipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(normal_tex);
+    DEFINE_SHADER_TEX(depth_tex);
     DEFINE_SHADER_BUFFER(lighting_data);
+    DEFINE_SHADER_SAMPLER(surface_sampler);
+    DEFINE_SHADER_SAMPLER(depth_sampler);
     DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(DirectionalShadowMaskPassBindlessParam, param);
-    DEFINE_SHADER_ARGS(lighting_data, bdls, param);
+    DEFINE_SHADER_ARGS(normal_tex, depth_tex, lighting_data, surface_sampler, depth_sampler, bdls);
 };
 
 class DirectionalShadowMaskPass {
@@ -30,10 +34,8 @@ public:
     };
 
     struct RecordParameters {
-        uint32                                        normal_handle{0};
-        uint32                                        depth_handle{0};
-        TextureRef       normal_owner{};
-        DepthBufferRef   depth_owner{};
+        TextureRef                                    normal{};
+        DepthBufferRef                                depth{};
         StaticArray<DepthBufferRef, CSM_MAX_CASCADES> cascade_shadow_owners{};
         StaticArray<TextureRef, RasterContext::PointShadowData::MAX_POINT_SHADOWS>
             point_shadow_owners{};

@@ -55,7 +55,7 @@ BloomPass::BloomPass(ShaderManager& manager, EPixelFormat scene_format) {
 BloomPass::RecordParameters BloomPass::Prepare(
     const RasterContext& context,
     const RasterConfig&  raster_config,
-    TextureWithHandle    input_texture
+    RasterTexture    input_texture
 ) const {
     return Prepare(
         raster_config.bloom_enabled,
@@ -67,9 +67,9 @@ BloomPass::RecordParameters BloomPass::Prepare(
 
 BloomPass::RecordParameters BloomPass::Prepare(
     bool              enabled,
-    TextureWithHandle input,
-    TextureWithHandle downsample,
-    TextureWithHandle upsample
+    RasterTexture input,
+    RasterTexture downsample,
+    RasterTexture upsample
 ) const {
     RecordParameters parameters{};
     parameters.enabled               = enabled;
@@ -193,10 +193,10 @@ void BloomPass::Record(CommandList& cmd_list, const RecordParameters& parameters
     RecordApply(cmd_list, parameters);
 }
 
-TextureWithHandle BloomPass::Process(
+RasterTexture BloomPass::Process(
     RasterContext&      context,
     const RasterConfig& raster_config,
-    TextureWithHandle   input_texture
+    RasterTexture   input_texture
 ) {
     const RecordParameters parameters = Prepare(context, raster_config, std::move(input_texture));
     Record(context.cmd_list, parameters);

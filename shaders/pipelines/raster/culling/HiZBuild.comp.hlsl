@@ -1,13 +1,14 @@
+#include "core/common/ShaderAttributes.hlsli"
 #ifndef HIZ_REVERSE_Z
 #define HIZ_REVERSE_Z 1
 #endif
 
 #include "shared/raster/culling/ShaderParameters.h"
 
-[[vk::push_constant]] ConstantBuffer<Moer::HiZBuildParam> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::HiZBuildParam> param;
 
-[[vk::binding(0, 0)]] Texture2D<float> src_texture;
-[[vk::binding(1, 0), vk::image_format("r16f")]] RWTexture2D<float> dst_texture;
+Texture2D<float> src_texture;
+MOER_IMAGE_FORMAT("r16f") RWTexture2D<float> dst_texture;
 
 float reduce_depth(float4 depth) {
 #if HIZ_REVERSE_Z

@@ -1,9 +1,10 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "core/common/Common.hlsl"
 #include "shared/raster/ShaderParameters.h"
 
-[[vk::binding(0, 0)]] Texture2D<float4> input_tex : register(t0);
-[[vk::binding(1, 0)]] SamplerState      linear_sampler : register(s0);
-[[vk::push_constant]] ConstantBuffer<Moer::BloomPrefilterParam> param;
+Texture2D<float4> input_tex;
+SamplerState      linear_sampler;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::BloomPrefilterParam> param;
 
 float Luminance(float3 color) {
     return dot(color, float3(0.2126, 0.7152, 0.0722));

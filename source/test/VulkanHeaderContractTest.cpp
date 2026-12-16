@@ -17,7 +17,7 @@
 #endif
 
 #include "rhi/RHIWindowSurface.h"
-#include "rhi/backends/vulkan/VulkanBindlessArray.h"
+#include "rhi/backends/vulkan/VulkanBindlessTables.h"
 #include "rhi/backends/vulkan/VulkanCommandContext.h"
 #include "rhi/backends/vulkan/VulkanCommandProfiler.h"
 #include "rhi/backends/vulkan/VulkanCommandQueries.h"

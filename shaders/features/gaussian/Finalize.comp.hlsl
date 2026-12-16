@@ -1,7 +1,8 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "shared/gaussian/GaussianRasterParameters.h"
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianDispatchParams> param;
-[[vk::binding(0, 0)]] StructuredBuffer<uint> prefix;
-[[vk::binding(1, 0)]] RWStructuredBuffer<uint4> status;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianDispatchParams> param;
+StructuredBuffer<uint> prefix;
+RWStructuredBuffer<uint4> status;
 [numthreads(1,1,1)]
 void main() {
     uint pair_count = param.info.x == 0 ? 0 : prefix[param.info.x - 1];

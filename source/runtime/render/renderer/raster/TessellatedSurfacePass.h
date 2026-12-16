@@ -30,9 +30,9 @@ public:
         bool                   enabled{false};
         TessellatedSurfaceData data{};
         BufferRef              surface_data{};
-        TextureWithHandle      base_color{};
-        TextureWithHandle      normal{};
-        TextureWithHandle      metal_rough_ao{};
+        RasterTexture          base_color{};
+        RasterTexture          normal{};
+        RasterTexture          metal_rough_ao{};
         TextureView            depth{};
         Rect2D                 render_area{};
         uint32                 instance_count{0};

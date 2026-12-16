@@ -53,6 +53,7 @@ public:
 class GenerateInitialSamplePipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(GenerateInitialSamplePipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
     DI_BINDINGS();
     DEFINE_SHADER_ARGS(DI_SHADER_ARGS());
 };
@@ -60,6 +61,7 @@ public:
 class TemporalResamplePipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(TemporalResamplePipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
     DI_BINDINGS();
     DEFINE_SHADER_ARGS(DI_SHADER_ARGS());
 };
@@ -67,6 +69,7 @@ public:
 class SpatialResamplePipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(SpatialResamplePipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
     DI_BINDINGS();
     DEFINE_SHADER_ARGS(DI_SHADER_ARGS());
 };
@@ -74,6 +77,7 @@ public:
 class DIShadeSamplePipeline : public ComputePipeline {
 public:
     DEFINE_COMPUTE_PIPELINE_CLASS(DIShadeSamplePipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
     DI_BINDINGS();
     DEFINE_SHADER_ARGS(DI_SHADER_ARGS());
 

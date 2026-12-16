@@ -1,11 +1,12 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "core/math/STL.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-[[vk::push_constant]] ConstantBuffer<Moer::TonemappingPipelineBindlessParam> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::TonemappingPipelineParam> param;
 
-[[vk::binding(0, 0)]] Texture2D    input_image;
-[[vk::binding(1, 0)]] Buffer<uint> exposure;
-[[vk::binding(2, 0)]] StructuredBuffer<uint> histogram;
+Texture2D    input_image;
+Buffer<uint> exposure;
+StructuredBuffer<uint> histogram;
 
 // ACES 拟合函数
 float3 ACESFilm(float3 x) {

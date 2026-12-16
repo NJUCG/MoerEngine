@@ -22,12 +22,35 @@
 
 namespace Moer::Render::Raster {
 
+// The attribute mask prevents reads of absent streams. Both binding modes still
+// need a valid buffer view, so reuse the position allocation for those streams.
+struct GeometryBuffers {
+    BufferRef positions;
+    BufferRef texcoords;
+    BufferRef materials;
+
+    GeometryBuffers() = default;
+    explicit GeometryBuffers(const GpuScene::Res& scene) :
+        positions(scene.position_buf.buf),
+        texcoords(scene.texcoord0_buf.buf ? scene.texcoord0_buf.buf : positions),
+        materials(scene.material_buf.buf) {}
+};
+
 class GeometryPassPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(GeometryPassPipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_BUFFER(instance_buf);
+    DEFINE_SHADER_BUFFER(visible_instance_id_buf);
+    DEFINE_SHADER_BUFFER(primitive_buf);
+    DEFINE_SHADER_BUFFER(position_buf);
+    DEFINE_SHADER_BUFFER(texcoord0_buf);
+    DEFINE_SHADER_BUFFER(material_buf);
+    DEFINE_SHADER_BUFFER(packed_normal_buf);
+    DEFINE_SHADER_BUFFER(packed_tangent_buf);
     DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(GeometryPassBindlessParam, param);
-    DEFINE_SHADER_ARGS(bdls, param);
+    DEFINE_SHADER_CONSTANT(GeometryPassParam, param);
+    DEFINE_SHADER_ARGS(instance_buf, visible_instance_id_buf, primitive_buf, position_buf, texcoord0_buf, material_buf, packed_normal_buf, packed_tangent_buf, bdls, param);
 
     MUTATION_BOOL(SHADOW_DEPTH_PASS);
     MUTATION_SET(MutationSet, SHADOW_DEPTH_PASS);
@@ -45,7 +68,10 @@ public:
 
     struct RecordParameters {
         CullingPass::RecordParameters culling{};
-        GeometryPassBindlessParam      shader{};
+        GeometryPassParam              shader{};
+        GeometryBuffers                geometry;
+        BufferRef                      normals;
+        BufferRef                      tangents;
         BindlessArrayRef               bindless{};
         BufferView                     index_buffer{};
         BufferView                     draw_commands{};
@@ -72,23 +98,15 @@ public:
                 RHIColorAttachmentInfo::Preset(PF_R8G8B8A8_UNORM)            // metal_rough_ao
             },
             depth_stencil_info,
-            context.textures.depth_linear_sampler.tex->GetFormat()
+            context.textures.depth->GetFormat()
         );
 
         GeometryPassPipeline::MutationSet mutation_set{};
         mutation_set.SetMutation<GeometryPassPipeline::SHADOW_DEPTH_PASS>(false);
 
-        Shader& vertex_shader = ShaderManager::Get().CompileShader(
-            ST_VERTEX, "pipelines/raster/deferred/geometry/GeometryPassVertex.hlsl", mutation_set
-        );
-        Shader& fragment_shader = ShaderManager::Get().CompileShader(
-            ST_FRAGMENT, "pipelines/raster/deferred/geometry/GeometryPassPixel.hlsl", mutation_set
-        );
-
-        pipeline = ShaderManager::Get()
-                       .Raster()
-                       .Vertex(vertex_shader)
-                       .Pixel(fragment_shader)
+        pipeline = context.manager.Raster()
+                       .Vertex("pipelines/raster/deferred/geometry/GeometryPassVertex.hlsl", "main", mutation_set)
+                       .Pixel("pipelines/raster/deferred/geometry/GeometryPassPixel.hlsl", "main", mutation_set)
                        .Build<GeometryPassPipeline>(std::move(pipeline_info));
     }
 
@@ -124,18 +142,8 @@ public:
             culling_options
         );
 
-        GeometryPassBindlessParam param{};
+        GeometryPassParam param{};
         param.world2clip = Transpose(camera.GetViewProjectionMatrix());
-
-        param.instance_buf_hdl              = gpu_scene_res.instance_buf.hdl;
-        param.visible_instance_id_buf_hdl   = context.gpu_culling_buffers.geometry.visible_instance_id_buf.hdl;
-        param.use_visible_instance_id_remap = 1;
-        param.primitive_buf_hdl             = gpu_scene_res.primitive_buf.hdl;
-        param.position_buf_hdl              = gpu_scene_res.position_buf.hdl;
-        param.packed_normal_buf_hdl         = gpu_scene_res.packed_normal_buf.hdl;
-        param.packed_tangent_buf_hdl        = gpu_scene_res.packed_tangent_buf.hdl;
-        param.texcoord0_buf_hdl             = gpu_scene_res.texcoord0_buf.hdl;
-        param.material_buf_hdl              = gpu_scene_res.material_buf.hdl;
 
         param.enable_alpha_test = raster_config.geometry_enable_alpha_test ? 1 : 0;
         param.alpha_test_blend_pixel_cutoff =
@@ -151,25 +159,40 @@ public:
 
         const auto& visibility = context.gpu_culling_buffers.geometry;
         return RecordParameters{
-            .culling = std::move(culling),
-            .shader = param,
-            .bindless = context.bdls,
-            .index_buffer = gpu_scene_res.index_buf.buf->GetView(),
-            .draw_commands = visibility.draw_cmd_buf->GetView(),
-            .draw_count = visibility.GetDrawCountView(),
+            .culling             = std::move(culling),
+            .shader              = param,
+            .geometry            = GeometryBuffers(gpu_scene_res),
+            .normals             = gpu_scene_res.packed_normal_buf.buf ? gpu_scene_res.packed_normal_buf.buf : gpu_scene_res.position_buf.buf,
+            .tangents            = gpu_scene_res.packed_tangent_buf.buf ? gpu_scene_res.packed_tangent_buf.buf : gpu_scene_res.position_buf.buf,
+            .bindless            = context.bdls,
+            .index_buffer        = gpu_scene_res.index_buf.buf->GetView(),
+            .draw_commands       = visibility.draw_cmd_buf->GetView(),
+            .draw_count          = visibility.GetDrawCountView(),
             .draw_command_stride = visibility.draw_cmd_buf->GetStride(),
-            .max_draw_count = visibility.max_draw_count,
-            .render_area = render_area,
-            .depth = context.textures.depth_linear_sampler.tex,
-            .base_color = context.textures.base_color.tex,
-            .normal = context.textures.normal.tex,
-            .metal_rough_ao = context.textures.metal_rough_ao.tex
+            .max_draw_count      = visibility.max_draw_count,
+            .render_area         = render_area,
+            .depth               = context.textures.depth,
+            .base_color          = context.textures.base_color.tex,
+            .normal              = context.textures.normal.tex,
+            .metal_rough_ao      = context.textures.metal_rough_ao.tex
         };
     }
 
     void RecordDraw(CommandList& cmd_list, const RecordParameters& parameters) {
         cmd_list.PushScopeWithTimeScope(RasterTool::GetGeometryDrawProfileScopeName());
-        auto draw_command = cmd_list.Gfx(pipeline, parameters.bindless, parameters.shader);
+        auto draw_command = cmd_list.Gfx(
+            pipeline,
+            parameters.culling.instances,
+            parameters.culling.visible_instance_ids,
+            parameters.culling.primitives,
+            parameters.geometry.positions,
+            parameters.geometry.texcoords,
+            parameters.geometry.materials,
+            parameters.normals,
+            parameters.tangents,
+            parameters.bindless,
+            parameters.shader
+        );
         draw_command.DrawIndirect(
             "Geometry Pass",
             parameters.render_area,

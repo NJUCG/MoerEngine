@@ -1,8 +1,9 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "features/gaussian/GaussianMath.hlsli"
 #include "shared/gaussian/GaussianShadowParameters.h"
-[[vk::push_constant]] ConstantBuffer<Moer::GaussianShadowDraw>  param;
-[[vk::binding(0, 0)]] StructuredBuffer<Moer::GGaussian>         gaussians;
-[[vk::binding(1, 0)]] StructuredBuffer<Moer::GGaussianInstance> instances;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::GaussianShadowDraw> param;
+StructuredBuffer<Moer::GGaussian>         gaussians;
+StructuredBuffer<Moer::GGaussianInstance> instances;
 struct Output {
     float4                 position : SV_Position;
     float2                 delta : TEXCOORD0;

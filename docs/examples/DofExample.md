@@ -1,5 +1,7 @@
 # 如何在MoerEngine中实现 景深 效果？
 
+> 本文的接入示例使用旧版 `Process` 和手动句柄接口。当前版本请参考 [SsrPass.h](../../source/runtime/render/renderer/raster/SsrPass.h) 和 [SsrPass::AddToGraph](../../source/runtime/render/renderer/raster/RasterPassGraph.cpp)。颜色与深度纹理在录制时已确定，应分别声明为 `Texture2D`，将对应视图和 `SamplerState` 按名称绑定，并在渲染图中声明读取。景深参数只需保存焦距、光圈等数值。详见[自动 Bindless](../../shaders/README.md#自动-bindless)。
+
 景深是一个经典的光学现象。
 
 请阅读 [虚幻引擎 Cinematic Depth of Field文档](https://dev.epicgames.com/documentation/zh-cn/unreal-engine/cinematic-depth-of-field-in-unreal-engine)，这篇文章写的特别优秀，有非常多解释光路的示意图，可以加深对于景深的理解。
@@ -176,13 +178,14 @@ processing_image = tonemapping_pass->Process(raster_context, raster_config, proc
      ```c++
      #include "core/common/Bindless.hlsl"
      #include "core/common/Common.hlsl"
-     BINDLESS_BINDINGS(3, 2, 4, 5)
+     DECLARE_BINDLESS_RESOURCES()
      #include "materials/Material.hlsli"
      #include "shared/raster/ShaderParameters.h"
      
-     [[vk::push_constant]] ConstantBuffer<Moer::DofPipelineBindlessParam> param;
+     DEFINE_SHADER_CONSTANT(Moer::DofPipelineBindlessParam, param)
      
      float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
+         const Moer::DofPipelineBindlessParam param = moer_constants.param;
          // uv 即 屏幕坐标，值域为[0, 1]，表示了不同的像素
      
          float3 color       = TextureHandle(param.input_color_tex).Sample2D<float4>(uv).rgb;
@@ -268,6 +271,7 @@ color = lerp(color, debug_color, param.debug_param);
 ```c++
 // 可以直接替换原来的main函数
 float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
+    const Moer::DofPipelineBindlessParam param = moer_constants.param;
 
     TextureHandle input_texture = TextureHandle(param.input_color_tex);
 
@@ -385,6 +389,7 @@ Shader可以实现无数种有趣、漂亮的动态效果。你可以在 [Shader
 
      ```c++
      float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
+         const Moer::DofPipelineBindlessParam param = moer_constants.param;
          // uv 即 屏幕坐标，值域为[0, 1]，表示了不同的像素
      
          float3 color       = TextureHandle(param.input_color_tex).Sample2D<float4>(uv).rgb;
@@ -437,6 +442,7 @@ $$虚化程度(COC, Circle\ of\ Confusion) = \Large\frac{像素到摄像机的�
 
   ```c++
   float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
+      const Moer::DofPipelineBindlessParam param = moer_constants.param;
       // uv 即 屏幕坐标，值域为[0, 1]，表示了不同的像素
   
       float3 color = TextureHandle(param.input_color_tex).Sample2D<float4>(uv).rgb;
@@ -481,6 +487,7 @@ $$虚化程度(COC, Circle\ of\ Confusion) = \Large\frac{像素到摄像机的�
 
 ```c++
 float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
+    const Moer::DofPipelineBindlessParam param = moer_constants.param;
     // uv 即 屏幕坐标，值域为[0, 1]，表示了不同的像素
 
     float3 color = TextureHandle(param.input_color_tex).Sample2D<float4>(uv).rgb;

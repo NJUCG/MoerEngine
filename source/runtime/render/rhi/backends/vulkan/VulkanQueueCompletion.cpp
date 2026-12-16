@@ -140,10 +140,6 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& device, VulkanTimeline& 
         }
         descriptor_lease.reset();
     }
-    if (!gpu_submitted) {
-        FinalizeRejectedBindlessUpdates(submit);
-    }
-
     Array<std::function<void()>> callbacks         = std::move(submit.callbacks);
     Array<std::function<void()>> success_callbacks = std::move(submit.success_callbacks);
     submit.cmds.clear();

@@ -9,7 +9,7 @@
 using namespace Moer;
 using namespace Moer::Render;
 
-// Exercise the actual render graph and shader bindings across AO history changes.
+// Exercise the render graph across AO history changes, AA modes and filter inputs.
 // Numerical shader regression probes are separate; this checks integration/lifetime.
 int main(int argc, const char** argv) {
     struct Phase {
@@ -19,17 +19,19 @@ int main(int argc, const char** argv) {
         bool        denoise;
         float       indirect_intensity;
         uint32      ssr_samples;
+        EAaMode     aa = EAaMode::SMAA_1X;
+        EDenoiserMode filter = EDenoiserMode::NONE;
     };
     constexpr std::array phases{
         Phase{"rtao_full", EAoMode::RTAO, false, true, 1.f, 32},
         Phase{"rtao_half", EAoMode::RTAO, true, true, 1.f, 32},
         Phase{"rtao_history_disabled", EAoMode::RTAO, true, false, 1.f, 32},
         Phase{"rtao_history_reenabled", EAoMode::RTAO, true, true, 1.f, 32},
-        Phase{"ssdo_full_indirect_off", EAoMode::SSDO, false, true, 0.f, 32},
-        Phase{"ssdo_full_indirect_on", EAoMode::SSDO, false, true, 2.f, 32},
-        Phase{"ssdo_half", EAoMode::SSDO, true, true, 2.f, 32},
+        Phase{"ssdo_full_indirect_off", EAoMode::SSDO, false, true, 0.f, 32, EAaMode::FXAA_SIMPLIFIED},
+        Phase{"ssdo_full_indirect_on", EAoMode::SSDO, false, true, 2.f, 32, EAaMode::FXAA_QUALITY},
+        Phase{"ssdo_half", EAoMode::SSDO, true, true, 2.f, 32, EAaMode::SMAA_T2X},
         Phase{"ssdo_ao_only", EAoMode::SSDO_AO_ONLY, true, true, 2.f, 32},
-        Phase{"ssao", EAoMode::SSAO, true, true, 1.f, 32},
+        Phase{"ssao", EAoMode::SSAO, true, true, 1.f, 32, EAaMode::NONE, EDenoiserMode::BILATERAL_FILTER},
         Phase{"rtao_after_mode_switch", EAoMode::RTAO, true, true, 1.f, 32},
         Phase{"ssr_budget_exhausted", EAoMode::RTAO, false, true, 1.f, 1},
     };
@@ -41,6 +43,8 @@ int main(int argc, const char** argv) {
         config->selected_render_method = ERenderMethod::Raster;
         config->active_viewport_mode = EEditorViewportMode::Game;
         auto& raster = config->raster_config;
+        // Exercise one C++ buffer bound through four different stage sets on supported devices.
+        raster.tessellated_surface_enabled = true;
         raster.probe_gi_enabled = false;
         raster.ssr_is_ssr_enabled = true;
         raster.shadow_pcss_enabled = true;
@@ -69,6 +73,8 @@ int main(int argc, const char** argv) {
             const auto& phase = phases[phase_index];
             if (ready_frames % frames_per_phase == 0) {
                 raster.ao_mode = phase.ao;
+                raster.aa_mode = phase.aa;
+                raster.denoiser_mode = phase.filter;
                 raster.ao_half_resolution = phase.half_resolution;
                 raster.rtao_denoiser_enable = phase.denoise;
                 raster.ssdo_indirect_intensity = phase.indirect_intensity;

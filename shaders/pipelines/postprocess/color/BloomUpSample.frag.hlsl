@@ -1,10 +1,11 @@
-﻿#include "core/common/Common.hlsl"
+﻿#include "core/common/ShaderAttributes.hlsli"
+#include "core/common/Common.hlsl"
 #include "shared/raster/ShaderParameters.h"
 
-[[vk::binding(0, 0)]] Texture2D<float4> upsample_tex : register(t0);
-[[vk::binding(1, 0)]] Texture2D<float4> downsample_tex : register(t1);
-[[vk::binding(2, 0)]] SamplerState      linear_sampler : register(s0);
-[[vk::push_constant]] ConstantBuffer<Moer::BloomUpsampleParam> param;
+Texture2D<float4> upsample_tex;
+Texture2D<float4> downsample_tex;
+SamplerState      linear_sampler;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::BloomUpsampleParam> param;
 
 float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
     float x = param.inv_size.x * param.filter_radius;

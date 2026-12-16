@@ -16,10 +16,21 @@ namespace Moer::Render::Raster {
 class PbrMaterialShadingPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(PbrMaterialShadingPipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_TEX(gbuffer_base_color);
+    DEFINE_SHADER_TEX(gbuffer_normal);
+    DEFINE_SHADER_TEX(gbuffer_metal_rough_ao);
+    DEFINE_SHADER_TEX(gbuffer_depth);
+    DEFINE_SHADER_TEX(shadow_mask);
+    DEFINE_SHADER_TEX(lut_ggx_emu);
+    DEFINE_SHADER_TEX(lut_ggx_eavg);
+    DEFINE_SHADER_BUFFER(light_buf);
     DEFINE_SHADER_BUFFER(lighting_data);
+    DEFINE_SHADER_SAMPLER(surface_sampler);
+    DEFINE_SHADER_SAMPLER(depth_sampler);
     DEFINE_SHADER_BINDLESS_ARRAY(bdls);
     DEFINE_SHADER_CONSTANTS(LIGHTING_PASS_CONSTANTS);
-    DEFINE_SHADER_ARGS(lighting_data, bdls, param, extra_ambient_intensity);
+    DEFINE_SHADER_ARGS(gbuffer_base_color, gbuffer_normal, gbuffer_metal_rough_ao, gbuffer_depth, shadow_mask, lut_ggx_emu, lut_ggx_eavg, light_buf, lighting_data, surface_sampler, depth_sampler, bdls, param, extra_ambient_intensity);
 };
 
 class LightingPass {
@@ -31,7 +42,6 @@ public:
         RenderGraph::TextureHandle depth{};
         RenderGraph::TextureHandle shadow_mask{};
         RenderGraph::BufferHandle  lighting_data{};
-        RenderGraph::TextureHandle cubemap{};
         RenderGraph::TokenHandle   probe_volume{};
         RenderGraph::TextureHandle lighting_output{};
         RenderGraph::BufferHandle  scene_lights{};
@@ -39,23 +49,19 @@ public:
         BufferRef                  gaussian_shadow_data{};
     };
 
-    /**
-     * Immutable recording input captured on the render thread. Bindless handles
-     * alone do not own their resources, so every referenced buffer/texture is
-     * retained until the recorded source reaches a terminal submit callback.
-     */
     struct RecordParameters {
-        MaterialPassBindlessParam pass_param{};
+        LightingPassParam         pass_param{};
         float                     extra_ambient_intensity = 0.0f;
         BufferRef                 lighting_data{};
-        BufferRef                 light_buffer_owner{};
+        BufferRef                 light_buffer{};
         BindlessArrayRef          bindless{};
-        TextureRef                base_color_owner{};
-        TextureRef                normal_owner{};
-        TextureRef                metal_rough_ao_owner{};
-        DepthBufferRef            depth_owner{};
-        TextureRef                cubemap_owner{};
-        TextureRef                shadow_mask_owner{};
+        TextureRef                base_color{};
+        TextureRef                normal{};
+        TextureRef                metal_rough_ao{};
+        DepthBufferRef            depth{};
+        TextureRef                shadow_mask{};
+        TextureRef                lut_ggx_emu{};
+        TextureRef                lut_ggx_eavg{};
         TextureRef                output{};
         Rect2D                    render_area{};
     };
@@ -80,27 +86,21 @@ public:
         pass_param.extra_ambient_color     = ui_config.shading_extra_ambient_color;
         parameters.extra_ambient_intensity = ui_config.shading_extra_ambient_intensity;
         pass_param.enable_extra_ambient    = ui_config.shading_enable_extra_ambient;
-        pass_param.shading_mode            = static_cast<uint32>(ui_config.shading_mode);
 
-        pass_param.gbuffer_base_color     = context.textures.base_color.hdl;
-        pass_param.gbuffer_normal         = context.textures.normal.hdl;
-        pass_param.gbuffer_metal_rough_ao = context.textures.metal_rough_ao.hdl;
-        pass_param.gbuffer_depth          = context.textures.depth_nearest_sampler.hdl;
 
         const auto& gpu_scene_res     = context.GetGpuSceneRes();
-        pass_param.light_buf_hdl      = gpu_scene_res.light_buf.hdl;
-        pass_param.cubemap_handle     = context.textures.cubemap_tex.hdl;
-        pass_param.shadow_mask_handle = context.textures.shadow_mask.hdl;
 
-        parameters.lighting_data        = context.lighting_data_buffer.buf;
-        parameters.light_buffer_owner   = gpu_scene_res.light_buf.buf;
+        parameters.lighting_data = context.lighting_data_buffer;
+        // No light buffer is allocated for an unlit scene. A zero light count skips all reads.
+        parameters.light_buffer         = gpu_scene_res.light_buf.buf ? gpu_scene_res.light_buf.buf : gpu_scene_res.instance_buf.buf;
+        parameters.lut_ggx_emu          = context.textures.lut_ggx_emu.tex;
+        parameters.lut_ggx_eavg         = context.textures.lut_ggx_eavg.tex;
         parameters.bindless             = context.bdls;
-        parameters.base_color_owner     = context.textures.base_color.tex;
-        parameters.normal_owner         = context.textures.normal.tex;
-        parameters.metal_rough_ao_owner = context.textures.metal_rough_ao.tex;
-        parameters.depth_owner          = context.textures.depth_nearest_sampler.tex;
-        parameters.cubemap_owner        = context.textures.cubemap_tex.tex;
-        parameters.shadow_mask_owner    = context.textures.shadow_mask.tex;
+        parameters.base_color           = context.textures.base_color.tex;
+        parameters.normal               = context.textures.normal.tex;
+        parameters.metal_rough_ao       = context.textures.metal_rough_ao.tex;
+        parameters.depth                = context.textures.depth;
+        parameters.shadow_mask          = context.textures.shadow_mask.tex;
         parameters.output               = context.textures.lighting_output.tex;
         parameters.render_area          = context.textures.lighting_output.GetRect2D();
         return parameters;
@@ -110,7 +110,17 @@ public:
         cmd_list
             .Gfx(
                 pipeline,
+                parameters.base_color,
+                parameters.normal,
+                parameters.metal_rough_ao,
+                parameters.depth->GetView(),
+                parameters.shadow_mask,
+                parameters.lut_ggx_emu,
+                parameters.lut_ggx_eavg,
+                parameters.light_buffer,
                 parameters.lighting_data,
+                Sampler(SF_LINEAR, SAM_REPEAT),
+                Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE),
                 parameters.bindless,
                 parameters.pass_param,
                 parameters.extra_ambient_intensity

@@ -236,14 +236,17 @@ struct ProbeUpdateParam {
     float4 probe_volume_spacing; // xyz = cell spacing, w = visibility history weight
     float4 probe_sky_color;      // rgb = sky tint, w = sky intensity
     float4 probe_ground_color;   // rgb = fallback lower-hemisphere tint, w = reserved
-    uint4  probe_update_context; // x = light buffer, y = light count, z = environment cubemap, w = resident brick index
+    uint   light_count;
+    uint   brick_index;
+    uint   has_environment;
+    uint   padding;
     float4 probe_ray_rotation;   // xyzw = world-space ray rotation quaternion
     float4 probe_trace_config;   // x = max ray distance, y = trace bias, z = ray count, w = ray query enabled
 };
 
 struct ProbeGizmoParam {
     float4x4 world2clip;
-    uint4    probe_volume_config; // probes: x = mode, y = color mode, z = probe buffer handle, w = probe count; bounds: x = mode, yzw = origin bits
+    uint4    probe_volume_config; // probes: x = mode, y = color mode, z = reserved, w = probe count; bounds: x = mode, yzw = origin bits
     float4   gizmo_config;        // probes: x = axis half-size, y = color intensity, z = axis thickness; bounds: xyz = extent, w = line thickness
     float4   fixed_color;         // rgb = fixed gizmo color, w = alpha
     float4   camera_position;     // xyz = camera position, w = reserved
@@ -265,23 +268,14 @@ struct CsmGizmoCascadeData {
 
 struct CsmGizmoParam {
     float4x4 world2clip;
-    uint4    csm_config;                // x = cascade buffer, y = cascade count, z = draw flags, w = reserved
+    uint     cascade_count;
+    uint     draw_flags;
     float4   camera_position_thickness; // xyz = scene camera position, w = world-space line thickness
 };
 
-struct MaterialPassBindlessParam {
+struct LightingPassParam {
     float3 extra_ambient_color;
     uint   enable_extra_ambient;
-    uint   material_type;
-    uint   light_buf_hdl;
-    uint   gbuffer_base_color;
-    uint   gbuffer_normal;
-    uint   gbuffer_metal_rough_ao;
-    uint   gbuffer_depth;
-    uint   gbuffer_position;
-    uint   shading_mode;
-    uint   cubemap_handle;
-    uint   shadow_mask_handle;
 };
 
 // UBO (ConstantBuffer)，需要遵循std140
@@ -318,8 +312,7 @@ struct LightingData {
 
     float far_clip;
     uint  is_csm_blend_enabled;
-    uint  lut_ggx_emu_handle;
-    uint  lut_ggx_eavg_handle;
+    uint2 shadow_padding;
 
     uint brdf_enable_multi_scatter; // kulla-conty approximation
     uint brdf_NDF_mode;             // NDF Mode
@@ -327,11 +320,6 @@ struct LightingData {
     uint brdf_G_is_ibl;             // 是否使用IBL的Fresnel近似
 
     uint4 gaussian_shadow; // shadow data buffer handle, cast enabled, reserved
-
-    // Skybox
-    uint  skybox_exposure_correct_enabled; // 是否启用Skybox曝光校正，找到第一个平行光，乘上它的颜色
-    float skybox_exposure_correct_factor;  // 曝光校正因子
-    float2 skybox_exposure_padding; // pad next float4 to a cbuffer 16B register
 
     // Probe GI
     uint4 probe_system_config; // x = enabled, y = debug mode, z = probe buffer, w = volume descriptor buffer
@@ -355,11 +343,6 @@ static_assert(sizeof(ProbeBrickGpuDesc) % 16 == 0);
 static_assert(offsetof(LightingData, probe_system_config) % 16 == 0);
 static_assert(sizeof(LightingData) % 16 == 0);
 #endif
-
-struct DirectionalShadowMaskPassBindlessParam {
-    uint normal_hdl;
-    uint depth_hdl;
-};
 
 // MARK: Main Content End
 

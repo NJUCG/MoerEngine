@@ -8,6 +8,6 @@
 #include "shared/raster/lighting_pass/ShaderParameters.h"
 #endif
 
-#define LIGHTING_PASS_CONSTANTS(X)              \
-    X(MaterialPassBindlessParam, param)         \
+#define LIGHTING_PASS_CONSTANTS(X) \
+    X(LightingPassParam, param)    \
     X(float, extra_ambient_intensity)

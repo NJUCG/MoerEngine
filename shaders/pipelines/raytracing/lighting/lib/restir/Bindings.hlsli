@@ -1,10 +1,6 @@
 #ifndef DI_BINDINGS_HLSLI
 #define DI_BINDINGS_HLSLI
 
-#ifndef DI_BINDING_SLOT
-#define DI_BINDING_SLOT 0
-#endif
-
 #include <shared/ShaderParameters.h>
 
 #include <core/common/Bindless.hlsl>
@@ -16,22 +12,20 @@
 
 #define USE_RAYQUERY 1
 
-[[vk::binding(0, DI_BINDING_SLOT)]] RaytracingAccelerationStructure tlas;
-[[vk::binding(1, DI_BINDING_SLOT)]] RaytracingAccelerationStructure prev_tlas;
+RaytracingAccelerationStructure tlas;
+RaytracingAccelerationStructure prev_tlas;
 
-[[vk::binding(2, DI_BINDING_SLOT)]] ConstantBuffer<Moer::ResampleConstants>       resample_params;
-[[vk::binding(3, DI_BINDING_SLOT)]] RWStructuredBuffer<Moer::DI::PackedReservoir> light_reservoirs;
-[[vk::binding(4, DI_BINDING_SLOT)]] RWTexture2D<float4>                           rw_diffuse_lighting;
-[[vk::binding(5, DI_BINDING_SLOT)]] RWTexture2D<float4>                           rw_specular_lighting;
+ConstantBuffer<Moer::ResampleConstants>       resample_params;
+RWStructuredBuffer<Moer::DI::PackedReservoir> light_reservoirs;
+RWTexture2D<float4>                           rw_diffuse_lighting;
+RWTexture2D<float4>                           rw_specular_lighting;
 
-// Keep the RIS bindings stable for existing compiled variants.
-[[vk::binding(10, DI_BINDING_SLOT)]] RWBuffer<uint2> rw_ris_buffer;
-[[vk::binding(11, DI_BINDING_SLOT)]] RWBuffer<uint4> rw_ris_light_data_buffer;
-[[vk::binding(12, DI_BINDING_SLOT)]] Buffer<float2>  neighbor_offset_buf;
+RWBuffer<uint2> rw_ris_buffer;
+RWBuffer<uint4> rw_ris_light_data_buffer;
+Buffer<float2>  neighbor_offset_buf;
 
-BINDLESS_BINDINGS(3, 2, 4, 5)
+DECLARE_BINDLESS_RESOURCES()
 
-DEFINE_SHADER_BINDLESS_CONSTANTS()
 #include <materials/Material.hlsli>
 #include <pipelines/raytracing/lighting/common/PolymorphicLight.hlsli>
 

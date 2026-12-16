@@ -3,13 +3,18 @@
   * Reference: GAMES202
   */
 
-#include "core/common/Bindless.hlsl"
+#include "shared/ShaderConstants.h"
 #include "core/common/Common.hlsl"
-BINDLESS_BINDINGS(3, 2, 4, 5)
 #include "pipelines/RasterCommon.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-DEFINE_SHADER_CONSTANT(Moer::SsrPipelineBindlessParam, param)
+DEFINE_SHADER_CONSTANT(Moer::SsrPipelineParam, param)
+Texture2D<float4> color_tex;
+Texture2D<float4> normal_tex;
+Texture2D<float> depth_tex;
+Texture2D<float4> gbuffer_metal_rough_ao;
+SamplerState surface_sampler;
+SamplerState depth_sampler;
 
 float linearize_depth(float depth) {
     // 1.0 - d => reverse z to regular z
@@ -17,16 +22,16 @@ float linearize_depth(float depth) {
 }
 
 float get_depth(float2 uv) {
-    return TextureHandle(moer_constants.param.depth_tex).Sample2D<float>(uv).x;
+    return depth_tex.Sample(depth_sampler, uv);
 }
 
 bool should_apply_ssr(float2 uv) { // the performance cost is so high
     if (moer_constants.param.ssr_is_force_ground_enable_ssr == 1) {
-        float3 normal = Raster::UnpackNormal(TextureHandle(moer_constants.param.normal_tex).Sample2D<float3>(uv));
+        float3 normal = Raster::UnpackNormal(normal_tex.Sample(surface_sampler, uv).rgb);
         if (normal.y + 0.001 >= 1.0) return true;
     }
 
-    float2 metallic_roughness = TextureHandle(moer_constants.param.gbuffer_metal_rough_ao).Sample2D<float2>(uv);
+    float2 metallic_roughness = gbuffer_metal_rough_ao.Sample(surface_sampler, uv).rg;
 
     if (metallic_roughness.x < moer_constants.param.ssr_metallic_threshold) return false;
     if (metallic_roughness.y > moer_constants.param.ssr_roughness_threshold) return false;
@@ -52,7 +57,7 @@ float sqrt1(float x) {
 
 float4 ssr_sample_color(float2 uv) {
     return float4(
-        TextureHandle(moer_constants.param.color_tex).Sample2D<float4>(uv).rgb,
+        color_tex.Sample(surface_sampler, uv).rgb,
         sqrt1(1.0 - max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0) // this term will fade ssr effect around the screen
     );
 }
@@ -102,8 +107,8 @@ bool TraceScreenSpaceReflection(float3 test_point, float3 direction, float jitte
 }
 
 float3 ssr(float3 color, float2 uv) {
-    float3 normal = TextureHandle(moer_constants.param.normal_tex).Sample2D<float4>(uv).rgb * 2.0 - 1.0;
-    float3 position = WorldPosFromDepthTexture(moer_constants.param.depth_tex, uv, moer_constants.param.clip2world);
+    float3 normal = normal_tex.Sample(surface_sampler, uv).rgb * 2.0 - 1.0;
+    float3 position = WorldPosFromDepth(get_depth(uv), uv, moer_constants.param.clip2world);
 
     float3 camera_to_pixel = normalize(position - moer_constants.param.camera_position);
     float3 reflect_dir = normalize(reflect(camera_to_pixel, normal));
@@ -124,7 +129,7 @@ float3 ssr(float3 color, float2 uv) {
 
 float4 main(float2 uv : TEXCOORD0) : SV_TARGET {
 
-    float3 color = TextureHandle(moer_constants.param.color_tex).Sample2D<float4>(uv).rgb;
+    float3 color = color_tex.Sample(surface_sampler, uv).rgb;
 
     if (!should_apply_ssr(uv)) {
         return float4(color, 1.0);

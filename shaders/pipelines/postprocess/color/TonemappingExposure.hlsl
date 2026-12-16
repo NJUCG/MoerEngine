@@ -1,11 +1,12 @@
+#include "core/common/ShaderAttributes.hlsli"
 #include "core/math/STL.hlsli"
 #include "core/math/Math.hlsli"
 #include "shared/raster/ShaderParameters.h"
 
-[[vk::push_constant]] ConstantBuffer<Moer::TonemappingPipelineBindlessParam> param;
+MOER_PUSH_CONSTANT ConstantBuffer<Moer::TonemappingPipelineParam> param;
 
-[[vk::binding(0, 0)]] StructuredBuffer<uint> histogram;
-[[vk::binding(1, 0)]] RWBuffer<uint> exposure;
+StructuredBuffer<uint> histogram;
+RWBuffer<uint> exposure;
 
 [numthreads(1, 1, 1)] void main() {
     // 1. Calculate CDF

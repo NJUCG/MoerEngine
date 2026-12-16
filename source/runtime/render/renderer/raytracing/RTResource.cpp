@@ -284,7 +284,7 @@ void RTContext::AllocateAndFreeBdlsIfNeeded(uint32& _target, const TextureView& 
         bdls->UnbindTexture(_target);
         allocated_bdls_tex.erase(_target);
     }
-    _target = bdls->AllocateTexture(_view, _sampler);
+    _target = bdls->AllocateSampledTexture(_view, _sampler);
     allocated_bdls_tex.insert(_target);
 }
 

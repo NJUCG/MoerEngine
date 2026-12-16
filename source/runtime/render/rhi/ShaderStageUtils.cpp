@@ -40,9 +40,6 @@ std::string_view ValidateGraphicsShaderStages(std::span<const SingleShaderInfo> 
     if (!has_stage[ST_FRAGMENT]) {
         return "Graphics pipelines currently require a Pixel shader.";
     }
-    if (has_stage[ST_HULL] && has_stage[ST_GEOMETRY]) {
-        return "Tessellation with a Geometry shader is not currently supported.";
-    }
     return {};
 }
 
