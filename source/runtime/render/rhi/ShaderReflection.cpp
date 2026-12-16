@@ -86,11 +86,13 @@ ReflectParamInfo::BindlessArray ReadBindlessArray(InputStream& stream) {
 } // namespace
 
 OutputStream& ShaderResourceIndex::operator<<(OutputStream& stream) const {
-    return stream << name << kind << byte_offset << structure_stride;
+    return stream << name << kind << byte_offset
+                  << layout.structure_stride << layout.format << layout.constant_size << layout.constant_copies;
 }
 
 InputStream& ShaderResourceIndex::operator>>(InputStream& stream) {
-    return stream >> name >> kind >> byte_offset >> structure_stride;
+    return stream >> name >> kind >> byte_offset
+                  >> layout.structure_stride >> layout.format >> layout.constant_size >> layout.constant_copies;
 }
 
 OutputStream& ReflectParamInfo::operator<<(OutputStream& stream) const {

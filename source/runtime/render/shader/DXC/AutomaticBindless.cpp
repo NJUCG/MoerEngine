@@ -143,7 +143,7 @@ std::string GenerateBindlessHlsl(
         std::string table;
         if (spirv) {
             table = std::format("{}{}", resource_table_prefix, name);
-            body += std::format("[[vk::binding(0, {})]] {} {}[]; ", ResourceTableSet(*kind), type, table);
+            body += std::format("[[vk::binding(0, {})]] {} {}[]; ", ResourceInfo(*kind).set, type, table);
         } else {
             table = *kind == Kind::Sampler ? "SamplerDescriptorHeap" : "ResourceDescriptorHeap";
         }

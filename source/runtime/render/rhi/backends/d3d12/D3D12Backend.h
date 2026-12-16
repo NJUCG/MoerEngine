@@ -100,20 +100,12 @@ private:
 };
 
 struct Binding {
-    EPixelFormat             inferred_format  = PF_UNDEFINED;
     uint32                   argument         = UINT32_MAX;
     uint32                   root             = 0;
     uint32                   count            = 1;
-    uint32                   structure_stride = 0;
     ED3D12ShaderVariableType type{};
     bool                     constants     = false;
-    uint32                   constant_size = 0;
-    struct ConstantCopy {
-        uint32 source;
-        uint32 destination;
-        uint32 size;
-    };
-    Array<ConstantCopy> constant_copies;
+    ShaderBufferLayout          layout;
     Array<IndexedShaderArgument> resource_indices;
 };
 
@@ -134,7 +126,7 @@ public:
 struct ConstantLayout {
     uint32                       packed_size = 0;
     uint32                       native_size = 0;
-    Array<Binding::ConstantCopy> copies;
+    Array<ShaderConstantCopy> copies;
 };
 ConstantLayout              ReflectConstantLayout(ID3D12ShaderReflectionType*);
 ConstantLayout              ReflectBufferLayout(ID3D12ShaderReflectionConstantBuffer*);

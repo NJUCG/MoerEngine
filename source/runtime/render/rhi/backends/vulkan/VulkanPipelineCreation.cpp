@@ -296,8 +296,8 @@ void AccumulateIndexedBindings(
                            {.binding = block.binding, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                             .descriptorCount = 1, .stageFlags = static_cast<VkShaderStageFlags>(stage)}, info);
     for (const auto& index : indices) {
-        const auto set = ResourceTableSet(index.kind);
-        const auto type = ResourceArgumentType(index.kind);
+        const auto set = ResourceInfo(index.kind).set;
+        const auto type = ResourceInfo(index.kind).argument;
         const auto descriptor = type == SDA_Buffer ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER :
                                 type == SDA_Texture ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE :
                                 type == SDA_Sampler ? VK_DESCRIPTOR_TYPE_SAMPLER :
@@ -468,7 +468,7 @@ void InitializeVulkanPipelineLayout(VulkanPipelineState& pipeline, VulkanPipelin
     bindings.index_blocks = std::move(binding_info.index_blocks);
     for (const auto& block : bindings.index_blocks) {
         for (const auto& index : block)
-            ++bindings.set_bindings.at(ResourceTableSet(index.kind)).indexed_argument_count;
+            ++bindings.set_bindings.at(ResourceInfo(index.kind).set).indexed_argument_count;
     }
 }
 

@@ -205,7 +205,7 @@ uint32 Recorder::ResolveDescriptor(const IndexedShaderArgument& index, const Arr
     using Type = ED3D12ShaderVariableType;
     using Kind = IndexedResourceKind;
     // The cached SRV survives state transitions, but every use still needs its read state.
-    if (ResourceArgumentType(index.kind) == SDA_Buffer) {
+    if (ResourceInfo(index.kind).argument == SDA_Buffer) {
         auto buffer = std::get<BufferView>(arg);
         if (!buffer.buffer)
             throw std::invalid_argument("Null indexed D3D12 buffer");
@@ -213,10 +213,10 @@ uint32 Recorder::ResolveDescriptor(const IndexedShaderArgument& index, const Arr
         return cached(buffer, [&] {
             if (index.kind == Kind::ByteAddressBuffer)
                 return View(buffer, Type::ByteAddressBuffer);
-            if (buffer.GetByteSize() % index.structure_stride)
+            if (buffer.GetByteSize() % index.layout.structure_stride)
                 throw std::invalid_argument("Indexed structured view does not contain whole elements");
-            buffer.num_elements = buffer.GetByteSize() / index.structure_stride;
-            buffer.stride = index.structure_stride;
+            buffer.num_elements = buffer.GetByteSize() / index.layout.structure_stride;
+            buffer.stride = index.layout.structure_stride;
             return View(buffer, Type::StructuredBuffer);
         });
     }
@@ -256,12 +256,12 @@ void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
     };
     for (const auto& binding : pipeline.bindings) {
         if (binding.constants || !binding.resource_indices.empty()) {
-            Array<byte> bytes(binding.constant_size);
+            Array<byte> bytes(binding.layout.constant_size);
             for (const auto& index : binding.resource_indices) {
                 const auto slot = ResolveDescriptor(index, args);
                 std::memcpy(bytes.data() + index.byte_offset, &slot, sizeof(slot));
             }
-            for (auto copy : binding.constant_copies) {
+            for (auto copy : binding.layout.constant_copies) {
                 if (copy.source + copy.size > args.constants.size() * sizeof(uint32))
                     throw std::invalid_argument("D3D12 constant upload range mismatch");
                 std::memcpy(bytes.data() + copy.destination, reinterpret_cast<const byte*>(args.constants.data()) + copy.source, copy.size);
@@ -341,26 +341,26 @@ void Recorder::Bind(PipelineHandle handle, const ArrayArguments& args) {
                     // Scene buffers may be allocated as bytes for bindless raw
                     // access. A structured descriptor uses the shader's element
                     // stride, independently of that allocation's element type.
-                    if (binding.structure_stride) {
-                        if (resolved.GetByteSize() % binding.structure_stride)
+                    if (binding.layout.structure_stride) {
+                        if (resolved.GetByteSize() % binding.layout.structure_stride)
                             throw std::invalid_argument("D3D12 structured view size is not a whole shader element");
-                        resolved.num_elements = resolved.GetByteSize() / binding.structure_stride;
-                        resolved.stride       = binding.structure_stride;
+                        resolved.num_elements = resolved.GetByteSize() / binding.layout.structure_stride;
+                        resolved.stride       = binding.layout.structure_stride;
                     }
                     if (resolved.format == PF_UNDEFINED)
-                        resolved.format = binding.inferred_format;
+                        resolved.format = binding.layout.format;
                     if (binding.type == ED3D12ShaderVariableType::ConstantBuffer &&
-                        std::any_of(binding.constant_copies.begin(), binding.constant_copies.end(), [](auto copy) {
+                        std::any_of(binding.layout.constant_copies.begin(), binding.layout.constant_copies.end(), [](auto copy) {
                             return copy.source != copy.destination;
                         })) {
-                        auto converted = context.Buffer(binding.constant_size);
+                        auto converted = context.Buffer(binding.layout.constant_size);
                         packet.buffers.push_back(converted);
                         auto&      src       = *static_cast<GpuBuffer*>(view.buffer);
                         auto&      dst       = *static_cast<GpuBuffer*>(converted.Get());
                         const auto old_state = src.state;
                         Transition(src, D3D12_RESOURCE_STATE_COPY_SOURCE);
                         Transition(dst, D3D12_RESOURCE_STATE_COPY_DEST);
-                        for (auto copy : binding.constant_copies) {
+                        for (auto copy : binding.layout.constant_copies) {
                             if (copy.source + copy.size > view.GetByteSize())
                                 throw std::invalid_argument("D3D12 UBO source range is smaller than its reflected C++ layout");
                             list->CopyBufferRegion(dst.resource.Get(), copy.destination, src.resource.Get(), view.byte_offset + copy.source, copy.size);

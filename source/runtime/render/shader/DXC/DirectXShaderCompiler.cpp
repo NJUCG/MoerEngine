@@ -482,7 +482,7 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
                     D3D12_SHADER_BUFFER_DESC desc{};
                     auto*                    block = reflection->GetConstantBufferByName(index.name.c_str());
                     if (block && SUCCEEDED(block->GetDesc(&desc)))
-                        index.structure_stride = desc.Size;
+                        index.layout.structure_stride = desc.Size;
                 }
             }
 #endif
@@ -750,7 +750,7 @@ void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMa
                     const auto& indices = _param_map.resource_indices;
                     const auto  index   = std::ranges::find(indices, name.substr(Moer::Render::resource_table_prefix.size()), &Moer::Render::ShaderResourceIndex::name);
                     if (index == indices.end() || comp.get_decoration(_res.id, spv::DecorationBinding) != 0 ||
-                        comp.get_decoration(_res.id, spv::DecorationDescriptorSet) != Moer::Render::ResourceTableSet(index->kind))
+                        comp.get_decoration(_res.id, spv::DecorationDescriptorSet) != Moer::Render::ResourceInfo(index->kind).set)
                         throw std::invalid_argument("Unexpected automatic resource table: " + name);
                     return;
                 }

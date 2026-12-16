@@ -174,7 +174,7 @@ void VulkanAutomaticDescriptors::Bind(
     for (const auto& block : bindings.index_blocks) {
         Array<uint32> data;
         for (const auto& index : block) {
-            const auto   set  = ResourceTableSet(index.kind);
+            const auto   set  = ResourceInfo(index.kind).set;
             const uint32 word = index.byte_offset / sizeof(uint32);
             if (data.size() <= word)
                 data.resize(word + 1);

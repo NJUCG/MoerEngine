@@ -140,7 +140,31 @@ enum class IndexedResourceKind : uint8 {
     TextureCube,
     TextureCubeArray,
     Sampler,
-    AccelerationStructure
+    AccelerationStructure,
+    RWByteAddressBuffer,
+    RWStructuredBuffer,
+    RWTexture2D,
+    RWTexture2DArray,
+    RWTexture3D,
+    TypedBuffer,
+    RWTypedBuffer,
+    ConstantBuffer
+};
+
+struct ShaderConstantCopy {
+    uint32 source;
+    uint32 destination;
+    uint32 size;
+    bool operator==(const ShaderConstantCopy&) const = default;
+};
+
+// DXIL heap lookups do not retain the named view's element or constant layout.
+struct ShaderBufferLayout {
+    uint32                    structure_stride = 0;
+    EPixelFormat              format           = PF_UNDEFINED;
+    uint32                    constant_size    = 0;
+    Array<ShaderConstantCopy> constant_copies;
+    bool operator==(const ShaderBufferLayout&) const = default;
 };
 
 // A logical C++ argument survives even when DXC only sees the index block.
@@ -148,7 +172,7 @@ struct ShaderResourceIndex {
     std::string         name;
     IndexedResourceKind kind;
     uint32              byte_offset;
-    uint32              structure_stride = 0;
+    ShaderBufferLayout  layout{};
 
     bool operator==(const ShaderResourceIndex&) const = default;
     RENDER_API Moer::OutputStream& operator<<(Moer::OutputStream& stream) const;

@@ -106,13 +106,13 @@ uint64 ReflectPipelineBindings(
             ).GetDxilReflection();
             for (const auto& index : indices) {
                 if (index.byte_offset + sizeof(uint32) > block.byte_size ||
-                    (index.kind == IndexedResourceKind::StructuredBuffer && !index.structure_stride))
+                    (index.kind == IndexedResourceKind::StructuredBuffer && !index.layout.structure_stride))
                     throw std::invalid_argument("Invalid DXIL resource index layout");
                 active |= uint64(1) << index.argument;
             }
             Binding binding{};
             binding.root = static_cast<uint32>(roots.size());
-            binding.constant_size = block.byte_size;
+            binding.layout.constant_size = block.byte_size;
             binding.resource_indices = std::move(indices);
             D3D12_ROOT_PARAMETER1 root{};
             root.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -139,14 +139,14 @@ uint64 ReflectPipelineBindings(
                 D3D12_SHADER_BUFFER_DESC desc{};
                 const auto               resource_name = binding.count != 1 ? name + "[0]" : name;
                 DX_CHECK_HRESULT(native_reflection->GetConstantBufferByName(resource_name.c_str())->GetDesc(&desc));
-                binding.structure_stride = desc.Size;
+                binding.layout.structure_stride = desc.Size;
             }
             if (binding.type == ED3D12ShaderVariableType::TypedBuffer || binding.type == ED3D12ShaderVariableType::RWTypedBuffer) {
                 if (!native_reflection)
                     native_reflection = Reflect(shader);
                 D3D12_SHADER_INPUT_BIND_DESC desc{};
                 DX_CHECK_HRESULT(native_reflection->GetResourceBindingDescByName(name.c_str(), &desc));
-                binding.inferred_format = TypedBufferFormat(desc);
+                binding.layout.format = TypedBufferFormat(desc);
             }
             D3D12_ROOT_PARAMETER1 root{};
             root.ShaderVisibility = Visibility(shader.shader_type);
@@ -154,7 +154,7 @@ uint64 ReflectPipelineBindings(
                 if (!constant_registers.emplace(reflection.slot, reflection.space).second)
                     continue;
                 binding.constants     = true;
-                binding.constant_size = reflection.byte_size;
+                binding.layout.constant_size = reflection.byte_size;
                 if (!native_reflection)
                     native_reflection = Reflect(shader);
                 for (const auto& layout : shaders.argument_metadata.GetConstantLayouts()) {
@@ -170,7 +170,7 @@ uint64 ReflectPipelineBindings(
                     for (auto copy : logical.copies) {
                         copy.source += layout.byte_offset;
                         copy.destination += value.byte_offset;
-                        binding.constant_copies.push_back(copy);
+                        binding.layout.constant_copies.push_back(copy);
                     }
                 }
                 root.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -183,8 +183,8 @@ uint64 ReflectPipelineBindings(
                     if (!native_reflection)
                         native_reflection = Reflect(shader);
                     auto layout             = ReflectBufferLayout(native_reflection->GetConstantBufferByName(name.c_str()));
-                    binding.constant_size   = layout.native_size;
-                    binding.constant_copies = std::move(layout.copies);
+                    binding.layout.constant_size   = layout.native_size;
+                    binding.layout.constant_copies = std::move(layout.copies);
                 }
                 root.ParameterType                           = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
                 const D3D12_DESCRIPTOR_RANGE_TYPE range_type = binding.type == ED3D12ShaderVariableType::Sampler        ? D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER :

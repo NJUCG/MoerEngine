@@ -112,8 +112,10 @@ void CheckBindingVariants() {
 
     Moer::Render::Shader shader{};
     shader.reflection.resource_indices = {
-        {"lights", IndexedResourceKind::StructuredBuffer, 4, 32},
-        {"tlas", IndexedResourceKind::AccelerationStructure, 12}
+        {"lights", IndexedResourceKind::StructuredBuffer, 4, {32}},
+        {"tlas", IndexedResourceKind::AccelerationStructure, 12},
+        {"typed", IndexedResourceKind::TypedBuffer, 16, {.format = PF_R32_UINT}},
+        {"cb", IndexedResourceKind::ConstantBuffer, 20, {.constant_size = 32, .constant_copies = {{4, 16, 8}}}}
     };
     std::ostringstream bytes(std::ios::binary);
     OutputStream       output(bytes);
@@ -343,7 +345,7 @@ void CheckAutomaticBindless(EShaderPlatform platform) {
     const Array<ShaderResourceIndex> expected{
         {"color", Kind::Texture2D, 0}, {"filter_sampler", Kind::Sampler, 4},
         {"raw_input", Kind::ByteAddressBuffer, 12},
-        {"items", Kind::StructuredBuffer, 16, platform == SP_WIN_D3D_SM6 ? 8u : 0u}
+        {"items", Kind::StructuredBuffer, 16, {platform == SP_WIN_D3D_SM6 ? 8u : 0u}}
     };
     Require(compile() == expected, "Lost automatic parameter types, reflected offsets, stride or liveness");
     input.entry_point = "TraceMain";
