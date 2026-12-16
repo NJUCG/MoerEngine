@@ -1,5 +1,12 @@
 #include "core/common/ShaderAttributes.hlsli"
 
+#if TEST_MIXED
+#include "core/common/Bindless.hlsl"
+DECLARE_BINDLESS_RESOURCES()
+DEFINE_SHADER_BINDLESS_CONSTANTS()
+Texture2D<float4> layers[2];
+#endif
+
 struct Item {
     uint value;
     uint extra;
@@ -42,6 +49,14 @@ uint Intersect(RaytracingAccelerationStructure scene) {
 void TraceMain() {
     result[0] = Intersect(tlas) + 2 * Intersect(prev_tlas);
 }
+
+#if TEST_MIXED
+[numthreads(1, 1, 1)]
+void MixedMain() {
+    result[0] = Intersect(tlas) + ArrayBuffer(1).Load<uint>(0) +
+                uint(layers[1].Load(int3(0, 0, 0)).r);
+}
+#endif
 #endif
 
 #if TEST_GRAPHICS

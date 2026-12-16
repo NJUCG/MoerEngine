@@ -128,7 +128,9 @@ std::string GenerateBindlessHlsl(
         const size_t     start     = tokens.start;
         auto             lookahead = tokens;
         std::string_view name;
-        if (!ReadDeclaration(lookahead, type, name))
+        // DXIL's manual index table is itself a scalar StructuredBuffer.
+        // Rewriting it would recursively require an automatic index to read handles.
+        if (!ReadDeclaration(lookahead, type, name) || name.ends_with("_114514_bdls"))
             continue;
         tokens   = lookahead;
         at_start = true;

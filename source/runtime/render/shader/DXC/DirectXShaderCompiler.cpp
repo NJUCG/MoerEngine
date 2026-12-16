@@ -446,6 +446,9 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
             if (!compile(source, preprocessed))
                 return;
             options.pop_back();
+            // Includes and user defines have already been expanded. In particular,
+            // a command-line macro may have been undefined partway through a file.
+            std::erase_if(options, [](LPCWSTR arg) { return std::wstring_view(arg).starts_with(L"-D"); });
             ComPtr<IDxcBlobUtf8> hlsl;
             if (FAILED(preprocessed->GetOutput(DXC_OUT_HLSL, IID_PPV_ARGS(&hlsl), nullptr)) || !hlsl) {
                 push_back_error_message("DXC produced no preprocessed HLSL");

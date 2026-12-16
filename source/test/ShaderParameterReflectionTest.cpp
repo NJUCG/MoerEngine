@@ -322,14 +322,44 @@ void CheckAutomaticBindless(EShaderPlatform platform) {
             std::cerr << error << '\n';
         Require(out.b_succeeded && out.source_dependencies.size() > 1, "Automatic shader or include tracking failed");
         const auto& map = out.parameter_map.reflect_map;
-        Require(map.contains("moer_resource_indices") && map.contains("result") && !map.contains("items") && !map.contains("color") && !map.contains("filter_sampler"), "Generated shader exposed the wrong descriptor interface");
+        Require(
+            map.contains("moer_resource_indices") && map.contains("result"),
+            "Generated block or ordinary UAV is missing"
+        );
+        if (input.entry_point == "MixedMain") {
+            Require(
+                map.contains(std::string(ReflectParamInfo::bdls_name)) && map.contains("layers"),
+                "Manual table or explicit resource array was converted"
+            );
+        } else {
+            Require(
+                !map.contains("items") && !map.contains("color") && !map.contains("filter_sampler"),
+                "Converted resources still have ordinary slots"
+            );
+        }
         return out.parameter_map.resource_indices;
     };
     using Kind = IndexedResourceKind;
-    Require(compile() == Array<ShaderResourceIndex>{{"color", Kind::Texture2D, 0}, {"filter_sampler", Kind::Sampler, 4}, {"raw_input", Kind::ByteAddressBuffer, 12}, {"items", Kind::StructuredBuffer, 16, platform == SP_WIN_D3D_SM6 ? 8u : 0u}}, "Lost automatic parameter types, reflected offsets, stride or liveness");
+    const Array<ShaderResourceIndex> expected{
+        {"color", Kind::Texture2D, 0}, {"filter_sampler", Kind::Sampler, 4},
+        {"raw_input", Kind::ByteAddressBuffer, 12},
+        {"items", Kind::StructuredBuffer, 16, platform == SP_WIN_D3D_SM6 ? 8u : 0u}
+    };
+    Require(compile() == expected, "Lost automatic parameter types, reflected offsets, stride or liveness");
     input.entry_point = "TraceMain";
     input.environment.SetDefine("TEST_TLAS", true);
-    Require(compile() == Array<ShaderResourceIndex>{{"tlas", Kind::AccelerationStructure, 20}, {"prev_tlas", Kind::AccelerationStructure, 24}}, "Current and previous TLAS were not independently reflected");
+    const Array<ShaderResourceIndex> history{
+        {"tlas", Kind::AccelerationStructure, 20}, {"prev_tlas", Kind::AccelerationStructure, 24}
+    };
+    Require(compile() == history, "Current and previous TLAS were not independently reflected");
+
+    input.entry_point = "MixedMain";
+    input.environment.SetDefine("TEST_MIXED", true);
+    input.environment.SetDefine("MOER_MANUAL_BINDLESS_TABLES", true);
+    const Array<ShaderResourceIndex> mixed{
+        {"tlas", Kind::AccelerationStructure, platform == SP_VULKAN_SM6 ? 0u : 20u}
+    };
+    Require(compile() == mixed, "Manual GPU handles and automatic TLAS indices did not coexist");
 }
 
 void CheckCompilerReflection() {
