@@ -109,13 +109,14 @@ C++ 只传一次 `surface_data`。DXC 独立编译每个入口，RHI 按名称�
 | 2 | HS | Task | — |
 | 3 | DS | — | — |
 | 4 | GS | — | — |
-| 5～8 | 各阶段共享的 Bindless Buffer、Texture、Sampler、Acceleration Structure，按此顺序保留编号 | 同左 | 同左 |
+| 5～8 | 依次为存储缓冲区、采样纹理、采样器、加速结构，各阶段共享 | 同左 | 同左 |
+| 9～12 | 依次为存储图像、只读纹素缓冲区、读写纹素缓冲区、常量缓冲区，各阶段共享 | 同左 | 同左 |
 
 传统图形管线允许 `VS → HS → DS → GS → PS`。HS 和 DS 成对使用，GS 可独立启用。例如 HS 和 GS 都由 DXC 分配到 Binding 0 时，它们分别读取 Set 2 和 Set 4 的资源。
 
 Mesh 管线使用 `Task → Mesh → PS`，其中 Task 可选。Task 在 D3D12 中称为 Amplification Shader，代码枚举为 `ST_AMPLIFICATION`。同一个 PSO 只能选用一条几何处理路径，因此 Mesh 可以复用 VS 的 Set 1，Task 可以复用 HS 的 Set 2。
 
-Vulkan 按管线布局中最高的 Set 编号加一检查 `maxBoundDescriptorSets`，中间空缺也计入上限。用到 Set 7 需要至少 8 个 Set，用到 Set 8 的加速结构表需要至少 9 个。调整 `VulkanStageSet` 或共享表编号时，同步更新 Shader 缓存版本，避免加载旧布局的字节码和反射信息。
+Vulkan 按管线布局中最高的 Set 编号加一检查 `maxBoundDescriptorSets`，中间空缺也计入上限。用到 Set 7 需要至少 8 个 Set，用到 Set 8 的加速结构表需要至少 9 个，用到 Set 12 的常量缓冲区表需要至少 13 个。调整 `VulkanStageSet` 或共享表编号时，同步更新 Shader 缓存版本，避免加载旧布局的字节码和反射信息。
 
 当前光追渲染器通过 CS 执行内联光追，普通资源使用 Set 0。单独编译的 RayGen、Miss 和 ClosestHit 示例分别使用 Set 0、1 和 2。
 
@@ -125,7 +126,7 @@ Vulkan 按管线布局中最高的 Set 编号加一检查 `maxBoundDescriptorSet
 
 #### 自动 Bindless
 
-同一条 Draw 或 Dispatch 的输入视图由 C++ 确定时，业务 HLSL 仍按名称声明资源。以 `core/utils/CopyTexture.cs.hlsl` 为例，`src_color` 和 `spl` 分别是纹理和采样器，`dst_color` 是输出 UAV。C++ 仍按原顺序传三个参数。只使用自动索引的着色器无需声明手动资源表，也无需传入 `bdls`。
+同一条 Draw 或 Dispatch 的资源视图由 C++ 确定时，业务 HLSL 仍按名称声明资源。以 `core/utils/CopyTexture.cs.hlsl` 为例，`src_color` 和 `spl` 分别是纹理和采样器，`dst_color` 是输出 UAV。C++ 仍按原顺序传三个参数。只使用自动索引的着色器无需声明手动资源表，也无需传入 `bdls`。
 
 普通模式是默认值。通过 `ShaderManager::Compute` 创建的管线可以在类中选择自动模式。
 
@@ -133,15 +134,25 @@ Vulkan 按管线布局中最高的 Set 编号加一检查 `maxBoundDescriptorSet
 static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
 ```
 
-也可以将 `ShaderAsset::environment.binding_mode` 设成同一个值，再把这个资产传给计算或图形管线的对应阶段。设置环境变量 `MOER_AUTO_BINDLESS=0` 后重新启动，可使这些管线走普通绑定。目标设备无法提供所需资源表时，管线在查询缓存前选择普通模式。手动句柄路径独立于这个开关。
+也可以将 `ShaderAsset::environment.binding_mode` 设成同一个值，再把这个资产传给计算或图形管线的对应阶段。设置环境变量 `MOER_AUTO_BINDLESS=0` 后重新启动，可使这些管线走普通绑定。开启后，管线按反射中实际使用的资源检查设备能力。若设备不支持某个所需的表，对应阶段改用普通绑定。手动句柄路径独立于这个开关。
 
-1. DXC 展开宏和 include，编译器记录依赖。引擎只改写顶层、单个、无修饰的资源声明。它生成每阶段的 `moer_resource_indices` 常量缓冲区和同名资源别名，保留采样、加载和光追代码。D3D12 通过两个描述符堆读取，Vulkan 通过上表中的类型化数组读取。
-2. 编译后的反射决定索引块的槽位和各有效字段的字节偏移。缓存按绑定模式隔离，同时保存原参数名和类型。DXIL 的堆访问不保留具名结构化缓冲区，包含此类声明的着色器在冷编译时还会从原声明提取元素步长。
-3. 创建 PSO 时按名称匹配 C++ 参数。录制命令时从视图取得描述符索引，按各阶段的反射偏移上传索引块。纹理与采样器可独立复用。相同视图在 D3D12 录制器或 Vulkan 提交的同一表页内复用。资源状态、RDG 读写声明和 GPU 完成后的回收仍由原有流程负责。
+1. DXC 展开宏和 include，引擎记录依赖，改写顶层的单个资源声明。每个阶段有一块 `moer_resource_indices`。D3D12 从描述符堆取视图，Vulkan 通过上表对应的数组访问资源。业务着色器保留原有采样、加载和写入代码。
+2. 编译后的反射决定索引块的槽位和有效字段的字节偏移。缓存按绑定模式隔离。DXIL 的堆访问会丢失原资源名，所以涉及结构化缓冲区、带格式的缓冲区或常量缓冲区时，冷编译还会从原声明反射元素步长、格式或常量布局。缓存命中时直接复用这些数据。
+3. 创建 PSO 时按名称匹配 C++ 参数。录制命令时按视图取索引，按各阶段的反射偏移上传索引块。同一缓冲区的不同偏移、格式或读写类型可以对应不同视图。RDG 仍需声明实际读写关系，切换视图不会自动同步两次访问。
+4. D3D12 为每次提交独占一组持续映射的 64 KiB 上传页。索引块和根常量缓冲区按 256 字节对齐分配。队列确认 GPU 完成后才把页交还给设备复用。常量数据的布局转换仍走原来的打包规则。
 
-当前支持 `Texture2D`、`Texture2DArray`、`Texture3D`、`TextureCube`、`TextureCubeArray`、`SamplerState`、`ByteAddressBuffer`、`StructuredBuffer<T>` 和 `RaytracingAccelerationStructure`。资源数组、显式绑定、带属性声明、`Buffer<T>`、UAV、常量缓冲区和推送常量保留原路径。引擎生成的 `moer_resource_indices`、`moer_index_*` 和 `moer_table_*` 名称留给编译器使用。
+| 资源 | 可自动转换的 HLSL 声明 |
+| --- | --- |
+| 采样纹理和采样器 | `Texture2D`、`Texture2DArray`、`Texture3D`、`TextureCube`、`TextureCubeArray`、`SamplerState` |
+| 原始或结构化缓冲区 | `ByteAddressBuffer`、`StructuredBuffer<T>` 及其 `RW` 形式 |
+| 存储图像 | `RWTexture2D`、`RWTexture2DArray`、`RWTexture3D`，保留 `MOER_IMAGE_FORMAT` 指定的格式 |
+| 带格式的缓冲区 | `Buffer<T>`、`RWBuffer<T>` |
+| 常量缓冲区 | 普通 `ConstantBuffer<T>`，保留常量缓冲区布局 |
+| 加速结构 | `RaytracingAccelerationStructure` |
 
-Vulkan 管线带有手动 `bdls` 参数时，Set 5～7 归手动表使用。这些类别的普通输入保留普通绑定，自动 TLAS 使用 Set 8。`tlas` 和 `prev_tlas` 分别按实参取索引。BLAS 由 TLAS 实例引用，构建顺序、前后帧切换以及 RDG 的加速结构依赖保持不变。自动索引只在该次录制对应的表中有效，不能保存到跨帧材质数据中。
+资源数组、显式绑定、多变量声明、其他带属性的声明、`cbuffer` 块、`MOER_PUSH_CONSTANT` 和 `moer_constants` 继续使用原路径。Vulkan 对常量缓冲区直接生成按索引取块的表达式，遇到可能与局部变量或成员同名的情况会保留普通绑定。请为编译器保留 `moer_resource_indices`、`moer_index_*`、`moer_table_*` 和 `moer_load_*` 这些名称。
+
+Vulkan 管线带有手动 `bdls` 参数时，Set 5～7 归手动表使用。这些类别的资源（包括读写原始缓冲区和结构化缓冲区）保留普通绑定，Set 8～12 仍可自动索引。`tlas` 和 `prev_tlas` 分别按实参取索引。BLAS 由 TLAS 实例引用，构建顺序、前后帧切换以及 RDG 的加速结构依赖保持不变。自动索引只在该次录制对应的表中有效，不能保存到跨帧材质数据中。
 
 ### 5. 废弃代码
 
