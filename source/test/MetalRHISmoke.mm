@@ -1253,7 +1253,7 @@ void CheckRHIComputeBindlessTexture() {
     RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     BindlessArrayRef array = RenderDevice::Get().CreateBindlessArray(8);
-    const uint32     handle = array->AllocateTexture(color->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
+    const uint32     handle = array->AllocateSampledTexture(color->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
     CommandList update(EQueueType::Graphics);
     update.UpdateBindlessArray(array);
     RHIExecutor::Get().Submit(EQueueType::Graphics, update.Submit());
@@ -1449,10 +1449,10 @@ void CheckLayeredTextures() {
     }
     BindlessArrayRef bindless = RenderDevice::Get().CreateBindlessArray(16);
     const Sampler sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE);
-    const uint32     cube_base   = bindless->AllocateTexture(cases[1].texture->GetView(), sampler);
-    const uint32     cube_mip    = bindless->AllocateTexture(cases[1].texture->GetView(1), sampler);
-    const uint32     cube_face   = bindless->AllocateTexture(cases[1].texture->GetView(1).Slice(5), sampler);
-    const uint32     array_layer = bindless->AllocateTexture(cases[0].texture->GetView(1).Slice(2), sampler);
+    const uint32     cube_base   = bindless->AllocateSampledTexture(cases[1].texture->GetView(), sampler);
+    const uint32     cube_mip    = bindless->AllocateSampledTexture(cases[1].texture->GetView(1), sampler);
+    const uint32     cube_face   = bindless->AllocateSampledTexture(cases[1].texture->GetView(1).Slice(5), sampler);
+    const uint32     array_layer = bindless->AllocateSampledTexture(cases[0].texture->GetView(1).Slice(2), sampler);
     CommandList update(EQueueType::Graphics);
     update.UpdateBindlessArray(bindless);
     RHIExecutor::Get().Submit(EQueueType::Graphics, update.Submit());
@@ -1839,7 +1839,7 @@ void CheckBindlessTables() {
     RHIExecutor::Get().Submit(EQueueType::Copy, upload.Submit());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
-    const uint32 handle = array->AllocateTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
+    const uint32 handle = array->AllocateSampledTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
     if (handle != 1 || static_cast<const uint32*>(indices.contents)[handle] != 0 ||
         static_cast<const uint64*>(textures.contents)[handle] != 0) {
         throw std::runtime_error("Metal bindless allocation became visible before its update command");

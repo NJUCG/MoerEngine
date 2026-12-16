@@ -1822,7 +1822,7 @@ void RunCompiledKnownBindlessAccess(ShaderManager& manager, bool parallel, bool 
     );
     auto       table = device.CreateBindlessArray();
     const uint32 index = table->AllocateBuffer(input->GetView());
-    if (table->AllocateTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)) != index + 1) {
+    if (table->AllocateSampledTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)) != index + 1) {
         throw std::runtime_error("bindless address fixture requires consecutive buffer/texture handles");
     }
     if (!publish_in_graph) {
@@ -1984,7 +1984,7 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
                 ETextureUsageFlags::SAMPLED | ETextureUsageFlags::TRANSFER_DST
             ));
             const auto index = table->AllocateBuffer(buffers.back()->GetView());
-            if (table->AllocateTexture(textures.back()->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)) !=
+            if (table->AllocateSampledTexture(textures.back()->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)) !=
                 index + 1) {
                 throw std::runtime_error("candidate fixture requires adjacent buffer/texture handles");
             }
@@ -2316,7 +2316,7 @@ void RunSsrTraceExitRegression(ShaderManager& manager) {
         params.far_clip = 10.f;
         params.ssr_step_base = test.step;
         params.ssr_sample_count = test.samples;
-        params.depth_tex = table->AllocateTexture(depth->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
+        params.depth_tex = table->AllocateSampledTexture(depth->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
         CommandList publish;
         publish.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         publish.UpdateBindlessArray(table);
@@ -2425,11 +2425,11 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
             params.ao_resolution = float2(ao_width, ao_height);
             params.ao_mode = test.mode;
             params.is_half_resolution = half_resolution;
-            params.color_tex = table->AllocateTexture(color->GetView(), sampler);
-            params.ao_tex = table->AllocateTexture(ao->GetView(), sampler);
-            params.indirect_tex = table->AllocateTexture(indirect->GetView(), sampler);
-            params.depth_tex = table->AllocateTexture(depth->GetView(), sampler);
-            params.normal_tex = table->AllocateTexture(normal->GetView(), sampler);
+            params.color_tex = table->AllocateSampledTexture(color->GetView(), sampler);
+            params.ao_tex = table->AllocateSampledTexture(ao->GetView(), sampler);
+            params.indirect_tex = table->AllocateSampledTexture(indirect->GetView(), sampler);
+            params.depth_tex = table->AllocateSampledTexture(depth->GetView(), sampler);
+            params.normal_tex = table->AllocateSampledTexture(normal->GetView(), sampler);
             CommandList publish;
             publish.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
             publish.UpdateBindlessArray(table);
@@ -9982,7 +9982,7 @@ void RunResourceStateValidation() {
     present(source->GetView(), true);
 
     // A descriptor update does not itself access the target texture.
-    table->AllocateTexture(source->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
+    table->AllocateSampledTexture(source->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
     CommandList update;
     update.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     update.UpdateBindlessArray(table);

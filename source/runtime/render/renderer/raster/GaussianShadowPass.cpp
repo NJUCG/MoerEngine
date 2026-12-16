@@ -142,7 +142,7 @@ GaussianShadowPass::RecordParameters GaussianShadowPass::Prepare(
                     m_bindless->UnbindTexture(m_mesh_handles[i]);
                 m_mesh_maps[i] = source;
                 m_mesh_handles[i] =
-                    m_bindless->AllocateTexture(source->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
+                    m_bindless->AllocateSampledTexture(source->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
             }
             data.mesh_maps[i] = m_mesh_handles[i];
         }
@@ -181,7 +181,7 @@ void GaussianShadowPass::EnsureResources(RasterContext& context, const RasterCon
                             );
             InitializeGraphicsTexture(m_maps[i]);
             m_handles[i] =
-                m_bindless->AllocateTexture(m_maps[i]->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
+                m_bindless->AllocateSampledTexture(m_maps[i]->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
         }
     }
     m_cube = cube;

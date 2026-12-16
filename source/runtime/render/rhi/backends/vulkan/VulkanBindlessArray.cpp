@@ -501,7 +501,7 @@ UniquePtr<Command> VulkanBindlessArray::CreateUpdateCommand() {
     return command;
 }
 
-uint32 VulkanBindlessArray::AllocateTexture(const TextureView& texture, Sampler sampler) {
+uint32 VulkanBindlessArray::AllocateSampledTexture(const TextureView& texture, Sampler sampler) {
     std::unique_lock<std::mutex> lk(slot_mutex);
     const uint32                 capacity              = static_cast<uint32>(bindings.size());
     const uint32                 reused_array_slot     = PopFreeSlot(free_slots);

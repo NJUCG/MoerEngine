@@ -38,7 +38,7 @@ public:
     VulkanBindlessArray(VulkanDevice* device, uint32 max_size);
     ~VulkanBindlessArray() override;
 
-    uint32 AllocateTexture(const TextureView& texture, Sampler sampler) override;
+    uint32 AllocateSampledTexture(const TextureView& texture, Sampler sampler) override;
     uint32 AllocateBuffer(BufferView buffer) override;
     void   UnbindTexture(uint32 slot) override;
     void   UnbindBuffer(uint32 slot) override;
@@ -49,9 +49,6 @@ public:
 
 
     // GPU index table and descriptor storage borrowed by command recording.
-    uint64 ArrayHandle() const override {
-        return reinterpret_cast<uint64>(index_buffer.Get());
-    }
 
     // Borrowed storage; the array owns it through completion of its updates.
     VulkanBuffer* GetIndexBuffer() const {

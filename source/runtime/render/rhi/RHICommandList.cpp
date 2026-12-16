@@ -810,6 +810,8 @@ void CommandList::KeepAlive(std::shared_ptr<const void> owner) {
 }
 
 void CommandList::Retain(const ArrayArguments& args) {
+    if (args.bindless_views)
+        KeepAlive(args.bindless_views);
     for (const auto& arg : args.args) {
         std::visit([this](const auto& value) {
             using T = std::decay_t<decltype(value)>;

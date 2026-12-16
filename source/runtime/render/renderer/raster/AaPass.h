@@ -220,7 +220,7 @@ public:
             ),
             smaa_area_tex.tex
         );
-        smaa_area_tex.hdl = context.bdls->AllocateTexture(smaa_area_tex.tex, linear_sampler);
+        smaa_area_tex.hdl = context.bdls->AllocateSampledTexture(smaa_area_tex.tex, linear_sampler);
 
         // smaa search tex
         smaa_search_tex.tex = context.device.CreateTexture(
@@ -237,7 +237,7 @@ public:
             ),
             smaa_search_tex.tex
         );
-        smaa_search_tex.hdl = context.bdls->AllocateTexture(smaa_search_tex.tex, linear_sampler);
+        smaa_search_tex.hdl = context.bdls->AllocateSampledTexture(smaa_search_tex.tex, linear_sampler);
     }
 
     [[nodiscard]] RecordParameters Prepare(
@@ -290,7 +290,7 @@ public:
             uint32 compare = uint32(sampler.compare_function);
             return (uint32(SF_Num) * uint32(SAM_Num)) * compare + (uint32(SF_Num)) * address + filter;
             // method 2
-            // uint bdls_tex_handle = context.bdls->AllocateTexture(antialiasing_output, sampler);
+            // uint bdls_tex_handle = context.bdls->AllocateSampledTexture(antialiasing_output, sampler);
             // uint sampler_idx     = bdls_tex_handle & 0xff;
             // return sampler_idx;
         };

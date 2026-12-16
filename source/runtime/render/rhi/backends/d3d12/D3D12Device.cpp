@@ -208,6 +208,6 @@ BufferRef DeviceContext::Buffer(uint64 size, EBufferUsageFlags usage, D3D12_HEAP
     return MoerNew(GpuBuffer)(*this, BufferInfo{size, 1, usage}, heap);
 }
 uint32 DeviceContext::SamplerIndex(Sampler sampler) const {
-    return uint32(sampler.filter) + SF_Num * (uint32(sampler.address_mode) + SAM_Num * uint32(sampler.compare_function));
+    return Moer::Render::SamplerIndex(sampler);
 }
 } // namespace Moer::Render::D3D12

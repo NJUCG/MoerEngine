@@ -735,7 +735,7 @@ void RunHybrid(
                 cube_shadow ? shadow_texture->GetView().Slice(face, 1) : shadow_texture->GetView()
             );
         shadow_handle =
-            bindless->AllocateTexture(shadow_texture->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
+            bindless->AllocateSampledTexture(shadow_texture->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
         shadow.mesh_maps.x = shadow_handle;
         shadow_buffer      = device.CreateBuffer<byte>(
             "Mesh shadow view reference",
@@ -918,7 +918,7 @@ void RunGaussianShadows(ShaderManager& manager, bool cube, float opacity_multipl
         parameters.data.world_to_clip[0]=float4x4::Identity();
         parameters.data.world_to_clip[0][2][2]=.1f; parameters.data.world_to_clip[0][2][3]=1.f;
     }
-    uint map_handle=bindless->AllocateTexture(parameters.maps[0]->GetView(),Sampler(SF_NEAREST,SAM_CLAMP_TO_EDGE));
+    uint map_handle=bindless->AllocateSampledTexture(parameters.maps[0]->GetView(),Sampler(SF_NEAREST,SAM_CLAMP_TO_EDGE));
     parameters.data.gaussian_maps.x=map_handle;
     InitializeGraphicsTexture(parameters.maps[0]);
     RecordShadowGraph(commands, shadows, parameters);
@@ -941,7 +941,7 @@ void RunGaussianShadows(ShaderManager& manager, bool cube, float opacity_multipl
         InitializeGraphicsTexture(legacy_cube);
         RecordShadowGraph(commands, shadows, legacy);
         legacy_handle =
-            bindless->AllocateTexture(legacy_cube->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
+            bindless->AllocateSampledTexture(legacy_cube->GetView(), Sampler(SF_NEAREST, SAM_CLAMP_TO_EDGE));
     }
     auto debug = RecordShadowDebugGraph(commands, shadows, parameters);
     auto readback = RecordReadback(commands, debug->GetView(),"Gaussian shadow depth contract");

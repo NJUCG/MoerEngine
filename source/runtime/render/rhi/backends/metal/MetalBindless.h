@@ -19,13 +19,12 @@ public:
 
     MetalBindlessArray(id<MTLDevice> device, uint32 capacity);
 
-    uint32 AllocateTexture(const TextureView& view, Sampler sampler) override;
+    uint32 AllocateSampledTexture(const TextureView& view, Sampler sampler) override;
 
     uint32 AllocateBuffer(BufferView view) override;
 
     void   UnbindTexture(uint32 index) override;
     void   UnbindBuffer(uint32 index) override;
-    uint64 ArrayHandle() const override { return reinterpret_cast<uint64>(this); }
 
     // Apply membership only when its ordered update command executes.
     void Apply(const Array<UpdateCmd>& updates);

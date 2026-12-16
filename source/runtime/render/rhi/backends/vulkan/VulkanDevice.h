@@ -207,10 +207,7 @@ public:
     }
     VkSampler GetSampler(Sampler sampler) const;
     uint32    GetSamplerIndex(Sampler sampler) const {
-        uint32 filter  = uint32(sampler.filter);
-        uint32 address = uint32(sampler.address_mode);
-        uint32 compare = uint32(sampler.compare_function);
-        return (uint32(SF_Num) * uint32(SAM_Num)) * compare + (uint32(SF_Num)) * address + filter;
+        return SamplerIndex(sampler);
     }
     void CopyData(const BufferView& dst, const void* data, uint64 size);
     void CopyData(void* dst, const BufferView& src, uint64 size);

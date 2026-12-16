@@ -156,6 +156,7 @@ struct ArrayArguments {
     Array<uint32>&& StealConstants() {
         return std::move(constants);
     }
+    std::shared_ptr<const BindlessSnapshot> bindless_views;
     bool b_use_bindless = false;
 };
 
@@ -401,6 +402,8 @@ struct ShaderArgs {
         } else if constexpr (std::is_same_v<CppArgType, SamplerArg>) {
             _arg_setter[index] = std::forward<T>(_t);
         } else if constexpr (std::is_same_v<CppArgType, BindlessArg>) {
+            if (_t)
+                _arg_setter.bindless_views = _t->CaptureViews();
             _arg_setter[index] = std::forward<T>(_t);
 
         } else if constexpr (std::is_same_v<CppArgType, TLASArg>) {

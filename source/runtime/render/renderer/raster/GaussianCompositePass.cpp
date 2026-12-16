@@ -92,7 +92,7 @@ GaussianCompositePass::RecordParameters GaussianCompositePass::Prepare(
                 ETextureUsageFlags::TRANSFER_SRC
         );
         InitializeGraphicsTexture(state.output.tex);
-        state.output.hdl = state.bindless->AllocateTexture(
+        state.output.hdl = state.bindless->AllocateSampledTexture(
             state.output.tex->GetView(), Sampler{SF_LINEAR, SAM_CLAMP_TO_EDGE}
         );
     }

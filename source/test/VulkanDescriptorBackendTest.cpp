@@ -231,7 +231,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
     auto        table       = device.CreateBindlessArray();
     const uint32 input_index = table->AllocateBuffer(input->GetView());
     const uint32 texture_index =
-        table->AllocateTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
+        table->AllocateSampledTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
     if (texture_index != input_index + 1)
         throw std::runtime_error("Unexpected fresh bindless slot order");
     Array<BufferView> input_views{input->GetView(PF_R32_UINT)

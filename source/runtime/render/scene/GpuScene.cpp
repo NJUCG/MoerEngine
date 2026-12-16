@@ -251,7 +251,7 @@ void GpuScene::InitializeTextureResources(
             offset += mip_byte_size;
         }
 
-        gpu_texture.hdl = m_bindless_array->AllocateTexture(
+        gpu_texture.hdl = m_bindless_array->AllocateSampledTexture(
             gpu_texture.tex->GetView(0, gpu_texture.tex->GetNumMips()), default_sampler
         );
         m_map_texture_key_to_bindless_handle[texture.key] = gpu_texture.hdl;

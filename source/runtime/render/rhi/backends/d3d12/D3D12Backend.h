@@ -132,13 +132,10 @@ PipelineHandle CreatePipeline(DeviceContext&, PipelineShaderInfo&&, const GfxPso
 class Bindless final : public BindlessArray {
 public:
     explicit Bindless(uint32);
-    uint32 AllocateTexture(const TextureView&, Sampler) override;
+    uint32 AllocateSampledTexture(const TextureView&, Sampler) override;
     uint32 AllocateBuffer(BufferView) override;
     void   UnbindTexture(uint32) override;
     void   UnbindBuffer(uint32) override;
-    uint64 ArrayHandle() const override {
-        return uint64(this);
-    }
     // Publish desired membership through ordered update commands.
     UniquePtr<Command>    CreateUpdateCommand() override;
     void                  DiscardUpdateCommand(const Array<UpdateCmd>&) override;

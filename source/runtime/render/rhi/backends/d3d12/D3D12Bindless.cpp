@@ -11,7 +11,7 @@ Bindless::Bindless(uint32 capacity) :
     desired_generations.resize(1);
     committed_generations.resize(1);
 }
-uint32 Bindless::AllocateTexture(const TextureView& view, Sampler sampler) {
+uint32 Bindless::AllocateSampledTexture(const TextureView& view, Sampler sampler) {
     if (!view.texture)
         throw std::invalid_argument("Null bindless texture");
     std::lock_guard lock(mutex);

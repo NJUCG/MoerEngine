@@ -170,7 +170,7 @@ void ProbeVolumeResource::Create(RenderDevice& device, BindlessArrayRef& bdls) {
         atlas_usage
     );
     m_visibility_atlas_texture.hdl =
-        bdls->AllocateTexture(m_visibility_atlas_texture.tex->GetView(), atlas_sampler);
+        bdls->AllocateSampledTexture(m_visibility_atlas_texture.tex->GetView(), atlas_sampler);
 
     m_irradiance_atlas_texture.tex = device.CreateTexture(
         "Raster::ProbeVolume::IrradianceTextureAtlas",
@@ -179,7 +179,7 @@ void ProbeVolumeResource::Create(RenderDevice& device, BindlessArrayRef& bdls) {
         atlas_usage
     );
     m_irradiance_atlas_texture.hdl =
-        bdls->AllocateTexture(m_irradiance_atlas_texture.tex->GetView(), atlas_sampler);
+        bdls->AllocateSampledTexture(m_irradiance_atlas_texture.tex->GetView(), atlas_sampler);
     const std::array<TextureRef, 2> atlas_textures{
         m_visibility_atlas_texture.tex, m_irradiance_atlas_texture.tex
     };

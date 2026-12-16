@@ -219,14 +219,14 @@ public:
     static void
     AllocateRasterResourceHandle(BindlessArrayRef& bindless_array, T& target, const TexConfig& cfg) {
         // Main Handle
-        target.hdl = bindless_array->AllocateTexture(target.tex->GetView(), cfg.sampler);
+        target.hdl = bindless_array->AllocateSampledTexture(target.tex->GetView(), cfg.sampler);
 
         // Mip Handles
         if constexpr (requires { target.mip_handles; }) {
             if (cfg.b_create_mip_views) {
                 target.mip_handles.resize(cfg.mip_cnt);
                 for (uint32 mip = 0; mip < cfg.mip_cnt; ++mip) {
-                    target.mip_handles[mip] = bindless_array->AllocateTexture(
+                    target.mip_handles[mip] = bindless_array->AllocateSampledTexture(
                         target.tex->GetView(static_cast<uint8>(mip), 1), cfg.sampler
                     );
                 }

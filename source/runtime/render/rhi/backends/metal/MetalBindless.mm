@@ -33,7 +33,7 @@ MetalBindlessArray::MetalBindlessArray(id<MTLDevice> device, uint32 capacity) :
     free_slots_.reserve(capacity);
 }
 
-uint32 MetalBindlessArray::AllocateTexture(const TextureView& view, Sampler sampler) {
+uint32 MetalBindlessArray::AllocateSampledTexture(const TextureView& view, Sampler sampler) {
     auto* texture = dynamic_cast<MetalTexture*>(view.GetTexture());
     if (texture == nullptr || view.format != texture->GetFormat() ||
         view.num_mips == 0 || view.mip_level + view.num_mips > texture->GetNumMips() ||
