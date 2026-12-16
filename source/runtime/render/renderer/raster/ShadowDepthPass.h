@@ -19,9 +19,16 @@ struct RasterContext;
 class ShadowDepthPassPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(ShadowDepthPassPipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
+    DEFINE_SHADER_BUFFER(instance_buf);
+    DEFINE_SHADER_BUFFER(visible_instance_id_buf);
+    DEFINE_SHADER_BUFFER(primitive_buf);
+    DEFINE_SHADER_BUFFER(position_buf);
+    DEFINE_SHADER_BUFFER(texcoord0_buf);
+    DEFINE_SHADER_BUFFER(material_buf);
     DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(GeometryPassBindlessParam, param);
-    DEFINE_SHADER_ARGS(bdls, param);
+    DEFINE_SHADER_CONSTANT(GeometryPassParam, param);
+    DEFINE_SHADER_ARGS(instance_buf, visible_instance_id_buf, primitive_buf, position_buf, texcoord0_buf, material_buf, bdls, param);
 
     MUTATION_BOOL(SHADOW_DEPTH_PASS);
     MUTATION_SET(MutationSet, SHADOW_DEPTH_PASS);
@@ -30,10 +37,17 @@ public:
 class PointShadowMultiviewPipeline : public RasterPipeline {
 public:
     DEFINE_RASTER_PIPELINE_CLASS(PointShadowMultiviewPipeline);
+    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
     DEFINE_SHADER_BUFFER(point_shadow_view_matrices);
+    DEFINE_SHADER_BUFFER(instance_buf);
+    DEFINE_SHADER_BUFFER(visible_instance_id_buf);
+    DEFINE_SHADER_BUFFER(primitive_buf);
+    DEFINE_SHADER_BUFFER(position_buf);
+    DEFINE_SHADER_BUFFER(texcoord0_buf);
+    DEFINE_SHADER_BUFFER(material_buf);
     DEFINE_SHADER_BINDLESS_ARRAY(bdls);
-    DEFINE_SHADER_CONSTANT(GeometryPassBindlessParam, param);
-    DEFINE_SHADER_ARGS(point_shadow_view_matrices, bdls, param);
+    DEFINE_SHADER_CONSTANT(GeometryPassParam, param);
+    DEFINE_SHADER_ARGS(point_shadow_view_matrices, instance_buf, visible_instance_id_buf, primitive_buf, position_buf, texcoord0_buf, material_buf, bdls, param);
 
     MUTATION_BOOL(SHADOW_DEPTH_PASS);
     MUTATION_BOOL(POINT_SHADOW_MULTIVIEW);
@@ -48,7 +62,7 @@ public:
 
     struct DrawBatch {
         CullingPass::RecordParameters culling{};
-        GeometryPassBindlessParam      shader{};
+        GeometryPassParam      shader{};
         Rect2D                         rect{};
         TextureView                    depth_view{};
         std::string                    pass_name{};
@@ -59,6 +73,7 @@ public:
     };
 
     struct RecordParameters {
+        GeometryBuffers geometry{};
         BindlessArrayRef bindless{};
         BufferView       index_buffer{};
         BufferRef        point_shadow_view_matrices{};
@@ -124,8 +139,8 @@ private:
         RasterContext& context, const SceneUpdateBatch& updates, const RasterConfig& config, const Camera& camera,
         RecordParameters& parameters
     );
-    [[nodiscard]] GeometryPassBindlessParam BuildDrawParameters(
-        const RasterContext& context, const RasterConfig& config, const float4x4& world2clip,
+    [[nodiscard]] GeometryPassParam BuildDrawParameters(
+        const RasterConfig& config, const float4x4& world2clip,
         bool already_transposed
     ) const;
     void RecordShadowDraw(CommandList& cmd_list, const RecordParameters& parameters, const DrawBatch& batch);

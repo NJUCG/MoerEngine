@@ -498,14 +498,9 @@ ShadowDepthPass::ShadowDepthPass(RasterContext& context) : m_culling_pass(contex
     ShadowDepthPassPipeline::MutationSet mutation_set{};
     mutation_set.SetMutation<ShadowDepthPassPipeline::SHADOW_DEPTH_PASS>(true);
 
-    Shader& vtx = ShaderManager::Get().CompileShader(
-        ST_VERTEX, "pipelines/raster/deferred/geometry/GeometryPassVertex.hlsl", mutation_set
-    );
-    Shader& frag = ShaderManager::Get().CompileShader(
-        ST_FRAGMENT, "pipelines/raster/deferred/geometry/GeometryPassPixel.hlsl", mutation_set
-    );
-
-    m_pso = ShaderManager::Get().Raster().Vertex(vtx).Pixel(frag).Build<ShadowDepthPassPipeline>(
+    m_pso = context.manager.Raster()
+                       .Vertex("pipelines/raster/deferred/geometry/GeometryPassVertex.hlsl", "main", mutation_set)
+                       .Pixel("pipelines/raster/deferred/geometry/GeometryPassPixel.hlsl", "main", mutation_set).Build<ShadowDepthPassPipeline>(
         std::move(pso_info)
     );
 
@@ -531,21 +526,9 @@ ShadowDepthPass::ShadowDepthPass(RasterContext& context) : m_culling_pass(contex
     multiview_mutation_set.SetMutation<PointShadowMultiviewPipeline::SHADOW_DEPTH_PASS>(true);
     multiview_mutation_set.SetMutation<PointShadowMultiviewPipeline::POINT_SHADOW_MULTIVIEW>(true);
 
-    Shader& multiview_vtx = ShaderManager::Get().CompileShader(
-        ST_VERTEX,
-        "pipelines/raster/deferred/geometry/GeometryPassVertex.hlsl",
-        multiview_mutation_set
-    );
-    Shader& multiview_frag = ShaderManager::Get().CompileShader(
-        ST_FRAGMENT,
-        "pipelines/raster/deferred/geometry/GeometryPassPixel.hlsl",
-        multiview_mutation_set
-    );
-
-    m_point_shadow_multiview_pso = ShaderManager::Get()
-                                           .Raster()
-                                           .Vertex(multiview_vtx)
-                                           .Pixel(multiview_frag)
+    m_point_shadow_multiview_pso = context.manager.Raster()
+                       .Vertex("pipelines/raster/deferred/geometry/GeometryPassVertex.hlsl", "main", multiview_mutation_set)
+                       .Pixel("pipelines/raster/deferred/geometry/GeometryPassPixel.hlsl", "main", multiview_mutation_set)
                                            .Build<PointShadowMultiviewPipeline>(
                                                std::move(multiview_pso_info)
                                            );
@@ -907,7 +890,6 @@ void ShadowDepthPass::PrepareCSM(
         parameters.draws.push_back(DrawBatch{
             .culling = std::move(culling),
             .shader = BuildDrawParameters(
-                context,
                 ui_config,
                 context.lighting_data.world2shadow_clip[cascade_index],
                 false
@@ -1011,6 +993,7 @@ ShadowDepthPass::RecordParameters ShadowDepthPass::Prepare(
 ) {
     MOER_PROFILE_SCOPE("Raster.Prepare.ShadowDepth");
     RecordParameters parameters{
+        .geometry = GeometryBuffers(context.GetGpuSceneRes()),
         .bindless = context.bdls,
         .index_buffer = context.GetGpuSceneRes().index_buf.buf->GetView(),
         .point_shadow_view_matrices = m_point_shadow_view_matrices
@@ -1117,7 +1100,7 @@ void ShadowDepthPass::PreparePointShadows(
         parameters.draws.push_back(DrawBatch{
             .culling = std::move(culling),
             .shader = BuildDrawParameters(
-                context, config, multiview_matrices.world2clip[0], true
+                config, multiview_matrices.world2clip[0], true
             ),
             .rect = Rect2D(0, 0, config.shadow_csm_sm_size, config.shadow_csm_sm_size),
             .depth_view = TextureView(cube_res.tex.Get()).Slice(0, k_point_shadow_view_count),
@@ -1146,7 +1129,7 @@ void ShadowDepthPass::PreparePointShadows(
         );
         parameters.draws.push_back(DrawBatch{
             .culling = std::move(culling),
-            .shader = BuildDrawParameters(context, config, view_proj, false),
+            .shader = BuildDrawParameters(config, view_proj, false),
             .rect = Rect2D(0, 0, config.shadow_csm_sm_size, config.shadow_csm_sm_size),
             .depth_view = face_view,
             .pass_name = std::format("PointShadow L{} F{}", light_idx, face),
@@ -1157,25 +1140,14 @@ void ShadowDepthPass::PreparePointShadows(
     }
 }
 
-GeometryPassBindlessParam ShadowDepthPass::BuildDrawParameters(
-    const RasterContext& context,
+GeometryPassParam ShadowDepthPass::BuildDrawParameters(
     const RasterConfig& config,
     const float4x4& world2clip,
     bool already_transposed
 ) const {
-    GeometryPassBindlessParam param{};
+    GeometryPassParam param{};
     param.world2clip = already_transposed ? world2clip : Transpose(world2clip);
 
-    const auto& gpu_scene_res           = context.GetGpuSceneRes();
-    param.instance_buf_hdl              = gpu_scene_res.instance_buf.hdl;
-    param.visible_instance_id_buf_hdl   = context.gpu_culling_buffers.shadow.visible_instance_id_buf.hdl;
-    param.use_visible_instance_id_remap = 1;
-    param.primitive_buf_hdl             = gpu_scene_res.primitive_buf.hdl;
-    param.position_buf_hdl              = gpu_scene_res.position_buf.hdl;
-    param.packed_normal_buf_hdl         = gpu_scene_res.packed_normal_buf.hdl;
-    param.packed_tangent_buf_hdl        = gpu_scene_res.packed_tangent_buf.hdl;
-    param.texcoord0_buf_hdl             = gpu_scene_res.texcoord0_buf.hdl;
-    param.material_buf_hdl              = gpu_scene_res.material_buf.hdl;
     param.enable_alpha_test             = config.geometry_enable_alpha_test ? 1 : 0;
     param.alpha_test_blend_pixel_cutoff = config.geometry_alpha_test_blend_pixel_cutoff;
     return param;
@@ -1190,6 +1162,12 @@ void ShadowDepthPass::RecordPointShadowMultiviewDraw(
     auto draw = cmd_list.Gfx(
         m_point_shadow_multiview_pso,
         parameters.point_shadow_view_matrices,
+        batch.culling.instances,
+        batch.culling.visible_instance_ids,
+        batch.culling.primitives,
+        parameters.geometry.positions,
+        parameters.geometry.texcoords,
+        parameters.geometry.materials,
         parameters.bindless,
         batch.shader
     );
@@ -1216,7 +1194,17 @@ void ShadowDepthPass::RecordShadowDraw(
     if (!batch.draw_profile_scope_name.empty()) {
         cmd_list.PushScopeWithTimeScope(batch.draw_profile_scope_name);
     }
-    auto draw = cmd_list.Gfx(m_pso, parameters.bindless, batch.shader);
+    auto draw = cmd_list.Gfx(
+        m_pso,
+        batch.culling.instances,
+        batch.culling.visible_instance_ids,
+        batch.culling.primitives,
+        parameters.geometry.positions,
+        parameters.geometry.texcoords,
+        parameters.geometry.materials,
+        parameters.bindless,
+        batch.shader
+    );
     draw.DrawIndirect(
         batch.pass_name,
         batch.rect,
