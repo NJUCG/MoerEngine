@@ -7,6 +7,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 
@@ -21,6 +22,18 @@ public:
     DEFINE_SHADER_TEX(color);
     DEFINE_SHADER_SAMPLER(filter_sampler);
     DEFINE_SHADER_ARGS(result, items, raw_input, color, filter_sampler);
+};
+
+class SharedDescriptors : public ComputePipeline {
+public:
+    DEFINE_COMPUTE_PIPELINE_CLASS(SharedDescriptors);
+    DEFINE_SHADER_BINDLESS_ARRAY(bdls);
+    DEFINE_SHADER_BUFFER(result);
+    DEFINE_SHADER_BUFFER(raw_input);
+    DEFINE_SHADER_TEX(color);
+    DEFINE_SHADER_SAMPLER(filter_sampler);
+    DEFINE_SHADER_CONSTANT(uint4, handles);
+    DEFINE_SHADER_ARGS(bdls, result, raw_input, color, filter_sampler, handles);
 };
 
 class IndexedUniform : public ComputePipeline {
@@ -94,7 +107,89 @@ inline IndexedRayQuery CreateIndexedRayQuery() {
     return ShaderManager::Get().Compute<IndexedRayQuery>(std::move(asset));
 }
 
+inline bool AutomaticBindingEnabled() {
+    const auto* enabled = std::getenv("MOER_AUTO_BINDLESS");
+    return !enabled || std::string_view(enabled) != "0";
+}
+
+inline void CheckSharedDescriptors() {
+    auto&       device    = RenderDevice::Get();
+    const bool  automatic = AutomaticBindingEnabled();
+    ShaderAsset asset("test/SharedBindless.hlsl", "SharedMain");
+    asset.environment.binding_mode = ShaderBindingMode::AutomaticBindless;
+    asset.environment.SetDefine("CHECK_GENERATED_INDICES", uint32(automatic));
+    auto pipeline = ShaderManager::Get().Compute<SharedDescriptors>(std::move(asset));
+
+    constexpr auto usage = EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_SRC |
+                           EBufferUsageFlags::TRANSFER_DST;
+    constexpr auto sampled_usage = ETextureUsageFlags::SAMPLED | ETextureUsageFlags::TRANSFER_DST;
+    auto           input         = device.CreateBuffer<uint32>("shared input", 128, usage);
+    auto           output        = device.CreateBuffer<uint32>("shared output", 7, usage);
+    auto           texture       = device.CreateTexture(Extent2D(2, 1), PF_R8G8B8A8_UNORM, sampled_usage);
+    auto           other         = device.CreateTexture(Extent2D(2, 1), PF_R8G8B8A8_UNORM, sampled_usage);
+    const auto     slice         = input->GetView(256, 4);
+    const Sampler  repeat(SF_NEAREST, SAM_REPEAT);
+    const Sampler  clamp(SF_NEAREST, SAM_CLAMP_TO_EDGE);
+
+    auto       table   = device.CreateBindlessArray(2);
+    const auto buffer  = table->AllocateBuffer(slice);
+    const auto image   = table->AllocateTexture(texture->GetView());
+    const auto wrapped = table->AllocateSampledTexture(texture->GetView(), repeat);
+    const auto clamped = SampledTexture(image, SamplerIndex(clamp));
+    if (!buffer || !image || image != TextureIndex(wrapped) || TextureSamplerIndex(wrapped) != SamplerIndex(repeat) ||
+        wrapped == clamped)
+        throw std::runtime_error("Sampler selection changed the texture slot");
+    auto second = device.CreateBindlessArray(2);
+    if (second->AllocateBuffer(slice) != buffer || second->AllocateSampledTexture(texture->GetView(), clamp) != clamped)
+        throw std::runtime_error("Distinct registration owners duplicated a view");
+    second->UnbindTexture(clamped);
+    second->UnbindBuffer(buffer);
+    table->UnbindTexture(wrapped);
+
+    using Stage                          = ERHIPipelineStageFlags;
+    using Access                         = ERHIAccessFlags;
+    using Layout                         = ETextureLayout;
+    const auto                  initial  = BarrierState::Texture(Stage::PS_NONE, Access::UNDEFINED, Layout::TEXTURE_LAYOUT_UNDEFINED);
+    const auto                  transfer = BarrierState::Texture(Stage::PS_TRANSFER, Access::TRANSFER_WRITE, Layout::TEXTURE_LAYOUT_TRANSFER_DST);
+    const auto                  sampled  = BarrierState::Texture(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ, Layout::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const uint32                word     = 83;
+    const std::array<uint32, 2> texels{0xff00001du, 0xff000047u};
+    CommandList                 commands;
+    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    commands.Barriers({BarrierCreateInfo::Transition(texture->GetView(), initial, transfer, ETextureAspectFlags::COLOR)});
+    commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(&word), sizeof(word)), slice);
+    commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(texels.data()), sizeof(texels)), texture->GetView());
+    commands.Barriers({BarrierCreateInfo::Transition(texture->GetView(), transfer, sampled, ETextureAspectFlags::COLOR), BarrierCreateInfo::Transition(slice, BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_WRITE), BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ))});
+    const std::array candidates{
+        RHIResourceAccess{slice, BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ)},
+        RHIResourceAccess{output->GetView(), BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE)},
+        RHIResourceAccess{texture->GetView(), sampled, ETextureAspectFlags::COLOR},
+    };
+    commands.BeginResourceAccesses(candidates, "SharedDescriptors");
+    commands.Compute(pipeline, table, output, slice, texture, clamp, uint4(buffer, wrapped, clamped, 0)).Dispatch(1);
+    commands.EndResourceAccesses();
+    commands.Barriers({BarrierCreateInfo::Transition(output->GetView(), BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE), BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ))});
+    auto future = commands.Readback(output->GetView());
+
+    // No publication command. Drop registrations before native recording and
+    // allocate new views while the recorded draw still owns the originals.
+    table->UnbindTexture(image);
+    table->UnbindBuffer(buffer);
+    if (table->AllocateTexture(other->GetView()) == image || table->AllocateBuffer(input->GetView(0, 4)) == buffer)
+        throw std::runtime_error("An unsubmitted command lost its bindless slots");
+    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    if (!future.WaitFor(std::chrono::seconds(10)))
+        throw std::runtime_error("Shared descriptor readback timed out");
+    const auto                  result = future.Get();
+    const std::array<uint32, 7> expected{word, word, 29, 71, 71, buffer, clamped};
+    if (result.status != ReadbackStatus::Ready || result.ByteSize() < sizeof(expected) ||
+        std::memcmp(result.Bytes().data(), expected.data(), sizeof(expected)) != 0)
+        throw std::runtime_error("Direct buffer, texture or sampler indices disagreed");
+    std::cout << "[PASS] Shared buffer slice and texture, repeat=29 clamp=71 automatic=" << automatic << '\n';
+}
+
 inline void CheckAutomaticBindlessReadback() {
+    CheckSharedDescriptors();
     auto&      device   = RenderDevice::Get();
     const auto pipeline = [&](ShaderBindingMode mode) {
         ShaderAsset asset("test/AutomaticBindless.hlsl", "ComputeMain");

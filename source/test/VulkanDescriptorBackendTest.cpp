@@ -88,9 +88,14 @@ void CheckIndexedTlasReadback() {
     }
     auto pipeline = Testing::CreateIndexedRayQuery();
     const auto* state = static_cast<VulkanPipelineState*>(pipeline.handle.GetState());
-    if (!state || state->GetDescriptorMode() != native.GetDescriptorMode() ||
-        state->binding_template->set_bindings.at(8).indexed_argument_count != 2)
-        throw std::runtime_error("Expected two automatic TLAS indices in set 8");
+    if (!state || state->GetDescriptorMode() != native.GetDescriptorMode())
+        throw std::runtime_error("Unexpected TLAS descriptor mode");
+    const auto& bindings = state->binding_template->set_bindings;
+    const auto table = bindings.find(8);
+    if (Testing::AutomaticBindingEnabled() ?
+            (table == bindings.end() || table->second.indexed_argument_count != 2) :
+            table != bindings.end())
+        throw std::runtime_error("TLAS descriptors disagree with the selected binding mode");
 
     constexpr auto usage = EBufferUsageFlags::TRANSFER_DST | EBufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT;
     auto vertices = device.CreateBuffer<float3>("triangle", 3, usage);
@@ -155,7 +160,7 @@ void CheckIndexedTlasReadback() {
     };
     if (value(history) != 2 || value(reversed) != 1)
         throw std::runtime_error("Current and previous Vulkan TLAS hit masks differ from 2 and 1");
-    std::cout << "[PASS] Vulkan set 8 TLAS history hit masks are 2 and 1\n";
+    std::cout << "[PASS] Vulkan TLAS history hit masks are 2 and 1\n";
 }
 
 void RunDescriptorReadback(bool test_reservation_pressure) {

@@ -17,6 +17,9 @@ uint MoerTextureSamplerIndex(uint handle) { return handle & 0xff; }
   [[vk::binding(0, BufferSpace)]] ByteAddressBuffer gbuffer__114514_bdls[];
 uint MoerTextureIndex(uint handle) { return handle & 0x00ffffffu; }
 uint MoerTextureSamplerIndex(uint handle) { return handle >> 24; }
+uint MoerSampledTexture(uint textureIndex, uint samplerIndex) {
+  return MoerTextureIndex(textureIndex) | (samplerIndex << 24);
+}
 #endif
 
 #define NUM_STATIC_SAMPLERS 256
