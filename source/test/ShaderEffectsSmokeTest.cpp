@@ -21,6 +21,9 @@ int main(int argc, const char** argv) {
         uint32      ssr_samples;
         EAaMode     aa = EAaMode::SMAA_1X;
         EDenoiserMode filter = EDenoiserMode::NONE;
+        EShadowMapMode shadows = EShadowMapMode::CSM;
+        EShadingMode view = EShadingMode::DEFAULT_PBR;
+        bool ssr = true;
     };
     constexpr std::array phases{
         Phase{"rtao_full", EAoMode::RTAO, false, true, 1.f, 32},
@@ -34,6 +37,22 @@ int main(int argc, const char** argv) {
         Phase{"ssao", EAoMode::SSAO, true, true, 1.f, 32, EAaMode::NONE, EDenoiserMode::BILATERAL_FILTER},
         Phase{"rtao_after_mode_switch", EAoMode::RTAO, true, true, 1.f, 32},
         Phase{"ssr_budget_exhausted", EAoMode::RTAO, false, true, 1.f, 1},
+        Phase{"point_cube", EAoMode::NONE, false, false, 0.f, 16, EAaMode::NONE, EDenoiserMode::NONE,
+              EShadowMapMode::POINT_CUBE},
+        Phase{"no_shadow_diffuse", EAoMode::SSAO, true, false, 0.f, 16, EAaMode::NONE, EDenoiserMode::NONE,
+              EShadowMapMode::NONE, EShadingMode::DIRECT_DIFFUSE},
+        Phase{"environment_diffuse", EAoMode::RTAO, true, true, 0.f, 16, EAaMode::NONE, EDenoiserMode::NONE,
+              EShadowMapMode::CSM, EShadingMode::INDIRECT_DIFFUSE},
+        Phase{"environment_specular", EAoMode::NONE, false, false, 0.f, 16, EAaMode::NONE, EDenoiserMode::NONE,
+              EShadowMapMode::CSM, EShadingMode::INDIRECT_SPECULAR},
+        Phase{"direct_specular", EAoMode::RTAO, true, true, 0.f, 16, EAaMode::NONE, EDenoiserMode::NONE,
+              EShadowMapMode::CSM, EShadingMode::DIRECT_SPECULAR},
+        Phase{"emissive", EAoMode::SSDO, false, false, 1.f, 16, EAaMode::NONE, EDenoiserMode::NONE,
+              EShadowMapMode::NONE, EShadingMode::EMISSIVE},
+        Phase{"ssdo_bounce_view", EAoMode::SSDO, false, false, 1.f, 16, EAaMode::NONE, EDenoiserMode::NONE,
+              EShadowMapMode::CSM, EShadingMode::INDIRECT_DIFFUSE},
+        Phase{"pbr_without_ssr", EAoMode::NONE, false, false, 0.f, 16, EAaMode::NONE, EDenoiserMode::NONE,
+              EShadowMapMode::CSM, EShadingMode::DEFAULT_PBR, false},
     };
     constexpr uint32 frames_per_phase = 24;
     Engine engine;
@@ -45,8 +64,6 @@ int main(int argc, const char** argv) {
         auto& raster = config->raster_config;
         // Exercise one C++ buffer bound through four different stage sets on supported devices.
         raster.tessellated_surface_enabled = true;
-        raster.probe_gi_enabled = false;
-        raster.ssr_is_ssr_enabled = true;
         raster.shadow_pcss_enabled = true;
         raster.tonemapping_ae.enabled = true;
         // Opt in when TensorRT models and CUDA are available. The same mode
@@ -72,6 +89,9 @@ int main(int argc, const char** argv) {
             }
             const auto& phase = phases[phase_index];
             if (ready_frames % frames_per_phase == 0) {
+                raster.ssr_is_ssr_enabled = phase.ssr;
+                raster.shadow_map_mode = phase.shadows;
+                raster.shading_mode = phase.view;
                 raster.ao_mode = phase.ao;
                 raster.aa_mode = phase.aa;
                 raster.denoiser_mode = phase.filter;

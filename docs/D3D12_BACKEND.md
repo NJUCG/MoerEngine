@@ -40,7 +40,7 @@ D3D12 要求命令 allocator、资源和描述符存储一直有效到 GPU 使�
 - StructuredBuffer 的元素步长来自 DXIL 反射，不能使用底层 buffer 的分配步长：场景缓冲经常按 byte 分配，同时供 raw bindless 和 structured 入口使用。无界资源数组的根签名范围保持无界，描述符存储按该次命令的实参数量分配。
 - RHI 的 GPU driven shader 使用包含绘制起点的顶点/实例索引。DXIL 的普通 `SV_VertexID` / `SV_InstanceID` 不包含这些偏移，因此几何及 gizmo VS 使用 SM 6.8 的 `SV_StartVertexLocation` / `SV_StartInstanceLocation` 重建绝对索引。[HLSL Extended Command Information](https://microsoft.github.io/hlsl-specs/proposals/0015-extended-command-info/)
 - 全屏 VS 的 UV 输出放在 Position 之前，全屏 PS 也使用相同的参数顺序，以保持 DXIL 寄存器匹配。Vulkan 继续使用显式 location。
-- SMAA 通过统一 heap accessor 获取资源。Probe GI 的 DXIL 搜索保留循环，避免把整套自适应搜索复制到每个 volume/level；Vulkan 的展开策略保留。
+- SMAA 通过统一 heap accessor 获取资源。
 - 纹理复制不能把 RHI 的紧密行数据直接当作 D3D12 footprint。上传和回读转换行距；GPU buffer/texture 复制通过暂存缓冲重排行，完整 BC 子资源复制不使用未按 block 对齐的 box。
 - 纹理到纹理复制按选定 mip 计算尺寸，并保留源、目标数组层；数组范围拆成单层复制命令。首次构建之前不返回空存储的历史 TLAS，让渲染器使用当前 TLAS 作为首帧回退。
 

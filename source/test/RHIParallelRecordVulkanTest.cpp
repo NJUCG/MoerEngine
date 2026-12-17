@@ -3,6 +3,7 @@
 #include "config/ConfigManager.h"
 #include "log/LogSystem.h"
 #include "platform/Platform.h"
+#include "renderer/raster/AoPass.h"
 #include "renderer/raster/BloomPass.h"
 #include "renderer/raster/TonemappingPass.h"
 #include "renderer/raster/RasterTool.h"
@@ -194,22 +195,6 @@ public:
     DEFINE_SHADER_SAMPLER(depth_sampler);
     DEFINE_SHADER_CONSTANT(SsrPipelineParam, param);
     DEFINE_SHADER_ARGS(depth_tex, depth_sampler, param);
-};
-
-class AoCompositeRegressionPipeline final : public ComputePipeline {
-public:
-    DEFINE_COMPUTE_PIPELINE_CLASS(AoCompositeRegressionPipeline);
-    static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;
-    DEFINE_SHADER_TEX(ao_tex);
-    DEFINE_SHADER_TEX(color_tex);
-    DEFINE_SHADER_TEX(depth_tex);
-    DEFINE_SHADER_TEX(normal_tex);
-    DEFINE_SHADER_TEX(indirect_tex);
-    DEFINE_SHADER_TEX(rw_output);
-    DEFINE_SHADER_SAMPLER(ao_sampler);
-    DEFINE_SHADER_SAMPLER(color_sampler);
-    DEFINE_SHADER_CONSTANT(AoCompositeParam, param);
-    DEFINE_SHADER_ARGS(ao_tex, color_tex, depth_tex, normal_tex, indirect_tex, rw_output, ao_sampler, color_sampler, param);
 };
 
 struct CompiledBindlessParameters {
@@ -2151,7 +2136,7 @@ void ExecutePostprocessRegressionGraph(RenderGraph& graph) {
 void RunTaaNeighborhoodMotionRegression(ShaderManager& manager) {
     using Raytracing::TAAPipeline;
     auto& device = RenderDevice::Get();
-    auto pipeline = manager.Compute<TAAPipeline>("pipelines/raytracing/postprocess/TAAPass.hlsl");
+    auto pipeline = manager.Compute<TAAPipeline>("pipelines/postprocess/aa/Taa.comp.hlsl");
     constexpr uint32 width = 64, height = 64;
     constexpr uint32 target_x = 24, target_y = 24;
     std::array<float4, width * height> colors, history;
@@ -2371,31 +2356,39 @@ void RunSsrTraceExitRegression(ShaderManager& manager) {
 
 void RunAoCompositeRgbRegression(ShaderManager& manager) {
     auto& device = RenderDevice::Get();
-    auto pipeline = manager.Compute<AoCompositeRegressionPipeline>("pipelines/postprocess/lighting_effects/AoComposite.hlsl");
+    auto pipeline = manager.Compute<Raster::AoCompositePipeline>("pipelines/raster/ao/AoComposite.comp.hlsl");
     constexpr uint32 width = 4, height = 4;
     struct ModeCase {
         uint32 mode;
         const char* name;
         float3 expected;
+        bool indirect_only = false;
     };
     const ModeCase modes[] = {
-        {uint32(EAoMode::SSDO), "SSDO", float3(0.625f, 1.25f, 2.f)},
-        {uint32(EAoMode::RTAO), "RTAO", float3(0.5f, 1.f, 1.5f)},
+        {uint32(EAoMode::SSDO), "SSDO", float3(2.125f, 4.25f, 6.5f)},
+        {uint32(EAoMode::SSDO), "SSDO_Indirect", float3(1.125f, 2.25f, 3.5f), true},
+        {uint32(EAoMode::RTAO), "RTAO", float3(2.f, 4.f, 6.f)},
+        {uint32(EAoMode::SSAO), "SSAO", float3(2.f, 4.f, 6.f)},
+        {uint32(EAoMode::NONE), "MaterialAO", float3(2.5f, 5.f, 7.5f)},
         {uint32(EAoMode::SSDO_AO_ONLY), "SSDO_AO_ONLY", float3(0.5f)},
     };
-    std::array<float4, width * height> colors, normals;
+    std::array<float4, width * height> colors, normals, diffuse_values;
     std::array<float, width * height> depths;
+    // Direct + emission survives unmodified. Only the second MRT receives min(baked AO, dynamic AO).
     colors.fill(float4(1.f, 2.f, 3.f, 1.f));
+    diffuse_values.fill(float4(2.f, 4.f, 6.f, 0.75f));
     normals.fill(float4(0.5f, 0.5f, 1.f, 1.f));
     depths.fill(0.5f);
     for (bool half_resolution : {false, true}) {
         const uint32 ao_width = half_resolution ? width / 2 : width;
         const uint32 ao_height = half_resolution ? height / 2 : height;
-        const Array<float> ao_values(ao_width * ao_height, 0.5f);
+
         const Array<float4> indirect_values(ao_width * ao_height, float4(0.125f, 0.25f, 0.5f, 0.f));
         for (const auto& test : modes) {
+            const Array<float> ao_values(ao_width * ao_height, test.mode == uint32(EAoMode::NONE) ? 1.f : 0.5f);
             const auto sampled_usage = ETextureUsageFlags::SAMPLED | ETextureUsageFlags::TRANSFER_DST;
             auto color = device.CreateTexture("ao_color", Extent3D(width, height, 1), PF_R32G32B32A32_SFLOAT, sampled_usage);
+            auto diffuse = device.CreateTexture("ao_diffuse", Extent3D(width, height, 1), PF_R32G32B32A32_SFLOAT, sampled_usage);
             auto normal = device.CreateTexture("ao_normal", Extent3D(width, height, 1), PF_R32G32B32A32_SFLOAT, sampled_usage);
             auto depth = device.CreateTexture("ao_depth", Extent3D(width, height, 1), PF_R32_SFLOAT, sampled_usage);
             auto ao = device.CreateTexture("ao_scalar", Extent3D(ao_width, ao_height, 1), PF_R32_SFLOAT, sampled_usage);
@@ -2408,6 +2401,8 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
             params.inv_full_resolution = float2(1.f / width, 1.f / height);
             params.ao_resolution = float2(ao_width, ao_height);
             params.ao_mode = test.mode;
+            params.include_bounce = test.mode == uint32(EAoMode::SSDO);
+            params.indirect_only = test.indirect_only;
             params.is_half_resolution = half_resolution;
 
             RenderGraph graph("AoCompositeRgbRegression");
@@ -2417,7 +2412,8 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
             const auto ao_handle = graph.ImportTexture("AO", ao, {});
             const auto indirect_handle = graph.ImportTexture("Indirect", indirect, {});
             const auto output_handle = graph.ImportTexture("Result", output, {});
-            const std::array inputs{color_handle, normal_handle, depth_handle, ao_handle, indirect_handle};
+            const auto diffuse_handle = graph.ImportTexture("Diffuse", diffuse, {});
+            const std::array inputs{color_handle, normal_handle, depth_handle, ao_handle, indirect_handle, diffuse_handle};
             for (const auto handle : inputs) {
                 graph.SetInitialState(handle, RenderGraph::TextureBoundary::Undefined, RenderGraph::QueueRole::None, RenderGraph::AccessMode::None);
             }
@@ -2434,6 +2430,7 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
                     commands.CopyFrom(std::as_bytes(std::span(colors)), color->GetView());
                     commands.CopyFrom(std::as_bytes(std::span(normals)), normal->GetView());
                     commands.CopyFrom(std::as_bytes(std::span(depths)), depth->GetView());
+                    commands.CopyFrom(std::as_bytes(std::span(diffuse_values)), diffuse->GetView());
                     commands.CopyFrom(std::as_bytes(std::span(ao_values)), ao->GetView());
                     commands.CopyFrom(std::as_bytes(std::span(indirect_values)), indirect->GetView());
                 },
@@ -2449,7 +2446,7 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
                     builder.Write(output_handle, RenderGraph::TextureAccessType::Storage);
                 },
                 [&](CommandList& commands) {
-                    commands.Compute(pipeline, ao, color, depth, normal, indirect, output, sampler, sampler, params)
+                    commands.Compute(pipeline, ao, color, depth, normal, indirect, diffuse, output, sampler, sampler, params)
                         .Dispatch(uint3(1, 1, 1));
                 },
                 RenderGraph::PassRecordPolicy::ParallelAllowed
@@ -2474,7 +2471,9 @@ void RunAoCompositeRgbRegression(ShaderManager& manager) {
                 throw std::runtime_error("AO composite RGB readback is invalid");
             }
             for (size_t first = 0; first < pixels->size(); first += 4) {
-                if (std::abs((*pixels)[first] - test.expected.x) > 1e-5f ||
+                if (!std::isfinite((*pixels)[first]) || !std::isfinite((*pixels)[first + 1]) ||
+                    !std::isfinite((*pixels)[first + 2]) ||
+                    std::abs((*pixels)[first] - test.expected.x) > 1e-5f ||
                     std::abs((*pixels)[first + 1] - test.expected.y) > 1e-5f ||
                     std::abs((*pixels)[first + 2] - test.expected.z) > 1e-5f || (*pixels)[first + 3] != 1.f) {
                     throw std::runtime_error(std::string("AO composite RGB mismatch: ") + test.name +
@@ -2673,6 +2672,7 @@ void RunCompiledTonemapping(ShaderManager& manager, bool parallel, bool with_blo
         params.shader.exposure_ev    = 1.0f;
         auto& ae                     = params.shader.ae;
         ae.enabled                   = 1;
+        ae.reset_history             = !with_bloom;
         ae.log2lum_to01_scale        = 1.0f / 16.0f;
         ae.log2lum_to01_bias         = 0.5f;
         ae.log2lum_to01_scale_inv    = 16.0f;
@@ -2827,6 +2827,11 @@ void RunCompiledTonemapping(ShaderManager& manager, bool parallel, bool with_blo
             exposure->size() != 1 || !std::isfinite(exposure->front()) || exposure->front() <= 0 || !result ||
             result->size() != width * height * 4) {
             throw std::runtime_error("tonemapping histogram/exposure/output readback is invalid");
+        }
+        // The RGB fixture has a luminance near 0.46. A stale adaptation from
+        // the uploaded value of 1 would leave the first frame above 0.9.
+        if (!with_bloom && (exposure->front() < 0.35f || exposure->front() > 0.55f)) {
+            throw std::runtime_error("first frame did not use its measured exposure");
         }
         result->push_back(exposure->front());
         return *result;

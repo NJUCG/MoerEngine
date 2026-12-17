@@ -14,7 +14,7 @@ namespace Moer::Render::Raytracing {
 VisualizePass::VisualizePass(RenderDevice& device, ShaderManager& manager) {
     auto owner = MakeShared<RecordingOwner>();
     owner->pipeline =
-        manager.Compute<VisualizePipeline>("pipelines/raytracing/passes/VisualizePass.hlsl");
+        manager.Compute<VisualizePipeline>("pipelines/raytracing/output/VisualizePass.comp.hlsl");
     owner->constants = device.CreateBuffer<Moer::byte>(
         "Raytracing::VisualizeBuffer", sizeof(VisualizeParams), EBufferUsageFlags::CONSTANT_BUFFER
     );

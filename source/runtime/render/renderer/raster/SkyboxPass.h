@@ -39,18 +39,17 @@ public:
 
     SkyboxPass(RasterContext& context);
 
+    [[nodiscard]] static float3 RadianceScale(const SceneUpdateBatch& updates, const RasterConfig& config);
     [[nodiscard]] RecordParameters Prepare(
         const RasterContext& context,
-        const SceneUpdateBatch& updates,
-        const RasterConfig&  ui_config,
+        float3               sky_scale,
         const Camera&        camera
     ) const;
     void Record(CommandList& cmd_list, const RecordParameters& parameters);
     void AddToGraph(
         RenderGraph& graph,
         const RasterContext& context,
-        const SceneUpdateBatch& updates,
-        const RasterConfig& config,
+        float3 sky_scale,
         const Camera& camera,
         GraphResources resources,
         bool clear_depth = false

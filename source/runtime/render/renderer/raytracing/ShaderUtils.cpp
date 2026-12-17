@@ -52,7 +52,7 @@ ShaderUtils::ShaderUtils(ShaderManager& manager) {
     gen_low_discrepancy_pipeline =
         std::move(manager.Compute<GenLowDiscrepancyPipeline>("core/utils/GenLowDiscrepancySequence.hlsl"));
     generate_mip_pdf_pipeline = std::move(manager.Compute<GenerateMipPdfPipeline>(
-        "pipelines/raytracing/lighting/precompute/ProcessEnvironmentMap.hlsl"
+        "pipelines/raytracing/lighting/ProcessEnvironmentMap.comp.hlsl"
     ));
     generate_mips_pipeline    = std::move(manager.Compute<GenerateMipsPipeline>("core/utils/BuildMips.hlsl"));
 

@@ -13,12 +13,4 @@
 #define MOER_IMAGE_FORMAT(format)
 #endif
 
-// DXIL duplicates the full adaptive search when unrolling nested probe loops.
-// These searches index GPU buffers, not static sampling tables.
-#if DXIL
-#define MOER_PROBE_SEARCH_LOOP [loop]
-#else
-#define MOER_PROBE_SEARCH_LOOP [unroll]
-#endif
-
 #endif

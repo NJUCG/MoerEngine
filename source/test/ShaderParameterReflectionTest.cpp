@@ -264,7 +264,7 @@ void CheckSerialization() {
 }
 
 void CheckStageBindings() {
-    constexpr auto surface  = "pipelines/raster/deferred/geometry/TessellatedSurface.hlsl";
+    constexpr auto surface  = "pipelines/raster/geometry/TessellatedSurface.hlsl";
     constexpr auto graphics = "test/GraphicsStages.hlsl";
     constexpr struct {
         EShaderType stage;

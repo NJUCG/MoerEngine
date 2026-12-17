@@ -128,8 +128,6 @@ public:
 
 private:
     bool RefreshShadowCasterBounds(const SceneUpdateBatch& updates);
-    static std::optional<ecs::CLightDirectional> GetMainLightDirection(const SceneUpdateBatch& updates);
-    static std::optional<ecs::CLightPoint> GetMainPointLight(const SceneUpdateBatch& updates);
 
     void PrepareCSM(
         RasterContext& context, const SceneUpdateBatch& updates, const RasterConfig& ui_config, const Camera& camera,

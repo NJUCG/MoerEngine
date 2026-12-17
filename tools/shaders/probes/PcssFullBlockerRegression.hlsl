@@ -1,7 +1,7 @@
 #include "core/common/Bindless.hlsl"
 #include "core/common/Common.hlsl"
 DECLARE_BINDLESS_RESOURCES()
-#include "pipelines/raster/deferred/lighting/shadows/PCSS.hlsli"
+#include "pipelines/raster/shadows/PCSS.hlsli"
 
 // Isolate the search/filter contract from quad sharing. Unroll only this
 // constant probe so DXC evaluates the production PCSS macros without a GPU.

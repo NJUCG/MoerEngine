@@ -8,7 +8,7 @@ namespace Moer::Render::Raster {
 namespace {
 
 constexpr std::string_view kSurfaceShaderPath =
-    "pipelines/raster/deferred/geometry/TessellatedSurface.hlsl";
+    "pipelines/raster/geometry/TessellatedSurface.hlsl";
 // Matches the tested 16x16 grid at factor 64. Higher grid resolutions automatically receive a
 // lower factor cap so UI combinations cannot grow tessellation work quadratically into a TDR.
 constexpr uint64 kSurfaceTriangleBudget = 2ull * 16ull * 16ull * 64ull * 64ull;
@@ -78,11 +78,7 @@ TessellatedSurfacePass::TessellatedSurfacePass(RasterContext& context) {
     GfxPsoCreateInfo pipeline_info(
         RHIRasterizeInfo::Preset(),
         {},
-        {
-            RHIColorAttachmentInfo::Preset(PF_R8G8B8A8_UNORM),
-            RHIColorAttachmentInfo::Preset(PF_A2B10G10R10_UNORM_PACK32),
-            RHIColorAttachmentInfo::Preset(PF_R8G8B8A8_UNORM)
-        },
+        context.textures.GBufferAttachments(),
         RHIDepthStencilStateInfo::Preset<DepthStencil::DEPTH_WRITE_GREATER>(),
         context.textures.depth->GetFormat(),
         EPrimitiveTopology::PATCH_LIST
@@ -195,6 +191,7 @@ TessellatedSurfacePass::RecordParameters TessellatedSurfacePass::Prepare(
     parameters.base_color     = context.textures.base_color;
     parameters.normal         = context.textures.normal;
     parameters.metal_rough_ao = context.textures.metal_rough_ao;
+    parameters.emissive       = context.textures.emissive;
     parameters.depth          = context.textures.depth->GetView();
     parameters.render_area    = parameters.base_color.GetRect2D();
     parameters.instance_count = grid_resolution * grid_resolution;
@@ -243,7 +240,8 @@ void TessellatedSurfacePass::RecordDraw(CommandList& cmd_list, const RecordParam
                 parameters.metal_rough_ao.tex,
                 EAttachmentAction::AC_LOAD_STORE,
                 float4(0.0f, 0.0f, 0.0f, 0.0f)
-            }
+            },
+            ColorAttachment{parameters.emissive.tex, EAttachmentAction::AC_LOAD_STORE, float4(0.f)}
         );
     cmd_list.PopScopeWithTimeScope();
 }

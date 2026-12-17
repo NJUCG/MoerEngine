@@ -499,8 +499,8 @@ ShadowDepthPass::ShadowDepthPass(RasterContext& context) : m_culling_pass(contex
     mutation_set.SetMutation<ShadowDepthPassPipeline::SHADOW_DEPTH_PASS>(true);
 
     m_pso = context.manager.Raster()
-                       .Vertex("pipelines/raster/deferred/geometry/GeometryPassVertex.hlsl", "main", mutation_set)
-                       .Pixel("pipelines/raster/deferred/geometry/GeometryPassPixel.hlsl", "main", mutation_set).Build<ShadowDepthPassPipeline>(
+                       .Vertex("pipelines/raster/geometry/GeometryPass.vert.hlsl", "main", mutation_set)
+                       .Pixel("pipelines/raster/geometry/GeometryPass.frag.hlsl", "main", mutation_set).Build<ShadowDepthPassPipeline>(
         std::move(pso_info)
     );
 
@@ -527,8 +527,8 @@ ShadowDepthPass::ShadowDepthPass(RasterContext& context) : m_culling_pass(contex
     multiview_mutation_set.SetMutation<PointShadowMultiviewPipeline::POINT_SHADOW_MULTIVIEW>(true);
 
     m_point_shadow_multiview_pso = context.manager.Raster()
-                       .Vertex("pipelines/raster/deferred/geometry/GeometryPassVertex.hlsl", "main", multiview_mutation_set)
-                       .Pixel("pipelines/raster/deferred/geometry/GeometryPassPixel.hlsl", "main", multiview_mutation_set)
+                       .Vertex("pipelines/raster/geometry/GeometryPass.vert.hlsl", "main", multiview_mutation_set)
+                       .Pixel("pipelines/raster/geometry/GeometryPass.frag.hlsl", "main", multiview_mutation_set)
                                            .Build<PointShadowMultiviewPipeline>(
                                                std::move(multiview_pso_info)
                                            );
@@ -684,31 +684,6 @@ bool ShadowDepthPass::PreparePointShadowResources(RasterContext& context, const 
     return bindless_changed;
 }
 
-std::optional<ecs::CLightDirectional> ShadowDepthPass::GetMainLightDirection(const SceneUpdateBatch& updates) {
-    const auto& light = updates.main_directional_light;
-    if (!light) {
-        LOG_ERROR(
-            "No directional light found in the scene. Please ensure at least one entity has "
-            "CLightDirectional component."
-        );
-        return std::nullopt;
-    }
-
-    return light;
-}
-
-std::optional<ecs::CLightPoint> ShadowDepthPass::GetMainPointLight(const SceneUpdateBatch& updates) {
-    const auto& light = updates.main_point_light;
-    if (!light) {
-        LOG_ERROR(
-            "No point light found in the scene. Please ensure at least one entity has CLightPoint component."
-        );
-        return std::nullopt;
-    }
-
-    return light;
-}
-
 void ShadowDepthPass::PrepareCSM(
     RasterContext& context,
     const SceneUpdateBatch& updates,
@@ -720,13 +695,11 @@ void ShadowDepthPass::PrepareCSM(
     enabled_cascade_layers = ui_config.shadow_csm_num_of_cascades;
     assert(enabled_cascade_layers <= CSM_MAX_CASCADES);
 
-    parameters.update_bindless_array |= PrepareCSMResources(context, ui_config);
-
-    // Light
-    auto light = GetMainLightDirection(updates);
-    if (!light) {
+    const auto& light = updates.main_directional_light;
+    if (!light || updates.main_directional_light_index >= updates.light_count) {
         return;
     }
+    parameters.update_bindless_array |= PrepareCSMResources(context, ui_config);
 
     const float near_clip = camera.GetNearClip();
     const float far_clip  = camera.GetFarClip();
@@ -952,9 +925,9 @@ void ShadowDepthPass::SetGaussians(
         m_gaussian_scene = scene;
         enabled_cascade_layers = config.shadow_csm_num_of_cascades;
         if (config.shadow_map_mode == EShadowMapMode::POINT_CUBE)
-            PreparePointShadowResources(context, config);
+            static_cast<void>(PreparePointShadowResources(context, config));
         else
-            PrepareCSMResources(context, config);
+            static_cast<void>(PrepareCSMResources(context, config));
         m_gaussian_pass->EnsureResources(context, config, !m_gaussian_bounds.empty());
     }
 }
@@ -1027,12 +1000,11 @@ void ShadowDepthPass::PreparePointShadows(
     const Camera&       camera,
     RecordParameters&   parameters
 ) {
-    parameters.update_bindless_array |= PreparePointShadowResources(context, config);
-
-    auto light = GetMainPointLight(updates);
-    if (!light) {
+    const auto& light = updates.main_point_light;
+    if (!light || updates.main_point_light_index >= updates.light_count) {
         return;
     }
+    parameters.update_bindless_array |= PreparePointShadowResources(context, config);
 
     const uint32 light_idx = 0; // 目前我们只处理第一个点光源的阴影
     auto&      cube_res  = context.point_shadow_data.shadow_cubes[light_idx];

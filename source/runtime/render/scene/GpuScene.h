@@ -58,7 +58,7 @@ public:
     }
 
 private:
-    void InitializeTextureResources(CommandList& commands, const Array<GpuSceneTextureData>& textures);
+    void InitializeTextureResources(CommandList& commands, const GpuSceneUpdate& update);
     void ResolveMaterialTextureHandles(
         Array<GMaterial>&                         materials,
         const Array<GpuSceneMaterialTextureRefs>& texture_refs
@@ -78,9 +78,14 @@ private:
         bool                                 rebuild
     );
 
-    Res                                       m_res;
-    BindlessArrayRef                          m_bindless_array;
-    UnorderedMap<GpuSceneResourceKey, uint32> m_map_texture_key_to_bindless_handle;
+    // A glTF image may be referenced both as color and as linear data.
+    struct MaterialTextureHandles {
+        uint32 linear;
+        uint32 color;
+    };
+    Res            m_res;
+    BindlessArrayRef m_bindless_array;
+    UnorderedMap<GpuSceneResourceKey, MaterialTextureHandles> m_material_textures;
 
     UnorderedMap<GpuSceneResourceKey, RaytracingMesh> m_raytracing_meshes;
     Array<GRtInstance>                                m_rt_instance_cache;

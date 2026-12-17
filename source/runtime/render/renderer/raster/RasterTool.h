@@ -1,4 +1,4 @@
-// 提供 Raster 共用绘制数据、profiling 标签和限频日志。
+// 提供 Raster 共用绘制数据和 profiling 标签。
 #pragma once
 
 #include "RasterCompileTimeConstants.h"
@@ -7,7 +7,6 @@
 #include "misc/Types.h"
 #include "rhi/RHICommandDrawData.h"
 
-#include <source_location>
 #include <string_view>
 
 namespace Moer::Render::Raster {
@@ -35,11 +34,6 @@ public:
     static std::string_view GetPointShadowCullingProfileScopeName(uint32 face);
 
     static std::string_view GetPointShadowDrawProfileScopeName(uint32 face);
-
-    [[nodiscard]] static bool ShouldLogDebugEverySeconds(
-        double                seconds,
-        std::source_location  location = std::source_location::current()
-    );
 };
 
 } // namespace Moer::Render::Raster

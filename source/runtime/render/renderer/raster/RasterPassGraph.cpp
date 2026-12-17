@@ -10,8 +10,6 @@
 #include "GeometryPass.h"
 #include "HiZBuildPass.h"
 #include "LightingPass.h"
-#include "ProbeGizmoPass.h"
-#include "ProbeUpdatePass.h"
 #include "RtaoDenoiserPass.h"
 #include "ShadowDepthPass.h"
 #include "SkyboxPass.h"
@@ -170,112 +168,6 @@ ShadowDepthPass::GraphPassHandle ShadowDepthPass::AddToGraph(
     return {.pass = ready, .parameters = std::move(parameters)};
 }
 
-RenderGraph::PassHandle ProbeUpdatePass::AddToGraph(
-    RenderGraph&        graph,
-    RasterContext&      context,
-    const SceneUpdateBatch& updates,
-    const RasterConfig& config,
-    const Camera&       camera,
-    uint64              frame_index,
-    GraphResources      resources
-) {
-    MOER_PROFILE_SCOPE("Raster.AddToGraph.ProbeUpdatePass");
-    auto parameters = std::make_shared<const RecordParameters>(Prepare(context, updates, config, camera, frame_index));
-    if (!parameters->enabled) {
-        return {};
-    }
-    const auto import = [&](BufferView view) {
-        return ImportRasterBuffer(graph, "ProbeUpdate.data", view.GetBuffer());
-    };
-    std::vector<RenderGraph::BufferHandle> uploads;
-    const auto&                            upload = parameters->scene_upload;
-    const auto add_upload                         = [&](const BufferRef& buffer, const Array<byte>& data) {
-        if (buffer && !data.empty()) {
-            uploads.push_back(ImportRasterBuffer(graph, "ProbeUpdate.upload", buffer.Get()));
-        }
-    };
-    add_upload(upload.cell_buffer, upload.cell_data);
-    add_upload(upload.volume_buffer, upload.volume_data);
-    add_upload(upload.brick_buffer, upload.brick_data);
-    add_upload(upload.page_table_buffer, upload.page_table_data);
-    add_upload(upload.scene_data_buffer, upload.scene_data);
-    auto last = graph.AddRecordPass(
-        "ProbeUpdate.Upload",
-        [=](RenderGraph::PassBuilder& builder) {
-            builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Transfer)
-                .RecordWorkload(std::max(1u, static_cast<uint32>(uploads.size())))
-                .Write(resources.probe_volume)
-                .SideEffect();
-            for (auto buffer : uploads) {
-                builder.Write(buffer, RenderGraph::BufferAccessType::TransferDestination);
-            }
-        },
-        [parameters](CommandList& commands) {
-            ProbeVolumeResource::RecordSceneDataUpload(commands, parameters->scene_upload);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
-    );
-    const auto probes           = import(parameters->probe_data);
-    const auto visibility       = import(parameters->visibility_atlas);
-    const auto irradiance       = import(parameters->irradiance_atlas);
-    const auto scene            = import(parameters->scene_data);
-    const auto volumes          = import(parameters->volume_data);
-    const auto bricks           = import(parameters->brick_data);
-    const auto visibility_image = ImportRasterTexture(
-        graph, "ProbeUpdate.visibility", parameters->visibility_atlas_texture.GetTexture()
-    );
-    const auto irradiance_image = ImportRasterTexture(
-        graph, "ProbeUpdate.irradiance", parameters->irradiance_atlas_texture.GetTexture()
-    );
-    const auto environment =
-        ImportRasterTexture(graph, "ProbeUpdate.environment", context.textures.cubemap_tex.tex.Get());
-    const RasterSceneGraphReads            scene_reads(graph, context.GetGpuSceneRes());
-    std::vector<RenderGraph::BufferHandle> ray_data;
-    const auto&                            scene_resources = context.GetGpuSceneRes();
-    for (const auto* resource :
-         {&scene_resources.rt_instance_buf,
-          &scene_resources.rt_primitive_table_buf,
-          &scene_resources.index_buf,
-          &scene_resources.light_buf}) {
-        if (resource->buf) {
-            ray_data.push_back(ImportRasterBuffer(graph, "ProbeUpdate.ray_data", resource->buf.Get()));
-        }
-    }
-    for (uint32 index = 0; index < parameters->update.job_count && parameters->update.scheduled_probe_count;
-         ++index) {
-        if (!parameters->update.jobs[index].probe_count) {
-            continue;
-        }
-        last = graph.AddRecordPass(
-            std::format("ProbeUpdate.Job{}", index),
-            [=](RenderGraph::PassBuilder& builder) {
-                using BS = RenderGraph::BufferAccessType;
-                builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Compute)
-                    .ReadWrite(resources.probe_volume)
-                    .ReadWrite(probes, BS::Storage)
-                    .ReadWrite(visibility, BS::Storage)
-                    .ReadWrite(irradiance, BS::Storage)
-                    .Read(scene, BS::ShaderRead)
-                    .Read(volumes, BS::ShaderRead)
-                    .Read(bricks, BS::ShaderRead)
-                    .Write(visibility_image, RenderGraph::TextureAccessType::Storage)
-                    .Write(irradiance_image, RenderGraph::TextureAccessType::Storage)
-                    .Read(environment, RenderGraph::TextureAccessType::Sampled)
-                    .SideEffect();
-                scene_reads.Declare(builder);
-                for (auto buffer : ray_data) {
-                    builder.Read(buffer, BS::ShaderRead);
-                }
-            },
-            [this, parameters, index](CommandList& commands) {
-                RecordJob(commands, *parameters, index);
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
-        );
-    }
-    return last;
-}
-
 RenderGraph::PassHandle GeometryPass::AddToGraph(
     RenderGraph&   graph,
     RasterContext& context,
@@ -307,6 +199,7 @@ RenderGraph::PassHandle GeometryPass::AddToGraph(
                 .Write(resources.base_color, RenderGraph::TextureAccessType::ColorAttachment)
                 .Write(resources.normal, RenderGraph::TextureAccessType::ColorAttachment)
                 .Write(resources.metal_rough_ao, RenderGraph::TextureAccessType::ColorAttachment)
+                .Write(resources.emissive, RenderGraph::TextureAccessType::ColorAttachment)
                 .Write(resources.depth, RenderGraph::TextureAccessType::DepthStencilAttachment);
             scene_reads.Declare(builder);
         },
@@ -358,6 +251,7 @@ void TessellatedSurfacePass::AddToGraph(
             builder.ReadWrite(resources.base_color, RenderGraph::TextureAccessType::ColorAttachment)
                 .ReadWrite(resources.normal, RenderGraph::TextureAccessType::ColorAttachment)
                 .ReadWrite(resources.metal_rough_ao, RenderGraph::TextureAccessType::ColorAttachment)
+                .ReadWrite(resources.emissive, RenderGraph::TextureAccessType::ColorAttachment)
                 .ReadWrite(resources.depth, RenderGraph::TextureAccessType::DepthStencilAttachment);
         },
         [this, prepared](CommandList& cmd_list) {
@@ -448,24 +342,29 @@ void LightingPass::AddToGraph(
     RenderGraph& graph,
     const RasterContext& context,
     const RasterConfig& ui_config,
+    float3 ibl_scale,
     GraphResources resources
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.LightingPass");
     auto prepared = graph.AddSetupPass(
         "Lighting.Prepare",
         uint8{0},
-        [this, &context, &ui_config](const uint8&) {
-            return Prepare(context, ui_config);
+        [this, &context, &ui_config, ibl_scale](const uint8&) {
+            return Prepare(context, ui_config, ibl_scale);
         }
     );
     if (!prepared.IsValid()) {
         return;
     }
 
-    const auto                  shadows = ImportShadowMaps(graph, context);
-    const RasterProbeGraphReads probes(graph, context.probe_volume);
-    const auto emu  = ImportRasterTexture(graph, "Lighting.emu", context.textures.lut_ggx_emu.tex.Get());
-    const auto eavg = ImportRasterTexture(graph, "Lighting.eavg", context.textures.lut_ggx_eavg.tex.Get());
+    const auto& textures = context.textures;
+    const std::array lookups{
+        ImportRasterTexture(graph, "Lighting.emu", textures.lut_ggx_emu.tex.Get()),
+        ImportRasterTexture(graph, "Lighting.eavg", textures.lut_ggx_eavg.tex.Get()),
+        ImportRasterTexture(graph, "SkyDiffuse", textures.sky_diffuse.Get()),
+        ImportRasterTexture(graph, "SkySpecular", textures.sky_specular.Get()),
+        ImportRasterTexture(graph, "EnvBRDF", textures.env_brdf.Get())
+    };
     Array<RenderGraph::TextureHandle> gaussian_textures;
     for (const auto& texture : resources.gaussian_shadow_textures) {
         gaussian_textures.push_back(ImportRasterTexture(graph, "Lighting.gaussian_shadow", texture.Get()));
@@ -476,27 +375,25 @@ void LightingPass::AddToGraph(
     }
     graph.AddRecordPass(
         "Lighting",
-        [resources, shadows, probes, emu, eavg, gaussian_textures, gaussian_data](RenderGraph::PassBuilder& builder) {
+        [resources, lookups, gaussian_textures, gaussian_data](RenderGraph::PassBuilder& builder) {
             for (auto texture : gaussian_textures) {
                 builder.Read(texture, RenderGraph::TextureAccessType::Sampled);
             }
             if (gaussian_data.IsValid()) {
                 builder.Read(gaussian_data, RenderGraph::BufferAccessType::ShaderRead);
             }
-            for (auto texture : shadows) {
+            for (auto texture : lookups) {
                 builder.Read(texture, RenderGraph::TextureAccessType::Sampled);
             }
-            probes.Declare(builder);
-            builder.Read(emu, RenderGraph::TextureAccessType::Sampled)
-                .Read(eavg, RenderGraph::TextureAccessType::Sampled);
 
             builder.Read(resources.base_color, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.normal, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.metal_rough_ao, RenderGraph::TextureAccessType::Sampled)
+                .Read(resources.emissive, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.depth, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.shadow_mask, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.lighting_data, RenderGraph::BufferAccessType::ShaderRead)
-                .Read(resources.probe_volume)
+                .Write(resources.indirect_diffuse, RenderGraph::TextureAccessType::ColorAttachment)
                 .Write(resources.lighting_output, RenderGraph::TextureAccessType::ColorAttachment);
             if (resources.scene_lights.IsValid()) {
                 builder.Read(resources.scene_lights, RenderGraph::BufferAccessType::ShaderRead);
@@ -514,8 +411,7 @@ void LightingPass::AddToGraph(
 void SkyboxPass::AddToGraph(
     RenderGraph& graph,
     const RasterContext& context,
-    const SceneUpdateBatch& updates,
-    const RasterConfig& config,
+    float3 sky_scale,
     const Camera& camera,
     GraphResources resources,
     bool clear_depth
@@ -524,8 +420,8 @@ void SkyboxPass::AddToGraph(
     auto prepared = graph.AddSetupPass(
         "Skybox.Prepare",
         uint8{0},
-        [this, &context, &updates, &config, &camera, clear_depth](const uint8&) {
-            auto parameters = Prepare(context, updates, config, camera);
+        [this, &context, sky_scale, &camera, clear_depth](const uint8&) {
+            auto parameters = Prepare(context, sky_scale, camera);
             parameters.clear_depth = clear_depth;
             return parameters;
         }
@@ -545,46 +441,6 @@ void SkyboxPass::AddToGraph(
         },
         [this, prepared](CommandList& cmd_list) {
             RecordWithPassMarker(cmd_list, "Skybox", [&] {
-                Record(cmd_list, prepared.Get());
-            });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
-    );
-}
-
-void ProbeGizmoPass::AddToGraph(
-    RenderGraph& graph,
-    RasterContext& context,
-    RasterConfig config,
-    const Camera& camera,
-    GraphResources resources,
-    std::span<const RenderGraph::SetupPassHandle> setup_dependencies
-) {
-    MOER_PROFILE_SCOPE("Raster.AddToGraph.ProbeGizmoPass");
-    auto prepared = graph.AddSetupPass(
-        "ProbeGizmo.Prepare",
-        uint8{0},
-        [this, &context, config = std::move(config), &camera](const uint8&) {
-            return Prepare(context, config, camera);
-        },
-        setup_dependencies
-    );
-    if (!prepared.IsValid()) {
-        return;
-    }
-
-    const RasterProbeGraphReads probes(graph, context.probe_volume);
-    graph.AddRecordPass(
-        "ProbeGizmo",
-        [resources, probes](RenderGraph::PassBuilder& builder) {
-            probes.Declare(builder);
-
-            builder.Read(resources.probe_volume)
-                .ReadWrite(resources.lighting_output, RenderGraph::TextureAccessType::ColorAttachment)
-                .SideEffect();
-        },
-        [this, prepared](CommandList& cmd_list) {
-            RecordWithPassMarker(cmd_list, "ProbeGizmo", [&] {
                 Record(cmd_list, prepared.Get());
             });
         },
@@ -651,7 +507,9 @@ void AoPass::AddToGraph(
                 )
                 .Read(resources.motion_vector_data, RenderGraph::BufferAccessType::ShaderRead);
             if (ssdo) {
-                builder.Read(resources.lighting_output, RenderGraph::TextureAccessType::Sampled);
+                builder.Read(resources.lighting_output, RenderGraph::TextureAccessType::Sampled)
+                    .Read(resources.base_color, RenderGraph::TextureAccessType::Sampled)
+                    .Read(resources.metal_rough_ao, RenderGraph::TextureAccessType::Sampled);
                 builder.Write(resources.indirect, RenderGraph::TextureAccessType::ColorAttachment);
             }
             if (ray_query) {
@@ -695,6 +553,7 @@ void AoPass::AddCompositeToGraph(
                 .Read(resources.lighting_output, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.depth, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.normal, RenderGraph::TextureAccessType::Sampled)
+                .Read(resources.indirect_diffuse, RenderGraph::TextureAccessType::Sampled)
                 .Write(resources.ao_output, RenderGraph::TextureAccessType::Storage);
             if (ssdo) {
                 builder.Read(resources.indirect, RenderGraph::TextureAccessType::Sampled);
@@ -787,16 +646,22 @@ void SsrPass::AddToGraph(
     RenderGraph& graph,
     const RasterContext& context,
     const RasterConfig& ui_config,
+    float3 ibl_scale,
     const Camera& camera,
     RasterTexture input_image,
     GraphResources resources
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.SsrPass");
+    if (!ui_config.UseScreenSpaceReflections()) {
+        return;
+    }
+    const auto sky = ImportRasterTexture(graph, "SkySpecular", context.textures.sky_specular.Get());
+    const auto brdf = ImportRasterTexture(graph, "EnvBRDF", context.textures.env_brdf.Get());
     auto prepared = graph.AddSetupPass(
         "ScreenSpaceReflection.Prepare",
         std::move(input_image),
-        [this, &context, &ui_config, &camera](const RasterTexture& input) {
-            return Prepare(context, ui_config, camera, input);
+        [this, &context, &ui_config, ibl_scale, &camera](const RasterTexture& input) {
+            return Prepare(context, ui_config, ibl_scale, camera, input);
         }
     );
     if (!prepared.IsValid()) {
@@ -805,8 +670,11 @@ void SsrPass::AddToGraph(
 
     graph.AddRecordPass(
         "ScreenSpaceReflection",
-        [resources](RenderGraph::PassBuilder& builder) {
-            builder.Read(resources.input, RenderGraph::TextureAccessType::Sampled)
+        [resources, sky, brdf](RenderGraph::PassBuilder& builder) {
+            builder.Read(sky, RenderGraph::TextureAccessType::Sampled)
+                .Read(brdf, RenderGraph::TextureAccessType::Sampled)
+                .Read(resources.base_color, RenderGraph::TextureAccessType::Sampled)
+                .Read(resources.input, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.normal, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.depth, RenderGraph::TextureAccessType::Sampled)
                 .Read(resources.metal_rough_ao, RenderGraph::TextureAccessType::Sampled)

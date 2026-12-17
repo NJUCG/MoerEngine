@@ -20,7 +20,7 @@ GBufferPass::GBufferPass(RenderDevice& device, ShaderManager& manager, BindlessA
     RTGBufferMacros gbuffer_macros{};
     gbuffer_macros.SetMutation<RaytracingGBufferPipeline::PRINT_TEST>(true);
     gbuffer_pipeline = manager.Compute<RaytracingGBufferPipeline>(
-        "pipelines/raytracing/passes/GBufferRT.hlsl", gbuffer_macros
+        "pipelines/raytracing/gbuffer/GBufferRT.comp.hlsl", gbuffer_macros
     );
 
     constexpr int with_nrd = WITH_NRD;
@@ -31,7 +31,7 @@ GBufferPass::GBufferPass(RenderDevice& device, ShaderManager& manager, BindlessA
 #pragma pop_macro("WITH_NRD")
 
     gbuffer_postprocess_pipeline = manager.Compute<PostProcessGBufferPipeline>(
-        "pipelines/raytracing/passes/PostProcessGBuffer.hlsl", mutation_set
+        "pipelines/raytracing/gbuffer/PostProcessGBuffer.comp.hlsl", mutation_set
     );
 }
 

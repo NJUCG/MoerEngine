@@ -5,6 +5,9 @@
 #include "RasterTextures.h"
 #include "RasterTool.h"
 
+#include <cmath>
+
+
 namespace Moer::Render::Raster {
 SkyboxPass::SkyboxPass(RasterContext& context) {
     RHIDepthStencilStateInfo depth_stencil_info(false, CO_GREATER_OR_EQUAL);
@@ -19,25 +22,26 @@ SkyboxPass::SkyboxPass(RasterContext& context) {
 
     skybox_pipeline = context.manager.Raster()
                           .Vertex("core/utils/FullScreenQuad.hlsl")
-                          .Pixel("pipelines/raster/deferred/env_and_atmo/SkyboxPass.frag.hlsl")
+                          .Pixel("pipelines/raster/environment/SkyboxPass.frag.hlsl")
                           .Build<SkyboxPipeline>(std::move(pipeline_info));
+}
+
+float3 SkyboxPass::RadianceScale(const SceneUpdateBatch& updates, const RasterConfig& config) {
+    const auto& sun = updates.main_directional_light;
+    if (!sun || !config.skybox_exposure_correct_enabled) {
+        return float3(1.f);
+    }
+    return sun->color * sun->intensity * std::pow(10.f, config.skybox_exposure_correct_factor_log10);
 }
 
 SkyboxPass::RecordParameters SkyboxPass::Prepare(
     const RasterContext& context,
-    const SceneUpdateBatch& updates,
-    const RasterConfig&  ui_config,
+    float3               sky_scale,
     const Camera&        camera
 ) const {
     RecordParameters parameters{};
     auto&            skybox_param = parameters.pass_param;
-    const auto& directional_light = updates.main_directional_light;
-    if (directional_light && ui_config.skybox_exposure_correct_enabled) {
-        skybox_param.exposure_factor = directional_light->color * directional_light->intensity *
-                                       powf(10.0f, ui_config.skybox_exposure_correct_factor_log10);
-    } else {
-        skybox_param.exposure_factor = float3(1.0f, 1.0f, 1.0f);
-    }
+    skybox_param.exposure_factor = sky_scale;
     skybox_param.camera_pos = camera.GetPosition();
     skybox_param.clip2world = Transpose(camera.GetViewProjectionMatrixInv());
 

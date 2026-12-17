@@ -1,11 +1,13 @@
 // Exercise the production trace with controlled rays, depth and projection.
-#define main SsrPixelMain
-#include "pipelines/postprocess/lighting_effects/Ssr.hlsl"
-#undef main
+#include "pipelines/raster/reflections/SsrTrace.hlsli"
+
+Texture2D<float> depth_tex;
+SamplerState depth_sampler;
 
 float4 main(float4 position : SV_POSITION) : SV_TARGET {
     float2 hit_uv;
     bool hit = TraceScreenSpaceReflection(
+        depth_tex, depth_sampler,
         moer_constants.param.camera_position,
         float3(moer_constants.param.ssr_step_base, 0.f, 0.f),
         0.f,

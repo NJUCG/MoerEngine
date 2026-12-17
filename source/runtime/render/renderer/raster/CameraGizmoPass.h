@@ -39,8 +39,8 @@ public:
         );
 
         m_pipeline = context.manager.Raster()
-                         .Vertex("pipelines/raster/deferred/lighting/CameraGizmo.hlsl", "CameraGizmoVS")
-                         .Pixel("pipelines/raster/deferred/lighting/CameraGizmo.hlsl", "CameraGizmoPS")
+                         .Vertex("pipelines/raster/gizmos/CameraGizmo.hlsl", "CameraGizmoVS")
+                         .Pixel("pipelines/raster/gizmos/CameraGizmo.hlsl", "CameraGizmoPS")
                          .Build<CameraGizmoPipeline>(std::move(pso_info));
     }
 

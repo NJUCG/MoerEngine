@@ -19,8 +19,8 @@ def main() -> None:
         raise AssertionError(f"Histogram weight, mass or first-moment regression: {constants}")
 
     producers = {
-        "raster": "shaders/pipelines/postprocess/color/TonemappingHistogram.hlsl",
-        "raytracing": "shaders/pipelines/raytracing/postprocess/Histogram.hlsl",
+        "raster": "shaders/pipelines/postprocess/tonemapping/raster/Histogram.comp.hlsl",
+        "raytracing": "shaders/pipelines/postprocess/tonemapping/raytracing/Histogram.comp.hlsl",
     }
     for name, source in producers.items():
         compile_pair(REPO / source, output / f"{name}-histogram-dxil.dxil",

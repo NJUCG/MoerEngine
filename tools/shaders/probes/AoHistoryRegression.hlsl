@@ -1,4 +1,4 @@
-#include "pipelines/postprocess/lighting_effects/AoHistory.hlsli"
+#include "pipelines/raster/ao/AoHistory.hlsli"
 
 struct RegressionOutput {
     float4 geometry : SV_Target0;

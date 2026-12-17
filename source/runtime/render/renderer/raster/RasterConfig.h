@@ -10,10 +10,13 @@
 
 namespace Moer {
 
-// EnumParam(EShadingMode, DEFAULT, DEBUG);
 static const UnorderedMap<EShadingMode, std::string> s_shading_mode_name_map = {
-    {EShadingMode::DEFAULT_PBR, "Default PBR (GAMES202)"},
-    {EShadingMode::DEBUG, "Debug"},
+    {EShadingMode::DEFAULT_PBR, "PBR"},
+    {EShadingMode::DIRECT_DIFFUSE, "Direct diffuse"},
+    {EShadingMode::DIRECT_SPECULAR, "Direct specular"},
+    {EShadingMode::INDIRECT_DIFFUSE, "Indirect diffuse"},
+    {EShadingMode::INDIRECT_SPECULAR, "Indirect specular (IBL)"},
+    {EShadingMode::EMISSIVE, "Emissive"},
 };
 
 // EnumParam(EBrdfNdfMode, BECKMANN, GGX, EXTENDING_GGX);
@@ -107,19 +110,6 @@ static const Array<std::string> s_ai_trt_visualize_buffer_array = {
     "Engine2 out_final_output",   "Engine2 out_denoised_ao",
 }; // namespace Moer
 
-struct ProbeVolumeConfig {
-    bool   enabled         = true;
-    int    count_x         = 8;
-    int    count_y         = 4;
-    int    count_z         = 8;
-    float3 origin          = float3(-8.0f, 0.0f, -8.0f);
-    float3 extent          = float3(16.0f, 6.0f, 16.0f);
-    float  intensity_scale = 1.0f;
-    float  blend_distance  = 1.5f;
-    bool   camera_clipmap   = false;
-    bool   clipmap_follow_y = false;
-};
-
 struct RasterConfig {
     bool should_frame_gaussians = false;
 
@@ -152,6 +142,7 @@ struct RasterConfig {
     // MARK: Shading
     EShadingMode shading_mode = EShadingMode::DEFAULT_PBR;
 
+    float  ibl_intensity                  = 1.0f;
     bool   shading_enable_extra_ambient    = false;
     float3 shading_extra_ambient_color     = float3(1.f, 1.f, 1.f);
     float  shading_extra_ambient_intensity = 0.01f;
@@ -160,73 +151,6 @@ struct RasterConfig {
     EBrdfNdfMode shading_brdf_NDF_mode             = EBrdfNdfMode::GGX;
     EBrdfGMode   shading_brdf_G_mode               = EBrdfGMode::VIS_UE4;
     bool         shading_brdf_G_is_ibl             = false; // 是否使用IBL的Fresnel近似
-
-    // MARK: Probe GI
-    bool   probe_gi_enabled                   = false;
-    int    probe_gi_volume_count              = 2;
-    int    probe_gi_selected_volume           = 0;
-    bool   probe_gi_sparse_bricks_enabled     = false;
-    float  probe_gi_brick_resident_distance   = 12.0f;
-    float  probe_gi_brick_resident_hysteresis = 2.0f;
-    float  probe_gi_clipmap_anchor_hysteresis = 0.10f;
-    bool   probe_gi_motion_prefetch_enabled    = true;
-    float  probe_gi_motion_prefetch_threshold  = 0.05f;
-    int    probe_gi_motion_prefetch_keep_frames = 8;
-    int    probe_gi_physical_probe_capacity   = Render::RASTER_PROBE_MAX_COUNT;
-    bool   probe_gi_streaming_enabled          = true;
-    int    probe_gi_streaming_load_budget      = 2;
-    int    probe_gi_streaming_eviction_budget  = 4;
-    bool   probe_gi_adaptive_placement_enabled = true;
-    float  probe_gi_adaptive_geometry_padding  = 0.25f;
-    float  probe_gi_adaptive_fine_occupancy     = 0.25f;
-    int    probe_gi_adaptive_fine_primitives    = 64;
-    bool   probe_gi_adaptive_hierarchy_enabled  = true;
-    float  probe_gi_adaptive_transition_width   = 1.5f;
-    bool   probe_gi_dirty_tracking_enabled      = true;
-    float  probe_gi_dirty_influence_scale       = 1.0f;
-    bool   probe_gi_update_scheduler_enabled    = true;
-    int    probe_gi_update_brick_budget         = 2;
-    StaticArray<ProbeVolumeConfig, Render::RASTER_PROBE_VOLUME_MAX_COUNT> probe_gi_volumes = {
-        ProbeVolumeConfig{},
-        ProbeVolumeConfig{
-            true,
-            8,
-            4,
-            8,
-            float3(-16.0f, -4.0f, -16.0f),
-            float3(32.0f, 14.0f, 32.0f),
-            0.85f,
-            3.0f
-        },
-        ProbeVolumeConfig{false},
-        ProbeVolumeConfig{false}
-    };
-    bool   probe_gi_volume_bounds_enabled = true;
-    float  probe_gi_volume_bounds_thickness = 0.025f;
-    float3 probe_gi_volume_bounds_color   = float3(1.0f, 0.78f, 0.18f);
-    float  probe_gi_intensity            = 0.16f;
-    float  probe_gi_normal_bias          = 0.12f;
-    float  probe_gi_trace_distance       = 12.0f;
-    int    probe_gi_trace_ray_count      = 64;
-    float  probe_gi_visibility_bias      = 0.25f;
-    float  probe_gi_visibility_power     = 1.8f;
-    float  probe_gi_visibility_min_weight = 0.08f;
-    float  probe_gi_visibility_strength  = 0.85f;
-    float  probe_gi_irradiance_hysteresis = 0.92f;
-    float  probe_gi_visibility_hysteresis = 0.90f;
-    float  probe_gi_sky_intensity        = 0.35f;
-    float3 probe_gi_sky_color            = float3(0.48f, 0.62f, 0.95f);
-    float3 probe_gi_ground_color         = float3(0.35f, 0.27f, 0.18f);
-    int    probe_gi_debug_mode =
-        0; // 0=off, 1=volume cells, 2=irradiance, 3=contribution, 4=visibility, 5=brick residency, 6=update age, 7=physical allocation, 8=cell layout, 9=adaptive level, 10=hierarchy resolve, 11=dirty priority, 12=streaming state, 13=clipmap/prefetch
-    float  probe_gi_debug_scale          = 1.0f;
-    bool   probe_gi_gizmo_enabled        = false;
-    int    probe_gi_gizmo_color_mode =
-        0; // 0=fixed color, 1=probe irradiance, 2=visibility, 3=state, 4=APV selected level
-    float  probe_gi_gizmo_size           = 0.22f;
-    float  probe_gi_gizmo_thickness      = 0.018f;
-    float  probe_gi_gizmo_intensity      = 1.2f;
-    float3 probe_gi_gizmo_fixed_color    = float3(0.05f, 0.95f, 1.0f);
 
     // MARK: Tonemapping
     float tonemapping_exposure_ev      = -2.7f;
@@ -292,6 +216,22 @@ struct RasterConfig {
     float ssr_roughness_threshold        = 0.5;
     float ssr_metallic_threshold         = 0.5;
     float ssr_step_base                  = 0.025;
+
+    [[nodiscard]] bool IsAoOnly() const {
+        return ao_mode == EAoMode::RTAO_AO_ONLY || ao_mode == EAoMode::SSAO_AO_ONLY || ao_mode == EAoMode::SSDO_AO_ONLY;
+    }
+
+    // SSDO needs a lit source even when only the bounced component is displayed.
+    [[nodiscard]] bool IsSsdoDiffuseView() const {
+        return ao_mode == EAoMode::SSDO && shading_mode == EShadingMode::INDIRECT_DIFFUSE &&
+               !shadow_csm_visualize_cascade;
+    }
+
+    // Only the full shading view has a scene-color source for screen-space rays.
+    [[nodiscard]] bool UseScreenSpaceReflections() const {
+        return ssr_is_ssr_enabled && shading_mode == EShadingMode::DEFAULT_PBR &&
+               !IsAoOnly() && !shadow_csm_visualize_cascade && !ai_is_cuda_enabled;
+    }
 
     // MARK: Bloom
     bool bloom_enabled = true;

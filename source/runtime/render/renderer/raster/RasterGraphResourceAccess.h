@@ -1,6 +1,5 @@
 #pragma once
 
-#include "ProbeVolumeResource.h"
 #include "profile/ProfileScope.h"
 #include "renderer/common/GraphResourceBoundary.h"
 #include "rendergraph/RenderGraph.h"
@@ -82,35 +81,6 @@ struct RasterSceneGraphReads {
         }
     }
 
-    void Declare(RenderGraph::PassBuilder& builder) const {
-        for (auto buffer : buffers) {
-            builder.Read(buffer, RenderGraph::BufferAccessType::ShaderRead);
-        }
-        for (auto texture : textures) {
-            builder.Read(texture, RenderGraph::TextureAccessType::Sampled);
-        }
-    }
-};
-
-struct RasterProbeGraphReads {
-    std::vector<RenderGraph::BufferHandle>  buffers;
-    std::vector<RenderGraph::TextureHandle> textures;
-
-    RasterProbeGraphReads(RenderGraph& graph, const ProbeVolumeResource& volume) {
-        for (auto view :
-             {volume.GetProbeBufferView(),
-              volume.GetVolumeBufferView(),
-              volume.GetBrickBufferView(),
-              volume.GetCellBufferView(),
-              volume.GetPageTableBufferView(),
-              volume.GetVisibilityAtlasBufferView(),
-              volume.GetIrradianceAtlasBufferView()}) {
-            buffers.push_back(ImportRasterBuffer(graph, "ProbeVolume.data", view.GetBuffer()));
-        }
-        for (auto view : {volume.GetVisibilityAtlasTextureView(), volume.GetIrradianceAtlasTextureView()}) {
-            textures.push_back(ImportRasterTexture(graph, "ProbeVolume.atlas", view.GetTexture()));
-        }
-    }
     void Declare(RenderGraph::PassBuilder& builder) const {
         for (auto buffer : buffers) {
             builder.Read(buffer, RenderGraph::BufferAccessType::ShaderRead);

@@ -15,7 +15,6 @@
 #include "RasterCompileTimeConstants.h"
 #include "RasterGpuCullingResource.h"
 #include "RasterTextures.h"
-#include "ProbeVolumeResource.h"
 
 #include "misc/Types.h"
 #include <utility>
@@ -56,10 +55,9 @@ public:
     }
 
     // MARK: Hold ownership
-    RasterTextures   textures;
-    BufferRef            lighting_data_buffer; //帧级别光照数据
-    LightingData         lighting_data;
-    ProbeVolumeResource  probe_volume;
+    RasterTextures textures;
+    BufferRef      lighting_data_buffer;
+    LightingData   lighting_data{};
 
     // Shadow Data
     struct CSMData {
@@ -206,7 +204,6 @@ public:
 
         // other resources
         CreateLightingData();
-        probe_volume.Create(device, bdls);
     }
 
     void CreateLightingData() {

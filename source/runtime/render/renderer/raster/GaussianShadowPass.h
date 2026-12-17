@@ -1,4 +1,5 @@
 #pragma once
+#include "RasterConfig.h"
 #include "RasterResource.h"
 #include "rendergraph/RenderGraph.h"
 #include "scene/gaussian/GaussianGpuScene.h"

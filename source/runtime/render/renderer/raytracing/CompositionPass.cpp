@@ -27,7 +27,7 @@ CompositionPass::CompositionPass(
 
     auto owner = MakeShared<RecordingOwner>();
     owner->pipeline = manager.Compute<CompositionPassPipeline>(
-        "pipelines/raytracing/passes/CompositionPass.hlsl", mutation_set
+        "pipelines/raytracing/output/CompositionPass.comp.hlsl", mutation_set
     );
 
     owner->constants = device.CreateBuffer<Moer::byte>(

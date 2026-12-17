@@ -1,8 +1,9 @@
 #ifndef MOER_MATERIALS_PBR_HLSLI
 #define MOER_MATERIALS_PBR_HLSLI
 
-#include "shared/raster/ShaderParameters.h"
+#include "shared/raster/SharedEnum.h"
 #include "core/math/Math.hlsli"
+#include "materials/MetallicRoughness.hlsli"
 
 /**
  * PBR BRDF Functions
@@ -22,7 +23,7 @@
  *
  * color = BRDF * Radiance * NoL(cosTheta)
  * 
- * - BRDF = MicrofacetBRDF + MultiScatterBRDF(Kulla-Conty)
+ * - BRDF = DiffuseBRDF + MicrofacetBRDF + MultiScatterBRDF(Kulla-Conty)
  *   我们使用微表面模型，同时用Kulla-Conty方法来近似多次散射，从而达到一个相对物理正确的PBR渲染
  * 
  * - MicrofacetBRDF = (D * F * G) / (4 * NoL * NoV) = D * F * VisTerm
@@ -34,13 +35,17 @@
  * 如果你对学习PBR/BRDF感兴趣，推荐阅读毛星云大神的文章和GAMES202的课程作业代码，链接如上
  */
 
+struct DirectLighting {
+    float3 diffuse;
+    float3 specular;
+};
+
 struct BRDFContext {
     // MARK: Vars
 
-    float3 light_radiance;
     float  roughness;
-    float3 albedo;
-    float  metallic;
+    float3 F0;
+    float3 diffuse_color;
     float  alpha;
     float  alpha2;
 
@@ -56,9 +61,6 @@ struct BRDFContext {
     float3 kulla_conty_E_o;
     float3 kulla_conty_E_i;
     float3 kulla_conty_E_avg;
-    // kulla_conty_E_i   = TextureHandle(lut_ggx_emu_handle).Sample2D<float3>(float2(NoL, roughness));
-    // kulla_conty_E_o   = TextureHandle(lut_ggx_emu_handle).Sample2D<float3>(float2(NoV, roughness));
-    // kulla_conty_E_avg = TextureHandle(lut_ggx_eavg_handle).Sample2D<float3>(float2(0.0, roughness));
 
     // Config
     uint  BRDF_multi_scatter; // kulla-conty approximation
@@ -77,9 +79,10 @@ struct BRDFContext {
         float3 _kulla_conty_E_i,
         float3 _kulla_conty_E_avg
     ) {
-        roughness = _roughness;
-        albedo    = _albedo;
-        metallic  = _metallic;
+        // A finite lobe keeps the GGX peak representable near a perfectly smooth surface.
+        roughness = clamp(_roughness, 0.045, 1.0);
+        F0 = MaterialF0(_albedo, _metallic);
+        diffuse_color = DiffuseReflectance(_albedo, _metallic);
 
         alpha  = roughness * roughness;
         alpha2 = alpha * alpha;
@@ -87,8 +90,7 @@ struct BRDFContext {
         N = _N;
         V = _V;
 
-        // saturate比max(x,0)更快
-        NoV = saturate(dot(N, V));
+        NoV = max(saturate(dot(N, V)), 1e-5);
 
         kulla_conty_E_i   = _kulla_conty_E_i;
         kulla_conty_E_avg = _kulla_conty_E_avg;
@@ -106,18 +108,14 @@ struct BRDFContext {
         G_is_ibl           = _G_is_ibl;
     }
 
-    void UpdatePerLight(float3 _light_radiance, float3 _L, float3 _kulla_conty_E_o) {
-        light_radiance = _light_radiance;
-
-        float3 H = normalize(V + _L);
-
-        // saturate比max(x,0)更快
-        NoL = saturate(dot(N, _L));
+    void UpdatePerLight(float3 L, float3 directional_albedo) {
+        float3 H = V + L;
+        H *= rsqrt(max(dot(H, H), 1e-12));
+        NoL = saturate(dot(N, L));
         VoH = saturate(dot(V, H));
         NoH = saturate(dot(N, H));
         NoH2 = NoH * NoH;
-
-        kulla_conty_E_o = _kulla_conty_E_o;
+        kulla_conty_E_o = directional_albedo;
     }
 
     // MARK: NDF
@@ -136,7 +134,7 @@ struct BRDFContext {
     }
 
     float _D_GGX() {
-        float den = (NoH2 * (alpha2 - 1.0) + 1.0);
+        float den = (1.0 - NoH2) + NoH2 * alpha2;
         return alpha2 / (PI * den * den);
     }
 
@@ -185,8 +183,8 @@ struct BRDFContext {
     }
 
     float _Vis_SmithJointApprox_Unity() {
-        float lambdaV = NoL * NoV * (1.0 - roughness) + roughness;
-        float lambdaL = NoV * sqrt((-NoL * alpha + NoL) * NoL + alpha);
+        float lambdaV = NoL * sqrt(NoV * NoV * (1.0 - alpha) + alpha);
+        float lambdaL = NoV * sqrt(NoL * NoL * (1.0 - alpha) + alpha);
         return 0.5 / (lambdaV + lambdaL);
     }
 
@@ -202,19 +200,9 @@ struct BRDFContext {
         return 0.5 / lerp(x, y, alpha);
     }
 
-    // MARK: Fresnel
-    // Schlick's Approximation
-    // 注意，这里参数是VoH，而不是NoV。使用半程向量计算才是对的，使用Normal计算是错的！
-    float3 _F_SchlickApprox(float3 F0) {
-        return F0 + (1.0 - F0) * Math::pow5(1.0 - VoH);
-    }
-
     // MARK: BRDF
 
-    float3 _BRDF_Microfacet(float3 F0) {
-        // Fresnel
-        float3 F = _F_SchlickApprox(F0);
-
+    float3 _BRDF_Microfacet(float3 F) {
         // NDF
         // - 为什么GTR1和GTR2不合并？因为GTX(Extending GGX)没有 *形状不变性 shape-invariant*，所以无法用一个统一的公式计算
         // - 这也是为什么GTR没有被广泛使用的原因之一
@@ -246,39 +234,28 @@ struct BRDFContext {
         return D * F * Vis;
     }
 
-    // MARK: Multi-Scatter BRDF
-    // Kulla-Conty (From GAMES202 Homework4)
-
-    // https://blog.selfshadow.com/publications/s2017-shading-course/imageworks/s2017_pbs_imageworks_slides_v2.pdf
-    float3 _AverageFresnel(float3 r, float3 g) {
-        return 0.087237 + 0.0230685 * g - 0.0864902 * g * g + 0.0774594 * g * g * g + 0.782654 * r -
-               0.136432 * r * r + 0.278708 * r * r * r + 0.19744 * g * r + 0.0360605 * g * g * r -
-               0.2586 * g * r * r;
-    }
-
+    // Kulla-Conty compensation for the GGX directional albedo tables.
     float3 _BRDF_MultiScatter() {
-        float3 edgetint = float3(0.827, 0.792, 0.678);
-        float3 F_avg    = _AverageFresnel(albedo, edgetint);
-
-        float3 f_ms  = (1.0 - kulla_conty_E_o) * (1.0 - kulla_conty_E_i) / (PI * (1.0 - kulla_conty_E_avg));
-        float3 f_add = F_avg * kulla_conty_E_avg / (1.0 - F_avg * (1.0 - kulla_conty_E_avg));
-
-        return f_ms * f_add;
+        // Cosine-weighted mean of Schlick Fresnel.
+        float3 F_avg = F0 + (1.0 - F0) / 21.0;
+        float3 E = saturate(kulla_conty_E_avg);
+        float3 missing = (1.0 - kulla_conty_E_o) * (1.0 - kulla_conty_E_i);
+        float3 f_ms = missing / max(PI * (1.0 - E), 1e-5);
+        // Additional paths start at two reflections. The single bounce is in D * F * Vis.
+        float3 f_add = F_avg * F_avg * E / max(1.0 - F_avg * (1.0 - E), 1e-5);
+        return f_ms * f_add * (1.0 - step(1.0, E));
     }
 
-    // MARK: Evaluate
-    float3 Evaluate() {
-        float3 F0 = float3(0.04, 0.04, 0.04);
-        F0        = lerp(albedo, F0, metallic); // 在games202hw4代码框架里，这个地方写反了
-
-        float3 brdf_microfacet   = _BRDF_Microfacet(F0);
-        float3 brdf_multi_scatter = BRDF_multi_scatter ? _BRDF_MultiScatter() : float3(0.0, 0.0, 0.0);
-
-        float3 brdf = brdf_microfacet + brdf_multi_scatter;
-
-        float3 color = brdf * light_radiance * NoL;
-
-        return color;
+    DirectLighting Evaluate(float3 incident_radiance) {
+        float grazing = Math::pow5(1.0 - VoH);
+        float3 F = F0 + (1.0 - F0) * grazing;
+        float3 irradiance = incident_radiance * NoL;
+        DirectLighting result;
+        result.diffuse = (1.0 - grazing) * diffuse_color * (irradiance / PI);
+        result.specular = _BRDF_Microfacet(F) * irradiance;
+        if (BRDF_multi_scatter && (NDF_mode == Moer::EBrdfNdfMode::GGX || NDF_mode == Moer::EBrdfNdfMode::GTR2))
+            result.specular += _BRDF_MultiScatter() * irradiance;
+        return result;
     }
 };
 

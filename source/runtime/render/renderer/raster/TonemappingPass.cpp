@@ -2,7 +2,6 @@
 #include "RasterTool.h"
 #include "profile/ProfileScope.h"
 
-#include <bit>
 #include <cmath>
 
 namespace Moer::Render::Raster {
@@ -18,15 +17,15 @@ TonemappingPass::TonemappingPass(RenderDevice& device, ShaderManager& manager, E
     // Pipeline
     tonemapping_pipeline = manager.Raster()
                                .Vertex("core/utils/FullScreenQuad.hlsl")
-                               .Pixel("pipelines/postprocess/color/Tonemapping.hlsl")
+                               .Pixel("pipelines/postprocess/tonemapping/raster/Tonemapping.frag.hlsl")
                                .Build<TonemappingPipeline>(std::move(pso_full_screen_info));
 
     tonemapping_histogram_pipeline = manager.Compute<TonemappingHistogramPipeline>(
-        "pipelines/postprocess/color/TonemappingHistogram.hlsl"
+        "pipelines/postprocess/tonemapping/raster/Histogram.comp.hlsl"
     );
 
     tonemapping_exposure_pipeline = manager.Compute<TonemappingExposurePipeline>(
-        "pipelines/postprocess/color/TonemappingExposure.hlsl"
+        "pipelines/postprocess/tonemapping/raster/Exposure.comp.hlsl"
     );
 
     // Buffer
@@ -99,13 +98,15 @@ TonemappingPass::RecordParameters TonemappingPass::Prepare(
 
 void TonemappingPass::AddToGraph(
     RenderGraph& graph, const RasterContext& context, const RasterConfig& config,
-    RasterTexture input_image, float frame_time, GraphResources resources
+    RasterTexture input_image, float frame_time, bool reset_history, GraphResources resources
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.TonemappingPass");
     auto prepared = graph.AddSetupPass(
         "Tonemapping.Prepare", std::move(input_image),
-        [this, &context, &config, frame_time](const RasterTexture& input) {
-            return Prepare(context, config, input, frame_time);
+        [this, &context, &config, frame_time, reset_history](const RasterTexture& input) {
+            auto parameters = Prepare(context, config, input, frame_time);
+            parameters.shader.ae.reset_history = reset_history;
+            return parameters;
         }
     );
     if (prepared.IsValid()) static_cast<void>(AddRecordPasses(graph, resources, prepared));
@@ -174,10 +175,6 @@ TonemappingPass::GraphResult TonemappingPass::AddRecordPasses(
         RenderGraph::PassRecordPolicy::ParallelAllowed
     );
     return {.apply = apply, .histogram = histogram};
-}
-
-void TonemappingPass::ResetExposure(CommandList& commands) {
-    commands.ClearResource(exposure_buffer->GetView(), std::bit_cast<uint32>(1.0f));
 }
 
 void TonemappingPass::RecordClear(CommandList& commands, BufferView histogram) {

@@ -23,6 +23,7 @@ public:
         RenderGraph::TextureHandle base_color{};
         RenderGraph::TextureHandle normal{};
         RenderGraph::TextureHandle metal_rough_ao{};
+        RenderGraph::TextureHandle emissive{};
         RenderGraph::TextureHandle depth{};
     };
 
@@ -33,6 +34,7 @@ public:
         RasterTexture          base_color{};
         RasterTexture          normal{};
         RasterTexture          metal_rough_ao{};
+        RasterTexture          emissive{};
         TextureView            depth{};
         Rect2D                 render_area{};
         uint32                 instance_count{0};

@@ -1,7 +1,7 @@
 #include "core/common/Bindless.hlsl"
 #include "core/common/Common.hlsl"
 DECLARE_BINDLESS_RESOURCES()
-#include "pipelines/postprocess/lighting_effects/AoGeometry.hlsli"
+#include "pipelines/raster/ao/AoGeometry.hlsli"
 
 static const float2 kRandomValues[7] = {
     float2(0.0, 0.0),

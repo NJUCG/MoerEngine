@@ -1,5 +1,4 @@
 #include "GaussianShadowPass.h"
-#include "RasterConfig.h"
 #include "RasterGraphResourceAccess.h"
 #include "math/Function.h"
 #include "rhi/RHI.h"

@@ -53,8 +53,8 @@ public:
         );
 
         m_pipeline = context.manager.Raster()
-                         .Vertex("pipelines/raster/deferred/lighting/CsmGizmo.hlsl", "CsmGizmoVS")
-                         .Pixel("pipelines/raster/deferred/lighting/CsmGizmo.hlsl", "CsmGizmoPS")
+                         .Vertex("pipelines/raster/gizmos/CsmGizmo.hlsl", "CsmGizmoVS")
+                         .Pixel("pipelines/raster/gizmos/CsmGizmo.hlsl", "CsmGizmoPS")
                          .Build<CsmGizmoPipeline>(std::move(pso_info));
 
         m_cascade_data_buffer = context.device.CreateBuffer<byte>(

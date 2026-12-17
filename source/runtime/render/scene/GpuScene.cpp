@@ -166,7 +166,7 @@ void GpuScene::ApplyUpdate(GpuSceneUpdate& update, CommandList& commands) {
     }
 
     if (update.full_rebuild) {
-        InitializeTextureResources(commands, update.textures);
+        InitializeTextureResources(commands, update);
     }
     if (update.update_materials) {
         ResolveMaterialTextureHandles(update.materials, update.material_texture_refs);
@@ -193,16 +193,16 @@ void GpuScene::ResolveMaterialTextureHandles(
 ) const {
     assert(materials.size() == texture_refs.size());
 
-    auto resolve = [&](GpuSceneResourceKey key) -> int64 {
+    auto resolve = [&](GpuSceneResourceKey key, bool color = false) -> uint32 {
         if (key == k_invalid_gpu_scene_resource_key) {
-            return -1;
+            return ~0u;
         }
-        const auto it = m_map_texture_key_to_bindless_handle.find(key);
-        if (it == m_map_texture_key_to_bindless_handle.end()) {
+        const auto it = m_material_textures.find(key);
+        if (it == m_material_textures.end()) {
             LOG_WARNING("GpuScene material references unknown texture key {}.", key);
-            return -1;
+            return ~0u;
         }
-        return static_cast<int64>(it->second);
+        return color ? it->second.color : it->second.linear;
     };
 
     for (size_t index = 0; index < materials.size(); ++index) {
@@ -210,26 +210,39 @@ void GpuScene::ResolveMaterialTextureHandles(
         const auto& refs                    = texture_refs[index];
         material.normal_map_hdl             = resolve(refs.normal);
         material.ao_map_hdl                 = resolve(refs.ao);
-        material.albedo_map_hdl             = resolve(refs.albedo);
-        material.emissive_map_hdl           = resolve(refs.emissive);
+        material.albedo_map_hdl             = resolve(refs.albedo, true);
+        material.emissive_map_hdl           = resolve(refs.emissive, true);
         material.metallic_roughness_map_hdl = resolve(refs.metallic_roughness);
     }
 }
 
-void GpuScene::InitializeTextureResources(
-    CommandList&                      commands,
-    const Array<GpuSceneTextureData>& textures
-) {
-    auto&         device = RenderDevice::Get();
+void GpuScene::InitializeTextureResources(CommandList& commands, const GpuSceneUpdate& update) {
+    auto& device = RenderDevice::Get();
     const Sampler default_sampler(SF_LINEAR, SAM_REPEAT);
-    m_res.texture_array.reserve(textures.size());
+    m_res.texture_array.reserve(update.textures.size());
 
-    for (const GpuSceneTextureData& texture : textures) {
+    // PNG/JPEG bytes arrive as UNORM, including on scene-cache hits. Decode RGB before
+    // filtering via the image format. Alpha and all normal/ORM channels stay linear.
+    struct Usage {
+        bool color  = false;
+        bool linear = false;
+    };
+    UnorderedMap<GpuSceneResourceKey, Usage> usage;
+    for (const auto& refs : update.material_texture_refs) {
+        for (auto key : {refs.albedo, refs.emissive}) {
+            if (key != k_invalid_gpu_scene_resource_key) usage[key].color = true;
+        }
+        for (auto key : {refs.normal, refs.ao, refs.metallic_roughness}) {
+            if (key != k_invalid_gpu_scene_resource_key) usage[key].linear = true;
+        }
+    }
+
+    const auto upload = [&](const GpuSceneTextureData& texture, EPixelFormat format) {
         TextureWithHandle gpu_texture{};
         gpu_texture.tex = device.CreateTexture(
             texture.name,
             Extent2D{texture.width, texture.height},
-            texture.format,
+            format,
             ETextureUsageFlags::SAMPLED | ETextureUsageFlags::TRANSFER_DST,
             texture.mip_level_count,
             texture.array_layer_count
@@ -254,8 +267,19 @@ void GpuScene::InitializeTextureResources(
         gpu_texture.hdl = m_bindless_array->AllocateSampledTexture(
             gpu_texture.tex->GetView(0, gpu_texture.tex->GetNumMips()), default_sampler
         );
-        m_map_texture_key_to_bindless_handle[texture.key] = gpu_texture.hdl;
         m_res.texture_array.push_back(std::move(gpu_texture));
+        return m_res.texture_array.back().hdl;
+    };
+
+    for (const auto& texture : update.textures) {
+        const auto roles = usage[texture.key];
+        const bool rgba8 = texture.format == PF_R8G8B8A8_UNORM || texture.format == PF_R8G8B8A8_SRGB;
+        const auto linear_format = rgba8 ? PF_R8G8B8A8_UNORM : texture.format;
+        const auto color_format  = rgba8 ? PF_R8G8B8A8_SRGB : texture.format;
+        const auto handle = upload(texture, roles.color ? color_format : linear_format);
+        const auto linear = roles.color && roles.linear && color_format != linear_format ?
+                                upload(texture, linear_format) : handle;
+        m_material_textures.emplace(texture.key, MaterialTextureHandles{linear, handle});
     }
 }
 

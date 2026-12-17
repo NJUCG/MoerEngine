@@ -63,6 +63,7 @@ public:
         RenderGraph::TextureHandle base_color{};
         RenderGraph::TextureHandle normal{};
         RenderGraph::TextureHandle metal_rough_ao{};
+        RenderGraph::TextureHandle emissive{};
         RenderGraph::TextureHandle depth{};
     };
 
@@ -83,6 +84,7 @@ public:
         TextureRef                     base_color{};
         TextureRef                     normal{};
         TextureRef                     metal_rough_ao{};
+        TextureRef                     emissive{};
     };
 
     GeometryPass(RasterContext& context) : culling_pass(context) {
@@ -92,11 +94,7 @@ public:
         GfxPsoCreateInfo pipeline_info(
             RHIRasterizeInfo::Preset(),
             {},
-            {
-                RHIColorAttachmentInfo::Preset(PF_R8G8B8A8_UNORM),           // base_color
-                RHIColorAttachmentInfo::Preset(PF_A2B10G10R10_UNORM_PACK32), // normal
-                RHIColorAttachmentInfo::Preset(PF_R8G8B8A8_UNORM)            // metal_rough_ao
-            },
+            context.textures.GBufferAttachments(),
             depth_stencil_info,
             context.textures.depth->GetFormat()
         );
@@ -105,8 +103,8 @@ public:
         mutation_set.SetMutation<GeometryPassPipeline::SHADOW_DEPTH_PASS>(false);
 
         pipeline = context.manager.Raster()
-                       .Vertex("pipelines/raster/deferred/geometry/GeometryPassVertex.hlsl", "main", mutation_set)
-                       .Pixel("pipelines/raster/deferred/geometry/GeometryPassPixel.hlsl", "main", mutation_set)
+                       .Vertex("pipelines/raster/geometry/GeometryPass.vert.hlsl", "main", mutation_set)
+                       .Pixel("pipelines/raster/geometry/GeometryPass.frag.hlsl", "main", mutation_set)
                        .Build<GeometryPassPipeline>(std::move(pipeline_info));
     }
 
@@ -174,7 +172,8 @@ public:
             .depth               = context.textures.depth,
             .base_color          = context.textures.base_color.tex,
             .normal              = context.textures.normal.tex,
-            .metal_rough_ao      = context.textures.metal_rough_ao.tex
+            .metal_rough_ao      = context.textures.metal_rough_ao.tex,
+            .emissive            = context.textures.emissive.tex
         };
     }
 
@@ -205,7 +204,8 @@ public:
             DepthAttachment(parameters.depth->GetView().GetTexture()),
             ColorAttachment(parameters.base_color),
             ColorAttachment(parameters.normal),
-            ColorAttachment(parameters.metal_rough_ao)
+            ColorAttachment(parameters.metal_rough_ao),
+            ColorAttachment(parameters.emissive)
         );
         cmd_list.PopScopeWithTimeScope();
     }

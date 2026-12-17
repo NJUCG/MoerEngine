@@ -1,5 +1,4 @@
 #include "VulkanTemporaryBufferAllocator.h"
-#include "VulkanDevice.h"
 #include "VulkanRHIResource.h"
 #include "misc/Alignment.h"
 #include "misc/MMemory.h"
@@ -218,13 +217,12 @@ BufferView VulkanTemporaryBufferAllocator::AllocateShaderBuffer(uint64 size) {
     return {temporary_buffers.back().get(), 0, size, 1u};
 }
 
-BufferView VulkanTemporaryBufferAllocator::AllocateUniformBuffer(uint64 size) {
-    const auto alignment = device.GetCoreProperties().core_1_0.limits.minUniformBufferOffsetAlignment;
+BufferView VulkanTemporaryBufferAllocator::AllocateUniformBuffer(uint64 size, uint32 alignment) {
     if (!uniform_allocator)
         uniform_allocator = std::make_unique<LinearBufferAllocator>(
             device, EVulkanInternalBufferUsage::ShaderBuffer, small_block_size, 1.5
         );
-    const auto slice = uniform_allocator->Allocate(size, static_cast<uint32>(alignment));
+    const auto slice = uniform_allocator->Allocate(size, alignment);
     return {slice.buffer, slice.byte_offset, size, 1u};
 }
 
