@@ -178,7 +178,7 @@ uint GetHiZMipForScreenBounds(float2 uv_min, float2 uv_max) {
 }
 
 float SamplePreviousHiZ(uint mip, float2 uv) {
-    return TextureHandle(moer_constants.cull_params.hiz_mip_handles[mip]).SampleLevel<float>(saturate(uv), 0.0);
+    return TextureHandle(moer_constants.cull_params.hiz_mip_handles[mip / 4][mip % 4]).SampleLevel<float>(saturate(uv), 0.0);
 }
 
 // Tests occlusion against the previous frame Hi-Z pyramid. Reverse-Z stores the farthest depth per mip tile.

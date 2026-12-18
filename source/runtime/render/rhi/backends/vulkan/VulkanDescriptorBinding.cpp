@@ -1,4 +1,5 @@
 #include "VulkanAutomaticDescriptors.h"
+#include "VulkanBindlessTables.h"
 #include "VulkanCommandList.h"
 #include "VulkanDevice.h"
 #include "VulkanEnumTranslator.h"
@@ -30,133 +31,32 @@ VkBufferView CreateTexelView(VkDevice device, const BufferView& view, EPixelForm
     return handle;
 }
 
-namespace {
-struct DescriptorWrite {
-    VkWriteDescriptorSet                         write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    VkDescriptorBufferInfo                       buffer{};
-    VkDescriptorImageInfo                        image{};
-    VkBufferView                                 view                   = VK_NULL_HANDLE;
-    VkAccelerationStructureKHR                   acceleration_structure = VK_NULL_HANDLE;
-    VkWriteDescriptorSetAccelerationStructureKHR acceleration{
-        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR
-    };
-};
-
-// Build pointer-bearing native writes only after the backing array stops growing.
-Array<VkWriteDescriptorSet> ResolveWrites(Array<DescriptorWrite>& records) {
-    Array<VkWriteDescriptorSet> writes;
-    writes.reserve(records.size());
-    for (auto& record : records) {
-        auto write = record.write;
-        switch (write.descriptorType) {
-            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-                write.pBufferInfo = &record.buffer;
-                break;
-            case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-            case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-                write.pTexelBufferView = &record.view;
-                break;
-            case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
-                record.acceleration.accelerationStructureCount = 1;
-                record.acceleration.pAccelerationStructures    = &record.acceleration_structure;
-                write.pNext                                    = &record.acceleration;
-                break;
-            default:
-                write.pImageInfo = &record.image;
-                break;
-        }
-        writes.push_back(write);
-    }
-    return writes;
-}
-
-template<class View, class Fn>
-void ForDescriptorViews(const TArg& argument, uint32 count, Fn&& fn) {
-    if (count == 1) {
-        fn(std::get<View>(argument), 0);
-        return;
-    }
-    const auto& views = std::get<Array<View>>(argument);
-    if (views.empty() || views.size() > count)
-        throw std::invalid_argument("Invalid descriptor array length");
-    for (uint32 i = 0; i < count; ++i)
-        fn(views[std::min<size_t>(i, views.size() - 1)], i);
-}
-} // namespace
-
 void VulkanCommandList::ResetTransientDescriptors() {
     const auto device = command_pool.GetDevice().GetDevice();
     for (const auto& page : descriptor_pools)
         vkDestroyDescriptorPool(device, page.pool, nullptr);
     descriptor_pools.clear();
-    for (auto view : descriptor_buffer_views)
-        vkDestroyBufferView(device, view, nullptr);
-    descriptor_buffer_views.clear();
 }
 
-VkDescriptorSet VulkanCommandList::AllocateDescriptorSet(
-    VkDescriptorSetLayout              layout,
-    std::span<const VulkanBindingInfo> bindings
-) {
-    const auto                  device = command_pool.GetDevice().GetDevice();
+VkDescriptorSet VulkanCommandList::AllocateParameterSet(VkDescriptorSetLayout layout) {
+    const auto device = command_pool.GetDevice().GetDevice();
+    if (descriptor_pools.empty() || !descriptor_pools.back().remaining_sets) {
+        auto& page = descriptor_pools.emplace_back();
+        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, page.remaining_sets};
+        VkDescriptorPoolCreateInfo create{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        create.maxSets       = page.remaining_sets;
+        create.poolSizeCount = 1;
+        create.pPoolSizes    = &size;
+        VK_CHECK_RESULT(vkCreateDescriptorPool(device, &create, nullptr, &page.pool));
+    }
+    auto& page = descriptor_pools.back();
     VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocate.descriptorPool     = page.pool;
     allocate.descriptorSetCount = 1;
     allocate.pSetLayouts        = &layout;
-    UnorderedMap<VkDescriptorType, uint32> counts;
-    for (const auto& binding : bindings)
-        if (binding.reflection.descriptorCount)
-            counts[binding.reflection.descriptorType] += binding.reflection.descriptorCount;
-    const auto consume = [&](DescriptorPoolPage& page) {
-        --page.remaining_sets;
-        for (auto& remaining : page.remaining_descriptors)
-            if (const auto found = counts.find(remaining.type); found != counts.end())
-                remaining.descriptorCount -= found->second;
-    };
     VkDescriptorSet set = VK_NULL_HANDLE;
-    for (auto& page : descriptor_pools) {
-        if (!page.remaining_sets)
-            continue;
-        const bool fits = std::all_of(counts.begin(), counts.end(), [&](const auto& required) {
-            return std::any_of(
-                page.remaining_descriptors.begin(),
-                page.remaining_descriptors.end(),
-                [&](const auto& remaining) {
-                    return remaining.type == required.first && remaining.descriptorCount >= required.second;
-                }
-            );
-        });
-        if (!fits)
-            continue;
-        allocate.descriptorPool = page.pool;
-        const VkResult result   = vkAllocateDescriptorSets(device, &allocate, &set);
-        if (result == VK_SUCCESS) {
-            consume(page);
-            return set;
-        }
-        if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)
-            VK_CHECK_RESULT(result);
-        // No individual frees occur, so a failed page is not retried this recording.
-        page.remaining_sets = 0;
-    }
-    Array<VkDescriptorPoolSize> sizes;
-    for (const auto& [type, count] : counts)
-        sizes.push_back({type, std::max(64u, count * 64)});
-    VkDescriptorPoolCreateInfo create{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    create.maxSets       = 64;
-    create.poolSizeCount = static_cast<uint32>(sizes.size());
-    create.pPoolSizes    = sizes.data();
-    VkDescriptorPool pool;
-    VK_CHECK_RESULT(vkCreateDescriptorPool(device, &create, nullptr, &pool));
-    try {
-        descriptor_pools.push_back({pool, 64, std::move(sizes)});
-    } catch (...) {
-        vkDestroyDescriptorPool(device, pool, nullptr);
-        throw;
-    }
-    allocate.descriptorPool = pool;
     VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocate, &set));
-    consume(descriptor_pools.back());
+    --page.remaining_sets;
     return set;
 }
 
@@ -165,132 +65,31 @@ void VulkanCommandList::BindPipelineDescriptorSets(
     const VulkanShaderArguments& arguments
 ) {
     auto& device = command_pool.GetDevice();
-    // Bind every set in ascending order, including push UBs. Binding lower sets
-    // after higher ones can disturb the latter when pipeline layouts change.
+    // Bind set 0 first so a layout change cannot disturb the resource tables.
     for (const auto& [set_index, set] : pipeline.GetSetLayouts()) {
-        if (set.kind == VulkanSetKind::Indexed) {
-            const VkDescriptorSet native_set = arguments.GetTable(set_index).set;
-            vkCmdBindDescriptorSets(
-                command_buffer,
-                pipeline.GetPipelineBindPoint(),
-                pipeline.GetPipelineLayout(),
-                set_index,
-                1,
-                &native_set,
-                0,
-                nullptr
-            );
-            continue;
-        }
-        Array<DescriptorWrite> records;
-        for (const auto& binding : set.bindings) {
-            if (!binding.Active(pipeline.GetActiveArgumentBits()))
-                continue;
-            const auto& reflection = binding.reflection;
-            const auto& argument = arguments.Get(binding);
-            auto        add      = [&](uint32 element) -> DescriptorWrite& {
-                auto& record                 = records.emplace_back();
-                record.write.dstBinding      = reflection.binding;
-                record.write.dstArrayElement = element;
-                record.write.descriptorType  = reflection.descriptorType;
-                record.write.descriptorCount = 1;
-                return record;
-            };
-            switch (reflection.descriptorType) {
-                case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-                case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-                case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-                case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-                    ForDescriptorViews<BufferView>(
-                        argument,
-                        reflection.descriptorCount,
-                        [&](const BufferView& view, uint32 element) {
-                            auto& record  = add(element);
-                            record.buffer = {
-                                ResourceCast(view.GetBuffer())->GetHandle(),
-                                view.byte_offset,
-                                view.GetByteSize()
-                            };
-                            if (reflection.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
-                                reflection.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
-                                record.view = CreateTexelView(
-                                    device.GetDevice(), view, pipeline.GetArgumentInfo(binding.source_index).texel_format,
-                                    descriptor_buffer_views
-                                );
-                            }
-                        }
-                    );
-                    break;
-                case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-                case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
-                case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
-                    ForDescriptorViews<TextureView>(
-                        argument,
-                        reflection.descriptorCount,
-                        [&](const TextureView& view, uint32 element) {
-                            auto& record           = add(element);
-                            record.image.imageView = ResourceCast(view.GetTexture())
-                                                         ->GetView(
-                                                             view.mip_level,
-                                                             view.num_mips,
-                                                             view.array_layer,
-                                                             view.num_array ? view.num_array : 1
-                                                         );
-                            record.image.imageLayout =
-                                reflection.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ?
-                                    VK_IMAGE_LAYOUT_GENERAL :
-                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                        }
-                    );
-                    break;
-                case VK_DESCRIPTOR_TYPE_SAMPLER:
-                    if (reflection.descriptorCount != 1)
-                        throw std::invalid_argument("Sampler arrays are unsupported by ArrayArguments");
-                    add(0).image.sampler = device.GetSampler(std::get<Sampler>(argument));
-                    break;
-                case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
-                    if (reflection.descriptorCount != 1)
-                        throw std::invalid_argument(
-                            "Acceleration structure arrays are unsupported by ArrayArguments"
-                        );
-                    add(0).acceleration_structure =
-                        ResourceCast(std::get<RaytracingTlasRef>(argument).Get())->handle;
-                    break;
-                default:
-                    throw std::invalid_argument("Unsupported native descriptor type");
-            }
-        }
-        auto writes = ResolveWrites(records);
-        if (set.kind == VulkanSetKind::PushDescriptor) {
-            if (writes.empty())
-                continue; // All descriptors in this set are statically unused.
-            vkCmdPushDescriptorSetKHR(
-                command_buffer,
-                pipeline.GetPipelineBindPoint(),
-                pipeline.GetPipelineLayout(),
-                set_index,
-                static_cast<uint32>(writes.size()),
-                writes.data()
-            );
+        VkDescriptorSet native_set;
+        if (IsBindlessSet(set_index)) {
+            native_set = arguments.GetTable(set_index).set;
         } else {
-            const VkDescriptorSet native_set =
-                AllocateDescriptorSet(pipeline.GetDescriptorSetLayout(set_index), set.bindings);
-            for (auto& write : writes)
-                write.dstSet = native_set;
-            vkUpdateDescriptorSets(
-                device.GetDevice(), static_cast<uint32>(writes.size()), writes.data(), 0, nullptr
-            );
-            vkCmdBindDescriptorSets(
-                command_buffer,
-                pipeline.GetPipelineBindPoint(),
-                pipeline.GetPipelineLayout(),
-                set_index,
-                1,
-                &native_set,
-                0,
-                nullptr
-            );
+            const auto& view = arguments.parameters;
+            const VkDescriptorBufferInfo buffer{
+                ResourceCast(view.buffer)->GetHandle(), view.byte_offset, view.GetByteSize()
+            };
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.descriptorCount = 1;
+            write.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            write.pBufferInfo     = &buffer;
+            if (pipeline.UsesPushDescriptor()) {
+                vkCmdPushDescriptorSetKHR(command_buffer, pipeline.GetPipelineBindPoint(),
+                                          pipeline.GetPipelineLayout(), set_index, 1, &write);
+                continue;
+            }
+            native_set = AllocateParameterSet(pipeline.GetDescriptorSetLayout(set_index));
+            write.dstSet = native_set;
+            vkUpdateDescriptorSets(device.GetDevice(), 1, &write, 0, nullptr);
         }
+        vkCmdBindDescriptorSets(command_buffer, pipeline.GetPipelineBindPoint(), pipeline.GetPipelineLayout(),
+                                set_index, 1, &native_set, 0, nullptr);
     }
 }
 
@@ -307,30 +106,20 @@ void VulkanCommandList::BindHeapDescriptors(
             throw std::out_of_range("Heap push data overflow");
         memcpy(push.data() + offset, &value, sizeof(value));
     };
-    const auto& constants = pipeline.GetPushConstantsInfo();
-    if (arguments.constants.size() * sizeof(uint32) < constants.size)
-        throw std::invalid_argument("Push data source is too small");
-    if (constants.size)
-        memcpy(push.data() + constants.offset, arguments.constants.data(), constants.size);
     for (const auto& [set_index, set] : pipeline.GetSetLayouts()) {
-        if (set.kind == VulkanSetKind::Indexed) {
-            store(set.heap_base_push_offset, static_cast<uint32>(arguments.GetTable(set_index).byte_offset));
-            continue;
-        }
-        store(set.heap_base_push_offset, static_cast<uint32>(allocation_offset + set.draw_byte_offset));
-        for (const auto& resource : set.bindings) {
-            if (!resource.heap_value_push_offset || !resource.Active(pipeline.GetActiveArgumentBits()))
-                continue;
-            const auto& argument = arguments.Get(resource);
-            if (resource.reflection.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) {
-                store(*resource.heap_value_push_offset, device.GetSamplerIndex(std::get<Sampler>(argument)));
-            } else {
-                const auto& buffer = std::get<BufferView>(argument);
-                store(
-                    *resource.heap_value_push_offset,
-                    ResourceCast(buffer.GetBuffer())->DeviceAddress() + buffer.byte_offset
-                );
-            }
+        if (set.reflection.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER)
+            continue; // Immutable heap base at offset zero.
+        if (IsBindlessSet(set_index)) {
+            store(set.heap_push_offset, static_cast<uint32>(arguments.GetTable(set_index).byte_offset));
+        } else if (pipeline.GetResourceDescriptorSize()) {
+            const auto descriptor = heap.GetOrCreateBufferDescriptor(
+                arguments.parameters, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_FORMAT_UNDEFINED
+            );
+            heap.CopyDescriptorToBuffer(descriptor, allocation_offset);
+            store(set.heap_push_offset, static_cast<uint32>(allocation_offset));
+        } else {
+            const auto& buffer = arguments.parameters;
+            store(set.heap_push_offset, ResourceCast(buffer.GetBuffer())->DeviceAddress() + buffer.byte_offset);
         }
     }
     const auto& functions = device.GetDescriptorHeapFunctions();

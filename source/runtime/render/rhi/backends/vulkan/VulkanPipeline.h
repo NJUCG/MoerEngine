@@ -7,8 +7,6 @@
 #include "rhi/RHIResource.h"
 #include "rhi/ShaderResourceIndex.h"
 
-#include <cassert>
-#include <optional>
 #include <span>
 
 namespace Moer::Render {
@@ -18,51 +16,13 @@ struct VulkanPipelineReflection;
 
 inline constexpr uint32 descriptor_page_capacity = 256;
 
-enum class VulkanSetKind : uint8 {
-    Ordinary,
-    PushDescriptor,
-    Indexed
-};
-
-struct VulkanBindingInfo {
-    VkDescriptorSetLayoutBinding reflection{};
-
-    // Ordinary and push sets read either a C++ argument or a generated UBO.
-    // Indexed sets bind the whole table and never look up a single argument.
-    enum class Source : uint8 {
-        Argument,
-        IndexBlock
-    };
-    Source source       = Source::Argument;
-    uint32 source_index = 0;
-
-    uint64                set_byte_offset = 0; // Within an ordinary Heap set.
-    std::optional<uint32> heap_value_push_offset; // Push data slot for a buffer address or sampler index.
-
-    bool Active(uint64 mask) const {
-        return reflection.descriptorCount &&
-               (source == Source::IndexBlock || (mask & (uint64(1) << source_index)));
-    }
-};
-
+// Each set has exactly one binding. Set 0 supplies the draw/dispatch UBO.
+// Resource sets point at device tables or submission-local pages.
 struct VulkanSetLayout {
-    VulkanSetKind            kind = VulkanSetKind::Ordinary;
-    Array<VulkanBindingInfo> bindings; // Sorted by shader binding number, without gaps in storage.
-
-    // Ordinary sets start here within the current draw or dispatch allocation.
-    uint64 draw_byte_offset = 0;
-
-    // Heap mode pushes the set base separately from individual binding values.
-    uint32 heap_base_push_offset = 0;
-
-    // Indexed sets use a shared table or a page reserved for this submission.
-    uint32 indexed_argument_count = 0;
-    uint64 table_page_bytes       = 0;
-
-    const VulkanBindingInfo& IndexedBinding() const {
-        assert(kind == VulkanSetKind::Indexed && bindings.size() == 1 && bindings.front().reflection.binding == 0);
-        return bindings.front();
-    }
+    VkDescriptorSetLayoutBinding reflection{};
+    uint32                       heap_push_offset = 0;
+    uint32                       bindless_argument_count = 0;
+    uint64                       table_page_bytes = 0;
 };
 
 class VulkanPipelineState : public PipelineState {
@@ -99,12 +59,24 @@ public:
         return descriptor_mode;
     }
 
+    bool UsesPushDescriptor() const {
+        return use_push_descriptor;
+    }
+
     const Map<uint32, VulkanSetLayout>& GetSetLayouts() const {
         return set_layouts;
     }
 
-    const Array<Array<IndexedShaderArgument>>& GetIndexBlocks() const {
-        return index_blocks;
+    std::span<const IndexedShaderArgument> GetResourceIndices() const {
+        return resource_indices;
+    }
+
+    uint32 GetParameterSize() const {
+        return parameter_size;
+    }
+
+    uint32 GetConstantSize() const {
+        return constant_size;
     }
 
     uint64 GetResourceDescriptorSize() const {
@@ -113,10 +85,6 @@ public:
 
     uint32 GetHeapPushSize() const {
         return heap_push_size;
-    }
-
-    const VkPushConstantsInfoKHR& GetPushConstantsInfo() const {
-        return push_constants_info;
     }
 
     VkDescriptorSetLayout GetDescriptorSetLayout(uint32 set) const {
@@ -158,21 +126,20 @@ private:
 
     // Heap mappings are needed only while creating the native pipeline.
     Array<VkDescriptorSetAndBindingMappingEXT> InitFromReflection(VulkanPipelineReflection&& reflection);
-    Array<VkDescriptorSetAndBindingMappingEXT> InitPipelineLayout(
-        const VkPushConstantRange& push_constant_range,
-        uint32                     user_constant_byte_size
-    );
-    void                                       CreatePipelineLayout(const VkPushConstantRange& push_constant_range);
-    void                                       CreateDescriptorSetLayouts();
+    Array<VkDescriptorSetAndBindingMappingEXT> InitPipelineLayout();
+    void CreatePipelineLayout();
+    void CreateDescriptorSetLayouts();
     Array<VkDescriptorSetAndBindingMappingEXT> BuildHeapMappings();
 
     // Bind lower sets first so rebinding them cannot disturb higher sets.
-    Map<uint32, VulkanSetLayout>                    set_layouts;
-    Array<Array<IndexedShaderArgument>>             index_blocks;
-    VulkanDescriptorMode                            descriptor_mode          = VulkanDescriptorMode::Sets;
-    uint64                                          resource_descriptor_size = 0;
-    uint32                                          heap_push_size           = 0;
-    VkPushConstantsInfoKHR                          push_constants_info{};
+    Map<uint32, VulkanSetLayout>        set_layouts;
+    Array<IndexedShaderArgument>        resource_indices;
+    uint32                              parameter_size = 0;
+    uint32                              constant_size  = 0;
+    VulkanDescriptorMode                descriptor_mode = VulkanDescriptorMode::Sets;
+    bool                                use_push_descriptor      = false;
+    uint64                              resource_descriptor_size = 0;
+    uint32                              heap_push_size           = 0;
 
     // Owned native objects and reflection data; device outlives the pipeline.
     VulkanDevice*                device;

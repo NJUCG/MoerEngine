@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <format>
+#include <map>
 #include <optional>
 #include <ranges>
 
@@ -26,6 +27,7 @@ std::optional<Kind> ResourceKind(std::string_view type) {
         {"RWTexture2DArray", Kind::RWTexture2DArray},
         {"RWTexture3D", Kind::RWTexture3D},
         {"Texture2D", Kind::Texture2D},
+        {"Texture2DMS", Kind::Texture2D},
         {"Texture2DArray", Kind::Texture2DArray},
         {"Texture3D", Kind::Texture3D},
         {"TextureCube", Kind::TextureCube},
@@ -104,9 +106,7 @@ bool CanAliasBlock(Tokens tokens, std::string_view name) {
     }
 }
 
-// Accept exactly "ResourceType[<...>] name;". An attribute, register,
-// initializer, array, function, or comma-separated declaration stays ordinary.
-bool ReadDeclaration(Tokens& tokens, std::string_view& type, std::string_view& name) {
+bool ReadDeclaration(Tokens& tokens, std::string_view& type, std::string_view& name, std::string_view& extent) {
     const size_t start = tokens.start;
     name               = tokens.Next();
     if (name == "<") {
@@ -120,9 +120,83 @@ bool ReadDeclaration(Tokens& tokens, std::string_view& type, std::string_view& n
         type = tokens.source.substr(start, tokens.position - start);
         name = tokens.Next();
     }
-    return !name.empty() && (std::isalpha(static_cast<unsigned char>(name.front())) || name.front() == '_') &&
-           tokens.Next() == ";";
+    if (name.empty() || (!std::isalpha(static_cast<unsigned char>(name.front())) && name.front() != '_'))
+        return false;
+    auto next = tokens.Next();
+    if (next == "[") {
+        extent = tokens.Next();
+        if (extent != "]" && tokens.Next() != "]")
+            return false;
+        next = tokens.Next();
+    }
+    return next == ";";
 }
+
+// The constant type may be declared after a resource. Forward-declare the
+// small index getters so we can emit the UBO where the constant type is known.
+struct PackedBlock {
+    size_t                        position = 0;
+    std::string                   constants;
+    std::map<uint32, std::string> fields;
+    std::string                   declarations;
+    std::string                   definitions;
+    Array<std::string_view>       arrays;
+
+    void AddIndex(std::string_view name, uint32 offset, uint32 count) {
+        const bool array = count > 1;
+        const auto args  = array ? "uint i" : "";
+        const auto field = std::format("{}{}", resource_index_prefix, name);
+        const auto extent = array ? std::format("[{}]", (count + 3) / 4) : "";
+        fields.emplace(offset, std::format(
+            "{} {}{} : packoffset(c{}.{}); ", array ? "uint4" : "uint", field, extent,
+            offset / 16, "xyzw"[(offset % 16) / 4]
+        ));
+        declarations += std::format("uint moer_slot_{}({}); ", name, args);
+        definitions += std::format("uint moer_slot_{}({}) {{ return {}{}; }} ",
+                                   name, args, field, array ? "[i / 4][i % 4]" : "");
+        if (array)
+            arrays.push_back(name);
+    }
+
+    std::string Emit(std::string body) const {
+        std::string block = std::format("[[vk::binding(0, 0)]] cbuffer {} {{ {}", ShaderParametersInfoMap::packed_block_name, constants);
+        for (const auto& [offset, field] : fields)
+            block += field;
+        body.insert(position, block + "}; " + definitions + "\n");
+        if (!arrays.empty()) {
+            Tokens tokens{body};
+            std::string rewritten;
+            size_t copied = 0;
+            std::string_view previous;
+            while (true) {
+                const auto name = tokens.Next();
+                if (name.empty())
+                    break;
+                const size_t start = tokens.start;
+                auto lookahead = tokens;
+                if (previous != "." && std::ranges::find(arrays, name) != arrays.end() && lookahead.Next() == "[") {
+                    const size_t begin = lookahead.position;
+                    int depth = 1;
+                    while (depth) {
+                        const auto t = lookahead.Next();
+                        if (t.empty())
+                            throw std::invalid_argument("Unterminated resource array index");
+                        depth += (t == "[") - (t == "]");
+                    }
+                    rewritten.append(body, copied, start - copied);
+                    rewritten += std::format("{}{}[moer_slot_{}({})]", resource_table_prefix, name, name,
+                                             tokens.source.substr(begin, lookahead.start - begin));
+                    copied = lookahead.position;
+                    tokens = lookahead;
+                }
+                previous = name;
+            }
+            rewritten.append(body, copied);
+            body = std::move(rewritten);
+        }
+        return declarations + "\n" + body;
+    }
+};
 
 } // namespace
 
@@ -133,6 +207,9 @@ std::string GenerateBindlessHlsl(
     Array<ShaderResourceIndex>& indices
 ) {
     const auto& defines = environment.GetDefines();
+    const auto constant_bytes = defines.find("MOER_PACKED_CONSTANT_BYTES");
+    const bool packed = spirv && constant_bytes != defines.end();
+    PackedBlock parameters;
     Tokens      tokens{source};
     int         depth    = 0;
     bool        at_start = true;
@@ -156,8 +233,33 @@ std::string GenerateBindlessHlsl(
         const size_t start = tokens.start;
         auto lookahead = tokens;
         std::string_view image_format;
-        // Preserve only the storage image format. Other attributes (especially
-        // explicit bindings and push constants) still belong to their declarations.
+        if (packed && at_start && type == "[" && lookahead.Next() == "[" && lookahead.Next() == "vk" &&
+            lookahead.Next() == ":" && lookahead.Next() == ":" && lookahead.Next() == "push_constant" &&
+            lookahead.Next() == "]" && lookahead.Next() == "]") {
+            // A file may also define entry points with no user constants (e.g. SMAA resolve).
+            // Keep the type visible to those unused functions. A live unbound resource is rejected by the PSO.
+            if (constant_bytes->second == "0") {
+                body.append(source.substr(copied, start - copied));
+                tokens = lookahead;
+                copied = tokens.position;
+                at_start = false;
+                continue;
+            }
+            auto constant = lookahead.Next();
+            std::string_view name, extent;
+            if (constant != "ConstantBuffer" || !ReadDeclaration(lookahead, constant, name, extent) ||
+                !extent.empty() || !parameters.constants.empty())
+                throw std::invalid_argument("Expected one ConstantBuffer<T> for Vulkan user constants");
+            const size_t first = constant.find('<') + 1;
+            const auto value_type = constant.substr(first, constant.rfind('>') - first);
+            parameters.constants = std::format("{} {} : packoffset(c0); ", value_type, name);
+            body.append(source.substr(copied, start - copied));
+            parameters.position = body.size();
+            tokens = lookahead;
+            copied = tokens.position;
+            continue;
+        }
+        lookahead = tokens;
         if (at_start && type == "[" && lookahead.Next() == "[" && lookahead.Next() == "vk" &&
             lookahead.Next() == ":" && lookahead.Next() == ":" && lookahead.Next() == "image_format" &&
             lookahead.Next() == "(" && lookahead.Next().starts_with('"') && lookahead.Next() == ")" &&
@@ -167,22 +269,33 @@ std::string GenerateBindlessHlsl(
         }
         const auto kind = at_start ? ResourceKind(type) : std::nullopt;
         at_start = type == ";";
-        if (!kind)
+        if (!kind || (!packed && type == "Texture2DMS"))
             continue;
 
-        std::string_view name;
-        if (!ReadDeclaration(lookahead, type, name))
+        std::string_view name, extent;
+        if (!ReadDeclaration(lookahead, type, name, extent) || (!packed && !extent.empty()))
             continue;
+        if (packed) {
+            const auto offset = defines.find("MOER_INDEX_OFFSET_" + std::string(name));
+            if (offset == defines.end())
+                continue; // Other entry points can declare resources this pipeline does not use.
+            const uint32 count = std::stoul(defines.at("MOER_INDEX_COUNT_" + std::string(name)));
+            if ((count > 1) != !extent.empty() ||
+                (!extent.empty() && extent != "]" && extent != std::to_string(count)))
+                throw std::invalid_argument("Resource array size mismatch: " + std::string(name));
+            parameters.AddIndex(name, std::stoul(offset->second), count);
+        }
         // On DXIL the push-constant attribute expands to nothing. The C++
         // argument layout still identifies standalone root constant blocks.
         if (*kind == Kind::ConstantBuffer &&
             (name == ReflectParamInfo::constants_name || defines.contains("MOER_PC_OFFSET_" + std::string(name)) ||
-             (spirv && !CanAliasBlock(lookahead, name))))
+             (spirv && !packed && !CanAliasBlock(lookahead, name))))
             continue;
         tokens   = lookahead;
         at_start = true;
         indices.push_back({std::string(name), *kind, UINT32_MAX});
-        block += std::format("uint {}{}; ", resource_index_prefix, name);
+        if (!packed)
+            block += std::format("uint {}{}; ", resource_index_prefix, name);
         body.append(source.substr(copied, start - copied));
         std::string single_line_type(type);
         std::ranges::replace(single_line_type, '\n', ' ');
@@ -195,10 +308,13 @@ std::string GenerateBindlessHlsl(
         } else {
             table = *kind == Kind::Sampler ? "SamplerDescriptorHeap" : "ResourceDescriptorHeap";
         }
-        if (spirv && *kind == Kind::ConstantBuffer) {
+        const auto slot = packed ? std::format("moer_slot_{}()", name) : std::format("{}{}", resource_index_prefix, name);
+        if (!extent.empty()) {
+            // Array subscripts are rewritten after all declarations have been collected.
+        } else if (spirv && *kind == Kind::ConstantBuffer) {
             // A local ConstantBuffer<T> can carry a Block decoration into
             // Function storage. Copying T also materializes large nested blocks.
-            body += std::format("\n#define {} ({}[{}{}])\n", name, table, resource_index_prefix, name);
+            body += std::format("\n#define {} ({}[{}])\n", name, table, slot);
         } else if (*kind == Kind::ConstantBuffer) {
             // DXIL requires a typed heap lookup. Let DXC perform the implicit
             // conversion to T when the shader passes the value to a function.
@@ -210,14 +326,16 @@ std::string GenerateBindlessHlsl(
                 type, name, resource_index_prefix, value_type
             );
         } else {
-            body += std::format("static const {} {} = {}[{}{}];", type, name, table, resource_index_prefix, name);
+            body += std::format("static const {} {} = {}[{}];", type, name, table, slot);
         }
         copied = tokens.position;
         body.append(std::ranges::count(source.substr(start, copied - start), '\n'), '\n');
     }
-    if (indices.empty())
+    if (indices.empty() && parameters.constants.empty())
         return std::string(source);
     body.append(source.substr(copied));
+    if (packed)
+        return parameters.Emit(std::move(body));
     return std::format("cbuffer {} {{ {} }};\n{}", ShaderParametersInfoMap::index_block_name, block, body);
 }
 

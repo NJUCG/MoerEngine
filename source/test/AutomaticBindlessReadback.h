@@ -114,7 +114,7 @@ inline bool AutomaticBindingEnabled() {
 
 inline void CheckSharedDescriptors() {
     auto&       device    = RenderDevice::Get();
-    const bool  automatic = AutomaticBindingEnabled();
+    const bool  automatic = device.GetShaderPlatform() == SP_VULKAN_SM6 || AutomaticBindingEnabled();
     ShaderAsset asset("test/SharedBindless.hlsl", "SharedMain");
     asset.environment.binding_mode = ShaderBindingMode::AutomaticBindless;
     asset.environment.SetDefine("CHECK_GENERATED_INDICES", uint32(automatic));

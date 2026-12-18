@@ -1,5 +1,6 @@
 #include "Core.h"
 #include "AutomaticBindlessReadback.h"
+#include "rhi/backends/vulkan/VulkanBindlessTables.h"
 #include "TessellationGeometryReadback.h"
 #include "config/ConfigManager.h"
 #include "log/LogSystem.h"
@@ -22,6 +23,7 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 using namespace Moer;
 using namespace Moer::Render;
@@ -58,11 +60,11 @@ public:
     DEFINE_SHADER_ARGS(sources, result, index, iteration);
 };
 struct DescriptorPadding {
-    uint4 values[14];
+    uint4 values[16];
 };
-class DescriptorFallbackTest : public ComputePipeline {
+class DescriptorLargeConstantsTest : public ComputePipeline {
 public:
-    DEFINE_COMPUTE_PIPELINE_CLASS(DescriptorFallbackTest);
+    DEFINE_COMPUTE_PIPELINE_CLASS(DescriptorLargeConstantsTest);
     DEFINE_SHADER_BUFFER(parameters);
     DEFINE_SHADER_BUFFER(result);
     DEFINE_SHADER_BUFFER(typed_source);
@@ -92,10 +94,8 @@ void CheckIndexedTlasReadback() {
         throw std::runtime_error("Unexpected TLAS descriptor mode");
     const auto& bindings = state->GetSetLayouts();
     const auto table = bindings.find(8);
-    if (Testing::AutomaticBindingEnabled() ?
-            (table == bindings.end() || table->second.indexed_argument_count != 2) :
-            table != bindings.end())
-        throw std::runtime_error("TLAS descriptors disagree with the selected binding mode");
+    if (table == bindings.end() || table->second.bindless_argument_count != 2)
+        throw std::runtime_error("Both TLAS arguments must use the bindless table");
 
     constexpr auto usage = EBufferUsageFlags::TRANSFER_DST | EBufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT;
     auto vertices = device.CreateBuffer<float3>("triangle", 3, usage);
@@ -163,73 +163,60 @@ void CheckIndexedTlasReadback() {
     std::cout << "[PASS] Vulkan TLAS history hit masks are 2 and 1\n";
 }
 
+void CheckExplicitBindingsRejected(ShaderManager& shaders) {
+    for (uint32 set : {0u, 3u, first_resource_table, last_resource_table}) {
+        ShaderAsset asset("test/DescriptorBackend.hlsl", "BoundMain");
+        asset.environment.SetDefine("TEST_EXPLICIT_SET", set);
+        try {
+            shaders.Compute<DescriptorBoundTest>(std::move(asset));
+        } catch (const std::invalid_argument& error) {
+            if (std::string_view(error.what()).find("requires a bindless resource") == std::string_view::npos)
+                throw;
+            continue;
+        }
+        throw std::runtime_error("Ordinary uniform buffer accepted in set " + std::to_string(set));
+    }
+    std::cout << "[PASS] Ordinary bindings rejected in parameter, unused and table sets\n";
+}
+
 void RunDescriptorReadback(bool test_reservation_pressure) {
     auto& device   = RenderDevice::Get();
     auto& shaders  = ShaderManager::Get();
+    CheckExplicitBindingsRejected(shaders);
     auto  bound    = shaders.Compute<DescriptorBoundTest>("test/DescriptorBackend.hlsl", "BoundMain");
     auto  bindless = shaders.Compute<DescriptorBindlessTest>("test/DescriptorBackend.hlsl", "BindlessMain");
-    auto  uniform_push = shaders.Compute<DescriptorBindlessTest>("test/DescriptorUniformPush.hlsl", "BindlessMain");
+    auto  reordered = shaders.Compute<DescriptorBindlessTest>("test/DescriptorReordered.hlsl", "BindlessMain");
     auto  arrays   = shaders.Compute<DescriptorArrayTest>("test/DescriptorBackend.hlsl", "ArrayMain");
     auto& native_device = *static_cast<VulkanDevice*>(device.GetImpl());
-    const bool  large_constants =
-        native_device.GetCoreProperties().core_1_0.limits.maxPushConstantsSize >= 256;
-    auto fallback =
-        large_constants ?
-            shaders.Compute<DescriptorFallbackTest>("test/DescriptorFallback.hlsl", "BindlessMain") :
-            DescriptorFallbackTest{};
+    auto large = shaders.Compute<DescriptorLargeConstantsTest>("test/DescriptorLargeConstants.hlsl", "BindlessMain");
     const auto* native_bound    = static_cast<VulkanPipelineState*>(bound.handle.GetState());
     const auto* native_bindless = static_cast<VulkanPipelineState*>(bindless.handle.GetState());
     const auto* native_arrays   = static_cast<VulkanPipelineState*>(arrays.handle.GetState());
-    const auto* native_uniform_push = static_cast<VulkanPipelineState*>(uniform_push.handle.GetState());
-    if (native_bound->GetDescriptorMode() != native_device.GetDescriptorMode() ||
-        native_arrays->GetDescriptorMode() != native_device.GetDescriptorMode() ||
-        native_uniform_push->GetDescriptorMode() != native_device.GetDescriptorMode() ||
-        native_bindless->GetDescriptorMode() != native_device.GetDescriptorMode())
-        throw std::runtime_error("Eligible ordinary and bindless pipelines must use the device backend");
-    const auto find_push_set = [](const VulkanPipelineState& pipeline) {
-        std::optional<uint32> pushed_set;
-        for (const auto& [set, layout] : pipeline.GetSetLayouts()) {
-            if (layout.kind != VulkanSetKind::PushDescriptor)
-                continue;
-            if (pushed_set)
-                throw std::runtime_error("Only one set may use push descriptors");
-            pushed_set = set;
-            for (const auto& binding : layout.bindings) {
-                const auto& reflection = binding.reflection;
-                if (reflection.descriptorCount && reflection.descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-                    throw std::runtime_error("Only uniform buffers may use push descriptors");
-            }
-        }
-        return pushed_set;
-    };
-    if (find_push_set(*native_bound) || find_push_set(*native_bindless) || find_push_set(*native_arrays))
-        throw std::runtime_error("Mixed UB/SSBO, texture and texel-buffer sets must use ordinary storage");
+    const auto* native_reordered = static_cast<VulkanPipelineState*>(reordered.handle.GetState());
+    const auto* native_large = static_cast<VulkanPipelineState*>(large.handle.GetState());
     const auto& caps = native_device.GetDescriptorCapabilities();
-    const bool expect_uniform_push = caps.push && caps.max_push_descriptors >= 1 &&
-        native_uniform_push->GetDescriptorMode() == VulkanDescriptorMode::Sets;
-    const auto uniform_push_set = find_push_set(*native_uniform_push);
-    if (uniform_push_set != (expect_uniform_push ? std::optional<uint32>{1} : std::nullopt))
-        throw std::runtime_error("A pure UB set with binding gaps must use push descriptors when supported");
-    if (large_constants && native_device.GetDescriptorMode() == VulkanDescriptorMode::Heap && caps.max_push_data < 272) {
-        const auto* state = static_cast<VulkanPipelineState*>(fallback.handle.GetState());
-        if (!state || state->GetDescriptorMode() != VulkanDescriptorMode::Sets)
-            throw std::runtime_error("Heap push-data overflow did not fall back to native descriptor sets");
-        if (state->GetResourceDescriptorSize() || state->GetHeapPushSize())
-            throw std::runtime_error("Descriptor set fallback retained heap allocation requirements");
-        for (const auto& [set, layout] : state->GetSetLayouts()) {
-            if (layout.heap_base_push_offset || layout.draw_byte_offset || layout.table_page_bytes)
-                throw std::runtime_error("Descriptor set fallback retained heap set offsets or table storage");
-            for (const auto& binding : layout.bindings) {
-                if (binding.heap_value_push_offset || binding.set_byte_offset)
-                    throw std::runtime_error("Descriptor set fallback retained heap binding offsets");
-            }
-        }
+    for (const auto* state : {native_bound, native_arrays, native_reordered, native_bindless, native_large}) {
+        if (state->GetDescriptorMode() != native_device.GetDescriptorMode())
+            throw std::runtime_error("User constants must not consume heap push data");
+        const auto& uniform = state->GetSetLayouts().at(0).reflection;
+        if (uniform.descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || uniform.descriptorCount != 1 ||
+            uniform.binding != 0 || state->GetParameterSize() <= state->GetConstantSize() ||
+            state->GetResourceIndices().empty())
+            throw std::runtime_error("Expected a single UBO containing constants and resource indices");
+        const bool push = caps.push && caps.max_push_descriptors && state->GetDescriptorMode() == VulkanDescriptorMode::Sets;
+        if (state->UsesPushDescriptor() != push)
+            throw std::runtime_error("Only the parameter UBO can use push descriptors");
+        for (const auto& [set, layout] : state->GetSetLayouts())
+            if (set != 0 && !IsBindlessSet(set))
+                throw std::runtime_error("Unexpected ordinary Vulkan set");
     }
+    if (native_arrays->GetSetLayouts().at(10).bindless_argument_count != 40)
+        throw std::runtime_error("Array slots were not counted in the table reservation");
     constexpr auto usage = EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_SRC |
                            EBufferUsageFlags::TRANSFER_DST;
     auto input = device.CreateBuffer<uint32>("descriptor_input", 1, usage | EBufferUsageFlags::TEXTURE_BUFFER);
     auto uniform =
-        device.CreateBuffer<uint4>("descriptor_uniform", 1, usage | EBufferUsageFlags::CONSTANT_BUFFER);
+        device.CreateBuffer<uint4>("descriptor_uniform", 1, usage | EBufferUsageFlags::CONSTANT_BUFFER | EBufferUsageFlags::TEXTURE_BUFFER);
     auto output  = device.CreateBuffer<uint32>("descriptor_output", 192, usage);
     auto texture = device.CreateTexture(
         "descriptor_texture",
@@ -247,8 +234,9 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
     const uint32 texture_index =
         table->AllocateSampledTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
     const uint2 indices(input_index, texture_index);
-    Array<BufferView> input_views{input->GetView(PF_R32_UINT)
-    }; // The RHI pads the rest of the declared array.
+    // Cross a uint4 boundary, then repeat the last view through element 39.
+    Array<BufferView> input_views(4, input->GetView(PF_R32_UINT));
+    input_views.push_back(uniform->GetView(PF_R32_UINT));
     const uint32      input_value = 23;
     const uint32      texel       = 0xffffffffu;
     const uint4       params{100, 0, 0, 0};
@@ -291,7 +279,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     if (test_reservation_pressure && native_bindless->GetDescriptorMode() == VulkanDescriptorMode::Heap &&
-        native_bindless->GetResourceDescriptorSize() != 0) {
+        native_bindless->GetSetLayouts().contains(12)) {
         auto& heap = native_device.GetGlobalDescriptorHeap();
         auto occupied = heap.CreateDescriptorBufferLease();
         auto release = OnScopeExit([&] { heap.RecycleDescriptorBufferLease(std::move(occupied)); });
@@ -328,7 +316,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
 
     const auto        start = std::chrono::steady_clock::now();
     DescriptorPadding padding{};
-    padding.values[13].x = 7;
+    padding.values[15].x = 7;
     std::array<std::array<uint32, 192>, 8> readbacks{};
     for (uint32 batch = 0; batch < 8; ++batch) {
         auto&       readback = readbacks[batch];
@@ -337,10 +325,10 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         commands.BeginResourceAccesses(shader_accesses, "DescriptorReadbackCandidates");
         for (uint32 i = 0; i < readback.size(); ++i) {
             const uint32 iteration = batch * uint32(readback.size()) + i;
-            if (large_constants && i % 4 == 3)
+            if (i % 4 == 3)
                 commands
                     .Compute(
-                        fallback,
+                        large,
                         uniform,
                         output,
                         input_views[0],
@@ -353,7 +341,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
                     .Dispatch(uint3(1, 1, 1));
             else if (i % 5 == 4)
                 commands
-                    .Compute(uniform_push, uniform, output, input_views[0], depth->GetView(), table, indices, iteration)
+                    .Compute(reordered, uniform, output, input_views[0], depth->GetView(), table, indices, iteration)
                     .Dispatch(uint3(1, 1, 1));
             else if (i % 3 == 0)
                 commands.Compute(bound, uniform, output, depth->GetView(), indices, iteration)
@@ -384,11 +372,11 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         const auto& readback = readbacks[batch];
         for (uint32 i = 0; i < readback.size(); ++i) {
             const uint32 expected = batch * uint32(readback.size()) + i +
-                                    (large_constants && i % 4 == 3 ? 409 :
+                                    (i % 4 == 3 ? 409 :
                                      i % 5 == 4                    ? 402 :
                                      i % 3 == 0                    ? 101 :
                                      i % 3 == 1                    ? 402 :
-                                                                     23);
+                                     (batch * 192 + i) % 40 < 4 ? 23 : 100);
             if (readback[i] != expected)
                 throw std::runtime_error(
                     "Descriptor readback mismatch at " + std::to_string(i) + ": " +
@@ -403,9 +391,9 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
               << VulkanDescriptorModeName(native_bindless->GetDescriptorMode())
               << " bound_backend=" << VulkanDescriptorModeName(native_bound->GetDescriptorMode())
               << " array_backend=" << VulkanDescriptorModeName(native_arrays->GetDescriptorMode())
-              << " uniform_push=" << uniform_push_set.has_value()
+              << " uniform_push=" << native_reordered->UsesPushDescriptor()
               << " dispatches=1536 arrays=40 batches=8 in_flight=4 large_constants="
-              << large_constants << " elapsed_ms=" << elapsed << '\n';
+              << (native_large->GetConstantSize() >= 256) << " elapsed_ms=" << elapsed << '\n';
 }
 
 int main(int argc, char** argv) {

@@ -182,6 +182,7 @@ struct ShaderParametersInfoMap {
     friend class ::DXCompiler;
 
 public:
+    static constexpr std::string_view packed_block_name = "moer_parameters";
     static constexpr std::string_view index_block_name = "moer_resource_indices";
     Moer::UnorderedMap<std::string, ReflectParamInfo> reflect_map;
     Array<ShaderResourceIndex>                       resource_indices;

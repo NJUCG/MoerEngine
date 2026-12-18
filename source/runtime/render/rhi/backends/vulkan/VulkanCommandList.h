@@ -19,7 +19,6 @@ class VulkanTexture;
 struct ArrayArguments;
 struct VulkanShaderArguments;
 class VulkanNativeQueryPool;
-struct VulkanBindingInfo;
 
 class VulkanCommandPool {
 public:
@@ -219,12 +218,10 @@ private:
     struct DescriptorPoolPage {
         VkDescriptorPool            pool           = VK_NULL_HANDLE;
         uint32                      remaining_sets = 64;
-        Array<VkDescriptorPoolSize> remaining_descriptors;
     };
     Array<DescriptorPoolPage> descriptor_pools;
-    Array<VkBufferView>       descriptor_buffer_views;
     void                      ResetTransientDescriptors();
-    VkDescriptorSet AllocateDescriptorSet(VkDescriptorSetLayout layout, std::span<const VulkanBindingInfo> bindings);
+    VkDescriptorSet AllocateParameterSet(VkDescriptorSetLayout layout);
     void BindPipelineDescriptorSets(
         const class VulkanPipelineState& pipeline,
         const VulkanShaderArguments&     arguments

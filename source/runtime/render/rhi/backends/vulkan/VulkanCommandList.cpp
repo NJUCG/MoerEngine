@@ -160,166 +160,6 @@ void VulkanCommandList::BindPipeline(const PipelineHandle& pipeline_handle) {
     vkCmdBindPipeline(command_buffer, pipeline->GetPipelineBindPoint(), pipeline->GetHandle());
 }
 
-namespace {
-
-template<typename View, typename WriteDescriptor>
-void WriteViewDescriptors(
-    const TArg&       argument,
-    uint32            descriptor_count,
-    uint32            descriptor_size,
-    uint64            binding_byte_offset,
-    std::string_view  resource_kind,
-    WriteDescriptor&& write_descriptor
-) {
-    if (descriptor_count == 1) {
-        write_descriptor(std::get<View>(argument), binding_byte_offset);
-        return;
-    }
-    const auto& views = std::get<Array<View>>(argument);
-    if (views.empty()) {
-        throw std::runtime_error(std::string(resource_kind) + " descriptor array is empty");
-    }
-    if (views.size() > descriptor_count) {
-        throw std::runtime_error(
-            std::string(resource_kind) + " descriptor array exceeds its declared capacity"
-        );
-    }
-    // Ordinary sets do not enable partial binding. Fill unused capacity with
-    // the last provided view so every declared descriptor remains initialized.
-    for (uint32 element_index = 0; element_index < descriptor_count; ++element_index) {
-        write_descriptor(
-            views[std::min<size_t>(element_index, views.size() - 1)],
-            binding_byte_offset + element_index * descriptor_size
-        );
-    }
-}
-
-void WriteResourceBindingDescriptors(
-    VulkanDescriptorHeap&    heap,
-    const VulkanBindingInfo& binding,
-    const TArg&              argument,
-    VkFormat                 buffer_format,
-    uint64                   binding_byte_offset
-) {
-    const VkDescriptorType descriptor_type = binding.reflection.descriptorType;
-    switch (descriptor_type) {
-        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
-            const bool is_storage = descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            WriteViewDescriptors<TextureView>(
-                argument,
-                binding.reflection.descriptorCount,
-                heap.GetDescriptorSize(descriptor_type),
-                binding_byte_offset,
-                is_storage ? "storage-image" : "sampled-image",
-                [&](const TextureView& texture, uint64 destination_byte_offset) {
-                    const VkImageLayout image_layout =
-                        is_storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                    const VulkanCachedDescriptor descriptor =
-                        heap.GetOrCreateImageDescriptor(&texture, image_layout, descriptor_type);
-                    heap.CopyDescriptorToBuffer(descriptor, destination_byte_offset);
-                }
-            );
-            break;
-        }
-        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-        case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
-            WriteViewDescriptors<BufferView>(
-                argument,
-                binding.reflection.descriptorCount,
-                heap.GetDescriptorSize(descriptor_type),
-                binding_byte_offset,
-                "buffer",
-                [&](const BufferView& buffer, uint64 destination_byte_offset) {
-                    const VulkanCachedDescriptor descriptor =
-                        heap.GetOrCreateBufferDescriptor(buffer, descriptor_type, buffer_format);
-                    heap.CopyDescriptorToBuffer(descriptor, destination_byte_offset);
-                }
-            );
-            break;
-        }
-        case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR: {
-            if (binding.reflection.descriptorCount != 1) {
-                throw std::runtime_error(
-                    "acceleration-structure descriptor arrays are not supported by ArrayArguments"
-                );
-            }
-            VulkanAccelerationStructure* acceleration_structure =
-                ResourceCast(std::get<RaytracingTlasRef>(argument).Get());
-            heap.CopyDescriptorToBuffer(
-                heap.GetOrCreateAccelerationStructureDescriptor(acceleration_structure),
-                binding_byte_offset
-            );
-            break;
-        }
-        case VK_DESCRIPTOR_TYPE_MAX_ENUM:
-            break;
-        default:
-            throw std::runtime_error("unsupported descriptor type");
-    }
-}
-
-void WriteResourceSetDescriptors(
-    VulkanDescriptorHeap&        heap,
-    const VulkanPipelineState&   pipeline,
-    const VulkanSetLayout&       layout,
-    const VulkanShaderArguments& arguments,
-    uint64                       set_base
-) {
-    const uint64 active_argument_bits = pipeline.GetActiveArgumentBits();
-    for (const auto& binding : layout.bindings) {
-        if (binding.heap_value_push_offset || !binding.Active(active_argument_bits)) {
-            continue;
-        }
-        const bool is_texel = binding.reflection.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
-                              binding.reflection.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
-        const VkFormat buffer_format =
-            is_texel ? VulkanEnumTranslator::METoVKFormat(pipeline.GetArgumentInfo(binding.source_index).texel_format) :
-                       VK_FORMAT_UNDEFINED;
-        WriteResourceBindingDescriptors(
-            heap, binding, arguments.Get(binding), buffer_format, set_base + binding.set_byte_offset
-        );
-    }
-}
-
-void WriteShaderArgumentDescriptors(
-    VulkanDescriptorHeap&        heap,
-    const VulkanPipelineState&   pipeline,
-    const VulkanShaderArguments& arguments,
-    uint64                       allocation_offset
-) {
-    for (const auto& [set_index, layout] : pipeline.GetSetLayouts()) {
-        if (layout.kind != VulkanSetKind::Ordinary)
-            continue;
-        WriteResourceSetDescriptors(heap, pipeline, layout, arguments, allocation_offset + layout.draw_byte_offset);
-    }
-}
-
-void PushShaderConstants(
-    VkCommandBuffer               command_buffer,
-    const VkPushConstantsInfoKHR& push_constants_info,
-    std::span<const uint32>       constants
-) {
-    if (push_constants_info.size == 0) {
-        return;
-    }
-    if (constants.size_bytes() < push_constants_info.size) {
-        throw std::invalid_argument("Push constant upload exceeds the source data buffer");
-    }
-    vkCmdPushConstants(
-        command_buffer,
-        push_constants_info.layout,
-        push_constants_info.stageFlags,
-        push_constants_info.offset,
-        push_constants_info.size,
-        constants.data()
-    );
-}
-
-} // namespace
-
 void VulkanCommandList::BindShaderArguments(
     VulkanCommandContext& context,
     const PipelineHandle& pipeline_handle,
@@ -332,7 +172,7 @@ void VulkanCommandList::BindShaderArguments(
     auto& tables = command_pool.GetDevice().GetBindlessTables();
     for (uint32 set = VulkanBindlessTables::buffers; set <= VulkanBindlessTables::samplers; ++set)
         arguments.GetTable(set) = tables.Get(set);
-    if (!pipeline->GetIndexBlocks().empty()) {
+    if (pipeline->GetParameterSize() != 0) {
         if (!descriptor_recording_plan || !descriptor_recording_plan->automatic)
             throw std::logic_error("Automatic descriptor tables were not reserved");
         descriptor_recording_plan->automatic->Bind(*pipeline, arguments, context.GetTemporaryBufferAllocator());
@@ -340,7 +180,6 @@ void VulkanCommandList::BindShaderArguments(
 
     if (pipeline->GetDescriptorMode() == VulkanDescriptorMode::Sets) {
         BindPipelineDescriptorSets(*pipeline, arguments);
-        PushShaderConstants(command_buffer, pipeline->GetPushConstantsInfo(), arguments.constants);
         return;
     }
     const std::optional<uint64> allocation_offset = descriptor_cursor.Allocate(
@@ -352,8 +191,6 @@ void VulkanCommandList::BindShaderArguments(
         );
     }
 
-    auto& heap = command_pool.GetDevice().GetGlobalDescriptorHeap();
-    WriteShaderArgumentDescriptors(heap, *pipeline, arguments, *allocation_offset);
     BindHeapDescriptors(*pipeline, arguments, *allocation_offset);
 }
 

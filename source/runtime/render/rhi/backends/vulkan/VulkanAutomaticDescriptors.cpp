@@ -2,7 +2,8 @@
 #include "VulkanDevice.h"
 #include "VulkanEnumTranslator.h"
 #include "VulkanMacroUtils.h"
-#include "misc/Alignment.h"
+#include <algorithm>
+#include <cstring>
 
 namespace Moer::Render {
 
@@ -26,18 +27,18 @@ bool VulkanAutomaticDescriptors::Reserve(
 ) {
     const auto mode = pipeline.GetDescriptorMode();
     for (const auto& [set, layout] : pipeline.GetSetLayouts()) {
-        if (layout.kind != VulkanSetKind::Indexed || set <= VulkanBindlessTables::samplers)
+        if (!IsPagedBindlessSet(set))
             continue;
         auto& table = GetTable(mode, set);
         // Prepare and replay visit the commands in submission order. Count every
         // argument as a new slot. Reusing a view can only delay a page change.
-        if (layout.indexed_argument_count > descriptor_page_capacity)
+        if (layout.bindless_argument_count > descriptor_page_capacity)
             return false;
-        if (layout.indexed_argument_count <= table.remaining) {
-            table.remaining -= layout.indexed_argument_count;
+        if (layout.bindless_argument_count <= table.remaining) {
+            table.remaining -= layout.bindless_argument_count;
             continue;
         }
-        table.remaining = descriptor_page_capacity - layout.indexed_argument_count;
+        table.remaining = descriptor_page_capacity - layout.bindless_argument_count;
         auto& page = table.pages.emplace_back();
         if (mode == VulkanDescriptorMode::Heap) {
             const auto offset = device.GetGlobalDescriptorHeap().ReserveDescriptorRange(lease, layout.table_page_bytes);
@@ -46,7 +47,7 @@ bool VulkanAutomaticDescriptors::Reserve(
             page.byte_offset = *offset;
             continue;
         }
-        VkDescriptorPoolSize       size{layout.IndexedBinding().reflection.descriptorType, descriptor_page_capacity};
+        VkDescriptorPoolSize       size{layout.reflection.descriptorType, descriptor_page_capacity};
         VkDescriptorPoolCreateInfo create{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         create.flags         = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         create.maxSets       = 1;
@@ -67,12 +68,11 @@ bool VulkanAutomaticDescriptors::Reserve(
 }
 
 uint32 VulkanAutomaticDescriptors::Insert(
-    const VulkanBindingInfo&     binding,
+    VkDescriptorType             type,
     Table&                       table,
     const IndexedShaderArgument& index,
     const TArg&                  argument
 ) {
-    const auto type = binding.reflection.descriptorType;
     if (type == VK_DESCRIPTOR_TYPE_SAMPLER)
         return device.GetSamplerIndex(std::get<Sampler>(argument));
     const auto arg_type = ResourceInfo(index.kind).argument;
@@ -164,10 +164,10 @@ void VulkanAutomaticDescriptors::Bind(
 ) {
     const auto  mode     = pipeline.GetDescriptorMode();
     for (const auto& [set, layout] : pipeline.GetSetLayouts()) {
-        if (layout.kind != VulkanSetKind::Indexed || set <= VulkanBindlessTables::samplers)
+        if (!IsPagedBindlessSet(set))
             continue;
         auto& table = GetTable(mode, set);
-        if (table.views.size() + layout.indexed_argument_count > descriptor_page_capacity) {
+        if (table.views.size() + layout.bindless_argument_count > descriptor_page_capacity) {
             ++table.current_page;
             table.views.clear();
         }
@@ -175,22 +175,37 @@ void VulkanAutomaticDescriptors::Bind(
             arguments.GetTable(set) = table.pages.at(table.current_page);
     }
 
-    for (const auto& block : pipeline.GetIndexBlocks()) {
-        Array<uint32> data;
-        for (const auto& index : block) {
-            const auto   set  = ResourceInfo(index.kind).set;
-            const uint32 word = index.byte_offset / sizeof(uint32);
-            if (data.size() <= word)
-                data.resize(word + 1);
-            const auto& binding = pipeline.GetSetLayouts().at(set).IndexedBinding();
-            data[word]          = Insert(binding, GetTable(mode, set), index, arguments.original.args.at(index.argument));
-        }
-        const auto bytes     = Moer::AlignUp<uint64>(data.size() * sizeof(uint32), 16);
-        const auto alignment = device.GetCoreProperties().core_1_0.limits.minUniformBufferOffsetAlignment;
-        auto       view      = uploads.AllocateUniformBuffer(bytes, static_cast<uint32>(alignment));
-        device.CopyData(view, data.data(), data.size() * sizeof(uint32));
-        arguments.index_blocks.emplace_back(view);
+    Array<uint32> data(pipeline.GetParameterSize() / sizeof(uint32), 0u);
+    const auto constant_size = pipeline.GetConstantSize();
+    if (constant_size > arguments.original.constants.size() * sizeof(uint32))
+        throw std::invalid_argument("Vulkan parameter constants are incomplete");
+    if (constant_size)
+        memcpy(data.data(), arguments.original.constants.data(), constant_size);
+
+    for (const auto& index : pipeline.GetResourceIndices()) {
+        const auto set = ResourceInfo(index.kind).set;
+        const auto type = pipeline.GetSetLayouts().at(set).reflection.descriptorType;
+        auto& table = GetTable(mode, set);
+        const auto& arg = arguments.original.args.at(index.argument);
+        auto* words = data.data() + index.byte_offset / sizeof(uint32);
+        const auto write_array = [&](const auto& views) {
+            if (views.empty() || views.size() > index.count)
+                throw std::invalid_argument("Invalid bindless resource array length");
+            for (size_t i = 0; i < views.size(); ++i)
+                words[i] = Insert(type, table, index, TArg{views[i]});
+            std::fill(words + views.size(), words + index.count, words[views.size() - 1]);
+        };
+        if (index.count == 1)
+            *words = Insert(type, table, index, arg);
+        else if (ResourceInfo(index.kind).argument == SDA_Buffer)
+            write_array(std::get<BufferViewArray>(arg));
+        else
+            write_array(std::get<TextureViewArray>(arg));
     }
+
+    const auto alignment = device.GetCoreProperties().core_1_0.limits.minUniformBufferOffsetAlignment;
+    arguments.parameters = uploads.AllocateUniformBuffer(pipeline.GetParameterSize(), static_cast<uint32>(alignment));
+    device.CopyData(arguments.parameters, data.data(), pipeline.GetParameterSize());
 }
 
 } // namespace Moer::Render

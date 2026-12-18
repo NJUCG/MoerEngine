@@ -44,9 +44,9 @@ struct CsmGizmoCascadeData {
 
 struct CsmGizmoParam {
     float4x4 world2clip;
+    float4   camera_position_thickness; // xyz = scene camera position, w = world-space line thickness
     uint     cascade_count;
     uint     draw_flags;
-    float4   camera_position_thickness; // xyz = scene camera position, w = world-space line thickness
 };
 
 struct EnvironmentFilterParam {

@@ -381,10 +381,49 @@ void CheckAutomaticBindless(EShaderPlatform platform) {
     Require(compile() == mixed, "Manual GPU handles and automatic TLAS indices did not coexist");
 }
 
+void CheckPackedParameters() {
+    const auto compile = [](EShaderType stage, const char* entry) {
+        ShaderCompilerInput input{};
+        input.target_info = ShaderTargetInfo(stage, SP_VULKAN_SM6);
+        input.entry_point = entry;
+        input.relative_source_file_path = "test/PackedParameters.hlsl";
+        auto& env = input.environment;
+        env.binding_mode = ShaderBindingMode::AutomaticBindless;
+        env.SetDefine("MOER_PACKED_CONSTANT_BYTES", 16u);
+        env.SetDefine("MOER_INDEX_OFFSET_color_sampler", 16u);
+        env.SetDefine("MOER_INDEX_COUNT_color_sampler", 1u);
+        env.SetDefine("MOER_INDEX_OFFSET_color", 20u);
+        env.SetDefine("MOER_INDEX_COUNT_color", 1u);
+        auto result = ShaderCompiler::Compile(std::move(input));
+        for (const auto& error : result.errors)
+            std::cerr << error << '\n';
+        Require(result.b_succeeded, "Failed to compile packed Vulkan parameters");
+        return std::move(result.parameter_map);
+    };
+    const auto vertex = compile(ST_VERTEX, "VertexMain");
+    const auto pixel = compile(ST_FRAGMENT, "PixelMain");
+    const auto constants = compile(ST_FRAGMENT, "ConstantsOnly");
+    const auto empty = compile(ST_FRAGMENT, "NoParameters");
+    for (const auto* parameters : {&vertex, &pixel, &constants}) {
+        const auto& map = parameters->reflect_map;
+        const auto* block = map.at("moer_parameters").GetSpirvReflection().TryGetResource();
+        const auto* draw = map.at("draw").GetSpirvReflection().TryGetConstant();
+        Require(block && block->set == 0 && block->binding == 0 && block->desc_type == VDT_UNIFORM_BUFFER &&
+                    draw && draw->offset == 0 && draw->size == 16 && !map.contains("moer_resource_indices"),
+                "Expected one packed UBO at set 0 binding 0");
+    }
+    Require(vertex.resource_indices.size() == 1 && vertex.resource_indices[0].byte_offset == 20 &&
+                pixel.resource_indices.size() == 2 && pixel.resource_indices[0].byte_offset == 20 &&
+                pixel.resource_indices[1].byte_offset == 16, "Packed offsets must follow the pipeline argument layout");
+    Require(constants.resource_indices.empty() && empty.resource_indices.empty() &&
+                !empty.reflect_map.contains("draw"), "Unused parameters must not require uploads");
+}
+
 void CheckCompilerReflection() {
     ConfigManager::GetInstance().Init(std::filesystem::path(MOER_TEST_WORKSPACE));
     ShaderCompiler::Init();
     CheckStageBindings();
+    CheckPackedParameters();
     CheckAutomaticBindless(SP_VULKAN_SM6);
 #if defined(_WIN32)
     CheckAutomaticBindless(SP_WIN_D3D_SM6);

@@ -2,11 +2,11 @@
 
 ## 从约束推导边界
 
-GPU 按描述符表的基址和偏移访问数据，存储必须满足对应布局和对齐要求。当前实现将一次 bind 的普通资源描述符连续分配，通过统一基址加上 `VulkanSetLayout::draw_byte_offset` 和 `VulkanBindingInfo::set_byte_offset` 寻址。多个 set 共享一次分配是引擎的组织选择。不同 bind 的表不必相邻。
+GPU 按表基址和槽位读取资源描述符。每张临时表页需要一段连续且对齐的区间，各页可以独立分配。采用带范围的参数 UBO 描述符时，每次绑定还需要一个独立的描述符位置。UBO 内容本身由命令上下文的临时缓冲区分配器管理。
 
 描述符一旦被录制的命令引用，必须保留到该命令不再可能执行，或其 GPU 执行完成。对于非 coherent 内存，flush 的边界还必须避免触及其他仍在写入的提交所拥有的 memory atom。
 
-这些约束要求连续的单次绑定、明确的所有权和完成后的回收，并不要求整个 context 或整个提交连续，也不要求每次 bind 都向全局 allocator 申请空间。
+预留时只需保证单张表页或单个描述符的连续性。每次绑定都可以从提交预留的多个区间中选择可用位置。
 
 原来的路径在 `BindShaderArguments` 中锁定提交 lease，推进末尾 block 的游标；尾部不足时，再从共享 free list 申请按 64 KiB 取整的 block。因此容量检查发生在录制中途，小提交也会保留一个完整 block。共享 lease 的并行 context 还需要逐次争用同一把锁。
 
@@ -21,11 +21,11 @@ GPU 按描述符表的基址和偏移访问数据，存储必须满足对应布�
 
 预留跟随命令分配，而不是池中的 context 编号。调度器原本就保证一条命令同一时刻只交给一个 context；录制这个命令的 context 因而独占其区间。一个 context 可以依次取得多条命令的游标，一条命令也可以跨多个区间。RDG 编译执行后，每个 source 按已编译顺序录制，独立 source 可以并行翻译；预留不依赖线程或 context 的编号。
 
-普通参数的录制游标可在录制结束时丢弃，提交 lease 继续持有 GPU 存储。存在自动索引参数时，命令上下文保留对应的视图引用、临时表和录制计划，直到 GPU 使用结束。设备持久表使用独立的 lease，手动注册与录制快照共同决定各个槽位的有效期。
+参数 UBO 描述符的录制游标可在录制结束时丢弃，提交 lease 继续持有 GPU 存储。存在自动索引参数时，命令上下文保留对应的视图引用、临时表和录制计划，直到 GPU 使用结束。设备持久表使用独立的 lease，手动注册与录制快照共同决定各个槽位的有效期。
 
 ## 预留与录制
 
-1. 提交进入 preprocessing 和 native command recording 之前，通过 `VulkanPipelineState::GetResourceDescriptorSize()` 收集各次 bind 的普通资源表大小。Dispatch 和 SetDrawState 各一次，MultiDraw 按 batch element 逐次计算。TLAS 实例更新最多一次内部绑定。手动注册直接写入持久槽位，无需预留更新命令。Sets、push descriptors、直接地址路径没有临时描述符字节需求时不占空间。
+1. 提交进入 preprocessing 和 native command recording 之前，通过 `VulkanPipelineState::GetResourceDescriptorSize()` 收集各次绑定的参数 UBO 描述符大小。`VulkanAutomaticDescriptors::Reserve` 另按资源类型和数组长度为 Set 8～12 预留表页。Dispatch 和 SetDrawState 各一次，MultiDraw 按 batch element 逐次计算。TLAS 实例更新最多一次内部绑定。手动注册直接写入持久槽位，无需预留更新命令。Sets、Push Descriptor 和直接地址映射无需为参数 UBO 预留 Heap 描述符。Heap 的临时表页仍需独立预留。
 2. allocator 在候选 free list 中按绑定顺序做 first-fit。每次绑定保持连续，同一命令的相邻区间合并；整个批次可以利用多个空洞。
 3. 只有各个 lease 占用区间的末端向 `max(descriptor alignment, nonCoherentAtomSize)` 取整。一个 lease 内的命令可以共享 atom，但不同 lease 不共享。临时预留不再逐 block 向 64 KiB 取整。
 4. CPU 元数据和 GPU 区间全部准备成功后，一次提交 allocator 状态变更。空间不足或准备时 CPU 分配失败不会留下部分 GPU 预留。

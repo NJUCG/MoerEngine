@@ -24,7 +24,9 @@ namespace Moer {
 
 struct SkyboxPassParam {
     float3   exposure_factor;
+    float    exposure_padding;
     float3   camera_pos;
+    float    camera_padding;
     float4x4 clip2world;
 };
 

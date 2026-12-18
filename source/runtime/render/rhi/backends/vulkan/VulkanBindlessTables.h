@@ -2,8 +2,13 @@
 
 #include "VulkanDescriptor.h"
 #include "rhi/DirectBindless.h"
+#include "rhi/ShaderResourceIndex.h"
 
 namespace Moer::Render {
+
+constexpr bool IsBindlessSet(uint32 set) {
+    return set >= first_resource_table && set <= last_resource_table;
+}
 
 struct VulkanDescriptorTable {
     VkDescriptorSet set         = VK_NULL_HANDLE;
@@ -46,5 +51,9 @@ private:
     VulkanDescriptorBufferLease lease;
     std::array<Table, 3>        tables;
 };
+
+constexpr bool IsPagedBindlessSet(uint32 set) {
+    return IsBindlessSet(set) && set > VulkanBindlessTables::samplers;
+}
 
 } // namespace Moer::Render

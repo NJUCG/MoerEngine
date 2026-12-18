@@ -16,8 +16,8 @@ namespace Moer::Render {
 namespace {
 
 constexpr uint32 k_shader_cache_magic          = 0x4D534443; // "MSDC"
-// Version 14 removes the Vulkan index-table address from shader reflection.
-constexpr uint32 k_shader_cache_format_version = 14;
+// Version 15 combines Vulkan constants and resource indices in one uniform block.
+constexpr uint32 k_shader_cache_format_version = 15;
 
 std::string GetCacheFileName(RenderDevice& device) {
     return std::string(ToString(device.GetShaderPlatform())) + ".sdc";

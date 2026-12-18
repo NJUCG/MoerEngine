@@ -1,2 +1,2 @@
-#define TEST_LARGE_CONSTANTS 1
+#define TEST_REORDERED 1
 #include "DescriptorBackend.hlsl"

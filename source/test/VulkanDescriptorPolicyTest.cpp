@@ -34,11 +34,13 @@ int main() {
         // An unavailable explicit request must not silently select another supported backend.
         require(rejects_request({}, Mode::Heap));
 
-        for (auto mode : {Mode::Sets, Mode::Heap}) {
-            require(SelectVulkanPipelineDescriptorMode(mode, true) == Mode::Sets);
-            require(SelectVulkanPipelineDescriptorMode(mode, false) == mode);
-        }
-        std::cout << "[PASS] descriptor capability and pipeline fallback contracts\n";
+        const VulkanDescriptorCapabilities push{.push = true, .max_push_descriptors = 1};
+        require(UseVulkanPushDescriptor(Mode::Sets, push, 16));
+        require(!UseVulkanPushDescriptor(Mode::Heap, push, 16));
+        require(!UseVulkanPushDescriptor(Mode::Sets, push, 0));
+        require(!UseVulkanPushDescriptor(Mode::Sets, {.push = true}, 16));
+        require(!UseVulkanPushDescriptor(Mode::Sets, {.max_push_descriptors = 1}, 16));
+        std::cout << "[PASS] descriptor capability and parameter UBO push contracts\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

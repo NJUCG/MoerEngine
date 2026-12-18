@@ -811,7 +811,45 @@ void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMa
             );
         }
 
+        const auto record_constant = [&](const std::string& argument_name,
+                                         uint32             offset,
+                                         uint32             size,
+                                         bool               active) {
+            ReflectParamInfo::Constant constant{};
+            constant.size = constant.padded_size = size;
+            constant.offset = offset;
+            constant.custom_flag.active = active;
+            if (!reflect_map
+                     .try_emplace(
+                         argument_name,
+                         ReflectParamInfo{ReflectParamInfo::SpirvParameterReflection{stage_bits, constant}
+                         }
+                     )
+                     .second) {
+                throw std::invalid_argument("Duplicate reflected shader parameter: " + argument_name);
+            }
+        };
         for (auto& resource : resources.uniform_buffers) {
+            if (comp.get_name(resource.id) == ShaderParametersInfoMap::packed_block_name) {
+                const auto& type = comp.get_type(resource.base_type_id);
+                for (const auto& range : comp.get_active_buffer_ranges(resource.id)) {
+                    const auto member = comp.get_member_name(type.self, range.index);
+                    const auto offset = comp.type_struct_member_offset(type, range.index);
+                    if (member.starts_with(Moer::Render::resource_index_prefix)) {
+                        RecordResourceIndex(_param_map, member, offset);
+                    } else if (member == ReflectParamInfo::constants_name) {
+                        const auto& constants = comp.get_type(type.member_types[range.index]);
+                        for (uint32 i = 0; i < constants.member_types.size(); ++i) {
+                            record_constant(comp.get_member_name(constants.self, i),
+                                            offset + comp.type_struct_member_offset(constants, i),
+                                            static_cast<uint32>(comp.get_declared_struct_member_size(constants, i)), true);
+                        }
+                    } else {
+                        record_constant(member, offset,
+                                        static_cast<uint32>(comp.get_declared_struct_member_size(type, range.index)), true);
+                    }
+                }
+            }
             if (!_param_map.resource_indices.empty() &&
                 comp.get_name(resource.id) == ShaderParametersInfoMap::index_block_name) {
                 const auto& type = comp.get_type(resource.base_type_id);
@@ -824,24 +862,6 @@ void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMa
 
         for (auto& resource : resources.push_constant_buffers) {
             GET_RESOURCE_DEFAULT_INFOS(resource);
-            const auto record_constant = [&](const std::string& argument_name,
-                                             uint32             offset,
-                                             uint32             size,
-                                             bool               active) {
-                ReflectParamInfo::Constant constant{};
-                constant.size = constant.padded_size = size;
-                constant.offset = offset;
-                constant.custom_flag.active = active;
-                if (!reflect_map
-                         .try_emplace(
-                             argument_name,
-                             ReflectParamInfo{ReflectParamInfo::SpirvParameterReflection{stage_bits, constant}
-                             }
-                         )
-                         .second) {
-                    throw std::invalid_argument("Duplicate reflected shader parameter: " + argument_name);
-                }
-            };
             if (name == ReflectParamInfo::constants_name) {
                 const auto ranges = comp.get_active_buffer_ranges(resource.id);
                 for (uint32 member = 0; member < type.member_types.size(); ++member) {

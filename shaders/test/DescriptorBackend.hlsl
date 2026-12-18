@@ -1,7 +1,7 @@
 #include "core/common/Bindless.hlsl"
 DECLARE_BINDLESS_RESOURCES()
 #ifdef TEST_LARGE_CONSTANTS
-struct DescriptorPadding { uint4 values[14]; };
+struct DescriptorPadding { uint4 values[16]; };
 #define TEST_CONSTANTS(X) X(uint2, index) X(uint, iteration) X(DescriptorPadding, padding)
 #else
 #define TEST_CONSTANTS(X) X(uint2, index) X(uint, iteration)
@@ -9,17 +9,20 @@ struct DescriptorPadding { uint4 values[14]; };
 DEFINE_SHADER_CONSTANTS(TEST_CONSTANTS)
 
 struct TestParameters { uint4 value; };
-#ifdef TEST_SEPARATE_UNIFORM_SET
-// Only the UB is live in set 1 for BindlessMain; gaps must not disqualify it.
-[[vk::binding(2, 1)]] ConstantBuffer<TestParameters> parameters;
-#else
-[[vk::binding(0, 0)]] ConstantBuffer<TestParameters> parameters;
+#ifdef TEST_REORDERED
+Texture2D<float> depth_source;
+Buffer<uint> typed_source;
 #endif
-// Binding 2 must retain its shader number even when binding 1 is absent.
-[[vk::binding(2, 0)]] RWStructuredBuffer<uint> result;
-[[vk::binding(0, 2)]] Buffer<uint> sources[40];
-[[vk::binding(0, 3)]] Buffer<uint> typed_source;
-[[vk::binding(0, 4)]] Texture2D<float> depth_source;
+#ifdef TEST_EXPLICIT_SET
+[[vk::binding(2, TEST_EXPLICIT_SET)]]
+#endif
+ConstantBuffer<TestParameters> parameters;
+RWStructuredBuffer<uint> result;
+Buffer<uint> sources[40];
+#ifndef TEST_REORDERED
+Buffer<uint> typed_source;
+Texture2D<float> depth_source;
+#endif
 
 [numthreads(1, 1, 1)]
 void BoundMain() {
@@ -32,7 +35,7 @@ void BindlessMain() {
         ArrayBuffer(moer_constants.index.x).Load<uint>(0) +
         uint(TextureHandle(moer_constants.index.y).SampleLevel<float4>(float2(0.5, 0.5), 0).x * 255.0 + 0.5);
 #ifdef TEST_LARGE_CONSTANTS
-    result[moer_constants.iteration % 192] += moer_constants.padding.values[13].x;
+    result[moer_constants.iteration % 192] += moer_constants.padding.values[15].x;
 #endif
 }
 

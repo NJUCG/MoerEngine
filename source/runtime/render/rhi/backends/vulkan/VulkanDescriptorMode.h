@@ -36,16 +36,13 @@ constexpr VulkanDescriptorMode ResolveVulkanDescriptorMode(
     return caps.heap ? VulkanDescriptorMode::Heap : VulkanDescriptorMode::Sets;
 }
 
-// Select a candidate from the shader interface; check heap push-data capacity
-// before assigning offsets or building native heap mappings.
-constexpr VulkanDescriptorMode SelectVulkanPipelineDescriptorMode(
-    VulkanDescriptorMode preferred,
-    bool                 requires_sets
+// Only the single parameter UBO can be pushed. The resource tables stay bound.
+constexpr bool UseVulkanPushDescriptor(
+    VulkanDescriptorMode                mode,
+    const VulkanDescriptorCapabilities& caps,
+    uint32                              parameter_size
 ) {
-    if (requires_sets) {
-        return VulkanDescriptorMode::Sets;
-    }
-    return preferred;
+    return mode == VulkanDescriptorMode::Sets && parameter_size != 0 && caps.push && caps.max_push_descriptors != 0;
 }
 
 constexpr const char* VulkanDescriptorModeName(VulkanDescriptorMode mode) {
