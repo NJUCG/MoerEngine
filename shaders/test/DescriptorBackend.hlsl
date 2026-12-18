@@ -15,7 +15,7 @@ struct TestParameters { uint4 value; };
 #else
 [[vk::binding(0, 0)]] ConstantBuffer<TestParameters> parameters;
 #endif
-// A gap in binding numbers exercises empty layout entries.
+// Binding 2 must retain its shader number even when binding 1 is absent.
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> result;
 [[vk::binding(0, 2)]] Buffer<uint> sources[40];
 [[vk::binding(0, 3)]] Buffer<uint> typed_source;

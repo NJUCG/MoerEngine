@@ -6,6 +6,12 @@ Pass 只声明 shader 参数并传入资源。set、binding、数组下标仍然
 
 GPU 执行晚于 CPU 录制。每次 draw/dispatch 使用的描述符、索引参数和资源都必须活到使用结束；分配方式改变不能取消这条约束。传统 sets 把描述符存储交给驱动，buffer/heap 把字节存储交给引擎，完成条件仍由已有提交系统提供。
 
+## 从反射到绑定
+
+`VulkanPipelineReflection` 按 set 和 binding 编号合并各个 shader 阶段的声明。`VulkanSetLayout::kind` 区分普通 set、push descriptor set 和索引表。每个 set 的 `VulkanBindingInfo` 按 binding 编号排序，允许跳号。`reflection` 保存描述符类型、数量、编号和阶段可见性。普通和 push 两类 set 用 `source` 区分 C++ 参数与自动生成的索引块，`source_index` 从各自的数组取值。索引表独占一个 set 的 binding 0，录制时直接绑定整张表。
+
+`VulkanPipelineState` 接管这份布局，按后端补上存储偏移。Heap 和 Buffer 写入普通描述符时，地址为本次分配的起点加上 set 的 `draw_byte_offset` 和 binding 的 `set_byte_offset`。普通 set 的大小仅在创建时累加到整次分配的大小。索引表从设备共享表或提交预留的页面取得起点，临时表按 `table_page_bytes` 预留空间。每次调用传入的实际资源由命令持有。
+
 ## 设备能力与 pipeline 策略
 
 设备默认依次选择 `VK_EXT_descriptor_heap`、`VK_EXT_descriptor_buffer`、传统 descriptor sets。Heap 的 binding-mapping 路径还要求启用 maintenance5；本实现不要求 shader 改成 untyped pointers。Push descriptors 是独立能力，不再是 descriptor buffer 可用的前提。
@@ -20,13 +26,15 @@ Push descriptors 的覆盖入口只允许禁用。`ReadPushDescriptorDisableOver
 | 设备选择 buffer，且 pipeline 没有回退限制 | Descriptor buffers + set offsets；支持 bufferless push descriptors 时，可以把一个纯 UB 的普通 set 改为 push descriptors |
 | 设备选择 sets、pipeline 使用当前实现需回退的 input attachment，或 heap 的完整 push data 超限 | 传统 sets；满足条件的一个纯 UB 普通 set 使用 push descriptors，其余从 descriptor pool 分配，bindless 表使用持久化数组 sets |
 
-普通参数和 bindless 参数都默认使用设备选定的后端，仅因具体限制回退。是否存在 bindless 表决定参数的布局和访问方式，不决定描述符存储后端。未将“普通参数可能更适合 push descriptors”固化为 Sets 偏好；这需要针对实际工作负载的性能证据。Heap 的容量检查使用完整映射计算出的 push data 大小，包含追加的表偏移、地址及对齐。
+普通参数和 bindless 参数都默认使用设备选定的后端，仅因具体限制回退。是否存在 bindless 表决定参数的布局和访问方式，不决定描述符存储后端。未将“普通参数可能更适合 push descriptors”固化为 Sets 偏好；这需要针对实际工作负载的性能证据。
+
+Heap 先从用户常量声明范围的末尾开始，按对齐要求计算各 set 的基址、采样器索引和直接传入的缓冲区地址占用的 push data。容量足够时，`LayoutHeapPushData` 按同一套规则写入 `heap_base_push_offset` 和可选的 `heap_value_push_offset`，再创建原生映射。超限时布局保留反射结果，无需清理 Heap 偏移。
 
 Heap 超限后直接回退 Sets。设备仅为选定的现代后端准备描述符编码和存储，同时保留传统 Sets 的兼容路径；支持 Buffer 扩展并不代表 Heap 设备已经准备了 Buffer 表示。当前不采用 `Heap → Buffer → Sets` 的逐级回退，避免为少数受限 pipeline 再维护一套描述符存储和更新。
 
 Push descriptors 只负责少量显式 UB 绑定的临时描述符存储，将这部分分配和回收交给命令缓冲区及驱动；UB 数据的上传、资源存活和 GPU 使用结束仍由已有资源与提交机制保证。这是引擎的用途约束，不是 Vulkan 只支持推送 UB，也不以 UB 是否持久化作为条件。
 
-`SelectPushUniformBufferSet` 在创建 pipeline 时检查反射结果：只有非 bindless、所有非空 binding 均为 `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER` 的 set 才是候选。反射补齐 binding 编号产生的零数量占位不参与判断。候选中选择 UB 描述符数最多且不超过 `maxPushDescriptors` 的一个；数量相同时选择较小的 set 编号。Vulkan 限制一个 pipeline layout 至多有一个 push descriptor set。
+`SelectPushUniformBufferSet` 只考虑所有非空 binding 均为 `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER` 的普通 set。它从不超过 `maxPushDescriptors` 的候选中选择 UB 描述符最多的一个，数量相同时选择较小的 set 编号。Vulkan 限制一个 pipeline layout 至多有一个 push descriptor set。
 
 包含 SSBO、纹理、sampler 等资源的混合 set 整体沿用所选后端的普通存储，不为启用 push 拆分或重映射 shader 接口。关闭或不支持 push 时，UB 同样使用这条已有路径；Buffer 的 lease 和 Sets 的 command context 继续保证描述符活到 GPU 使用结束。该策略不改变 pipeline 的后端选择，也不改变 Heap 的 push data 映射。
 
@@ -40,7 +48,7 @@ Push descriptors 直接更新一个传统 set 的绑定状态；push data 提供
 
 | 对象 | 状态含义与回收条件 |
 |---|---|
-| `VulkanPipelineState` | 不可变的后端选择、原生布局或 heap mappings、参数位置；随 pipeline 释放 |
+| `VulkanPipelineState` | 持有后端选择、原生布局和录制所需的绑定信息。Heap 的原生映射数组仅用于创建管线 |
 | `VulkanDescriptorHeap` | 设备级描述符编码缓存及所选后端的 GPU 存储；sets 模式不创建描述符字节存储 |
 | 提交的 descriptor lease | 普通参数的不可变字节区间；录制合流后 flush，GPU 完成或全部录制被丢弃后回收 |
 | `VulkanCommandList` | 传统临时 descriptor pools 和 texel buffer views；已有 command context 完成并允许重新 Begin 时释放 |

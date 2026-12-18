@@ -25,8 +25,10 @@ struct VulkanShaderArguments {
     using Table = VulkanDescriptorTable;
     ResourceTables<Table> tables{};
 
-    const TArg& operator[](uint32 index) const {
-        return index < first_index_block ? original[index] : index_blocks.at(index - first_index_block);
+    const TArg& Get(const VulkanBindingInfo& binding) const {
+        return binding.source == VulkanBindingInfo::Source::IndexBlock ?
+                   index_blocks.at(binding.source_index) :
+                   original[binding.source_index];
     }
     Table& GetTable(uint32 set) {
         return tables.at(set - first_resource_table);
@@ -55,7 +57,7 @@ private:
     };
     Table& GetTable(VulkanDescriptorMode mode, uint32 set);
 
-    uint32 Insert(const VulkanDescriptorSetBinding& binding, Table& table, const IndexedShaderArgument& index, const TArg& argument);
+    uint32 Insert(const VulkanBindingInfo& binding, Table& table, const IndexedShaderArgument& index, const TArg& argument);
 
     VulkanDevice& device;
     Array<DirectDescriptorRef> shared_descriptors;

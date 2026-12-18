@@ -195,16 +195,16 @@ void WriteViewDescriptors(
 }
 
 void WriteResourceBindingDescriptors(
-    VulkanDescriptorHeap&        heap,
-    const VulkanResourceBinding& binding,
-    const TArg&                  argument,
-    VkFormat                     buffer_format,
-    uint64                       binding_byte_offset
+    VulkanDescriptorHeap&    heap,
+    const VulkanBindingInfo& binding,
+    const TArg&              argument,
+    VkFormat                 buffer_format,
+    uint64                   binding_byte_offset
 ) {
-    const VkDescriptorType descriptor_type = binding.descriptor_type;
+    const VkDescriptorType descriptor_type = binding.reflection.descriptorType;
     switch (descriptor_type) {
         case VK_DESCRIPTOR_TYPE_SAMPLER: {
-            if (binding.descriptor_count != 1) {
+            if (binding.reflection.descriptorCount != 1) {
                 throw std::runtime_error("sampler descriptor arrays are not supported by ArrayArguments");
             }
             heap.CopyDescriptorToBuffer(
@@ -217,7 +217,7 @@ void WriteResourceBindingDescriptors(
             const bool is_storage = descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             WriteViewDescriptors<TextureView>(
                 argument,
-                binding.descriptor_count,
+                binding.reflection.descriptorCount,
                 heap.GetDescriptorSize(descriptor_type),
                 binding_byte_offset,
                 is_storage ? "storage-image" : "sampled-image",
@@ -237,7 +237,7 @@ void WriteResourceBindingDescriptors(
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
             WriteViewDescriptors<BufferView>(
                 argument,
-                binding.descriptor_count,
+                binding.reflection.descriptorCount,
                 heap.GetDescriptorSize(descriptor_type),
                 binding_byte_offset,
                 "buffer",
@@ -250,7 +250,7 @@ void WriteResourceBindingDescriptors(
             break;
         }
         case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR: {
-            if (binding.descriptor_count != 1) {
+            if (binding.reflection.descriptorCount != 1) {
                 throw std::runtime_error(
                     "acceleration-structure descriptor arrays are not supported by ArrayArguments"
                 );
@@ -271,40 +271,38 @@ void WriteResourceBindingDescriptors(
 }
 
 void WriteResourceSetDescriptors(
-    VulkanDescriptorHeap&            heap,
-    const VulkanPipelineState&       pipeline,
-    const VulkanResourceSetBindings& resource_bindings,
-    const VulkanShaderArguments&            arguments,
-    uint64                           set_byte_offset
+    VulkanDescriptorHeap&        heap,
+    const VulkanPipelineState&   pipeline,
+    const VulkanSetLayout&       layout,
+    const VulkanShaderArguments& arguments,
+    uint64                       set_base
 ) {
     const uint64 active_argument_bits = pipeline.GetActiveArgumentBits();
-    for (const auto& binding : resource_bindings.bindings) {
-        const uint32 argument_index = binding.argument_index;
-        if (binding.heap_push_offset != UINT32_MAX || !binding.Active(active_argument_bits)) {
+    for (const auto& binding : layout.bindings) {
+        if (binding.heap_value_push_offset || !binding.Active(active_argument_bits)) {
             continue;
         }
-        const bool is_texel = binding.descriptor_type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
-                              binding.descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
-        const VkFormat buffer_format = is_texel ?
-            VulkanEnumTranslator::METoVKFormat(pipeline.GetArgumentInfo(argument_index).texel_format) : VK_FORMAT_UNDEFINED;
+        const bool is_texel = binding.reflection.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
+                              binding.reflection.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+        const VkFormat buffer_format =
+            is_texel ? VulkanEnumTranslator::METoVKFormat(pipeline.GetArgumentInfo(binding.source_index).texel_format) :
+                       VK_FORMAT_UNDEFINED;
         WriteResourceBindingDescriptors(
-            heap, binding, arguments[argument_index], buffer_format, set_byte_offset + binding.byte_offset
+            heap, binding, arguments.Get(binding), buffer_format, set_base + binding.set_byte_offset
         );
     }
 }
 
 void WriteShaderArgumentDescriptors(
-    VulkanDescriptorHeap&                       heap,
-    const VulkanPipelineState&                  pipeline,
-    const VulkanShaderArguments&                       arguments,
-    uint64                                      resource_byte_offset
+    VulkanDescriptorHeap&        heap,
+    const VulkanPipelineState&   pipeline,
+    const VulkanShaderArguments& arguments,
+    uint64                       allocation_offset
 ) {
-    for (const auto& [set_index, set_binding] : pipeline.binding_template->set_bindings) {
-        if (set_binding.push || set_binding.IsIndexed())
+    for (const auto& [set_index, layout] : pipeline.GetSetLayouts()) {
+        if (layout.kind != VulkanSetKind::Ordinary)
             continue;
-        WriteResourceSetDescriptors(
-            heap, pipeline, set_binding.resource_bindings, arguments, resource_byte_offset + set_binding.byte_offset
-        );
+        WriteResourceSetDescriptors(heap, pipeline, layout, arguments, allocation_offset + layout.draw_byte_offset);
     }
 }
 
@@ -337,15 +335,14 @@ void VulkanCommandList::BindShaderArguments(
     const ArrayArguments& original
 ) {
     auto* pipeline = static_cast<VulkanPipelineState*>(pipeline_handle.GetState());
-    assert(pipeline && pipeline->binding_template != nullptr && "Pipeline state has no bind template!");
-    const VulkanPipelineBindingTemplate& binding_template = *pipeline->binding_template;
+    assert(pipeline);
     VulkanDescriptorHeap&                descriptor_heap = command_pool.GetDevice().GetGlobalDescriptorHeap();
 
     VulkanShaderArguments arguments{original};
     auto& tables = command_pool.GetDevice().GetBindlessTables();
     for (uint32 set = VulkanBindlessTables::buffers; set <= VulkanBindlessTables::samplers; ++set)
         arguments.GetTable(set) = tables.Get(set);
-    if (!binding_template.index_blocks.empty()) {
+    if (!pipeline->GetIndexBlocks().empty()) {
         if (!descriptor_recording_plan || !descriptor_recording_plan->automatic)
             throw std::logic_error("Automatic descriptor tables were not reserved");
         descriptor_recording_plan->automatic->Bind(*pipeline, arguments, context.GetTemporaryBufferAllocator());
@@ -353,11 +350,11 @@ void VulkanCommandList::BindShaderArguments(
 
     if (pipeline->GetDescriptorMode() == VulkanDescriptorMode::Sets) {
         BindPipelineDescriptorSets(*pipeline, arguments);
-        PushShaderConstants(command_buffer, binding_template.push_constants_info, arguments.constants);
+        PushShaderConstants(command_buffer, pipeline->GetPushConstantsInfo(), arguments.constants);
         return;
     }
     const std::optional<uint64> allocation_offset = descriptor_cursor.Allocate(
-        binding_template.resource_descriptor_allocation_size
+        pipeline->GetResourceDescriptorSize()
     );
     if (!allocation_offset.has_value()) {
         throw std::logic_error(
@@ -370,10 +367,10 @@ void VulkanCommandList::BindShaderArguments(
         BindHeapDescriptors(*pipeline, arguments, *allocation_offset);
         return;
     }
-    if (binding_template.descriptor_buffer)
-        vkCmdBindDescriptorBuffersEXT(command_buffer, 1, &*binding_template.descriptor_buffer);
+    if (const auto& buffer = pipeline->GetDescriptorBuffer())
+        vkCmdBindDescriptorBuffersEXT(command_buffer, 1, &*buffer);
     BindPipelineDescriptorSets(*pipeline, arguments, *allocation_offset);
-    PushShaderConstants(command_buffer, binding_template.push_constants_info, arguments.constants);
+    PushShaderConstants(command_buffer, pipeline->GetPushConstantsInfo(), arguments.constants);
 }
 
 // Vertex input and dynamic state.

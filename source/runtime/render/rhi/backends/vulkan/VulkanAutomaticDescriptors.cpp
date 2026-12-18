@@ -25,28 +25,28 @@ bool VulkanAutomaticDescriptors::Reserve(
     const VulkanDescriptorBufferLease& lease
 ) {
     const auto mode = pipeline.GetDescriptorMode();
-    for (const auto& [set, binding] : pipeline.binding_template->set_bindings) {
-        if (!binding.IsIndexed() || set <= VulkanBindlessTables::samplers)
+    for (const auto& [set, layout] : pipeline.GetSetLayouts()) {
+        if (layout.kind != VulkanSetKind::Indexed || set <= VulkanBindlessTables::samplers)
             continue;
         auto& table = GetTable(mode, set);
         // Prepare and replay visit the commands in submission order. Count every
         // argument as a new slot. Reusing a view can only delay a page change.
-        if (binding.indexed_argument_count > descriptor_page_capacity)
+        if (layout.indexed_argument_count > descriptor_page_capacity)
             return false;
-        if (binding.indexed_argument_count <= table.remaining) {
-            table.remaining -= binding.indexed_argument_count;
+        if (layout.indexed_argument_count <= table.remaining) {
+            table.remaining -= layout.indexed_argument_count;
             continue;
         }
-        table.remaining = descriptor_page_capacity - binding.indexed_argument_count;
+        table.remaining = descriptor_page_capacity - layout.indexed_argument_count;
         auto& page = table.pages.emplace_back();
         if (mode != VulkanDescriptorMode::Sets) {
-            const auto offset = device.GetGlobalDescriptorHeap().ReserveDescriptorRange(lease, binding.table_size);
+            const auto offset = device.GetGlobalDescriptorHeap().ReserveDescriptorRange(lease, layout.table_page_bytes);
             if (!offset)
                 return false;
             page.byte_offset = *offset;
             continue;
         }
-        VkDescriptorPoolSize       size{binding.indexed_type, descriptor_page_capacity};
+        VkDescriptorPoolSize       size{layout.IndexedBinding().reflection.descriptorType, descriptor_page_capacity};
         VkDescriptorPoolCreateInfo create{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         create.flags         = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         create.maxSets       = 1;
@@ -55,11 +55,11 @@ bool VulkanAutomaticDescriptors::Reserve(
         auto& pool           = pools.emplace_back();
         if (vkCreateDescriptorPool(device.GetDevice(), &create, nullptr, &pool) != VK_SUCCESS)
             return false;
-        auto                        layout = pipeline.GetDescriptorSetLayout(set);
+        const auto                  native_layout = pipeline.GetDescriptorSetLayout(set);
         VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         allocate.descriptorPool     = pool;
         allocate.descriptorSetCount = 1;
-        allocate.pSetLayouts        = &layout;
+        allocate.pSetLayouts        = &native_layout;
         if (vkAllocateDescriptorSets(device.GetDevice(), &allocate, &page.set) != VK_SUCCESS)
             return false;
     }
@@ -67,12 +67,12 @@ bool VulkanAutomaticDescriptors::Reserve(
 }
 
 uint32 VulkanAutomaticDescriptors::Insert(
-    const VulkanDescriptorSetBinding& binding,
-    Table&                            table,
-    const IndexedShaderArgument&      index,
-    const TArg&                       argument
+    const VulkanBindingInfo&     binding,
+    Table&                       table,
+    const IndexedShaderArgument& index,
+    const TArg&                  argument
 ) {
-    const auto type = binding.indexed_type;
+    const auto type = binding.reflection.descriptorType;
     if (type == VK_DESCRIPTOR_TYPE_SAMPLER)
         return device.GetSamplerIndex(std::get<Sampler>(argument));
     const auto arg_type = ResourceInfo(index.kind).argument;
@@ -114,7 +114,7 @@ uint32 VulkanAutomaticDescriptors::Insert(
                     throw std::invalid_argument("Invalid automatic Vulkan descriptor");
             }
         }();
-        heap.CopyDescriptorToBuffer(descriptor, page.byte_offset + binding.table_binding_offset + uint64(slot) * heap.GetDescriptorSize(type));
+        heap.CopyDescriptorToBuffer(descriptor, page.byte_offset + binding.set_byte_offset + uint64(slot) * heap.GetDescriptorSize(type));
         return slot;
     }
 
@@ -163,12 +163,11 @@ void VulkanAutomaticDescriptors::Bind(
     VulkanTemporaryBufferAllocator& uploads
 ) {
     const auto  mode     = pipeline.GetDescriptorMode();
-    const auto& bindings = *pipeline.binding_template;
-    for (const auto& [set, binding] : bindings.set_bindings) {
-        if (!binding.IsIndexed() || set <= VulkanBindlessTables::samplers)
+    for (const auto& [set, layout] : pipeline.GetSetLayouts()) {
+        if (layout.kind != VulkanSetKind::Indexed || set <= VulkanBindlessTables::samplers)
             continue;
         auto& table = GetTable(mode, set);
-        if (table.views.size() + binding.indexed_argument_count > descriptor_page_capacity) {
+        if (table.views.size() + layout.indexed_argument_count > descriptor_page_capacity) {
             ++table.current_page;
             table.views.clear();
         }
@@ -176,14 +175,15 @@ void VulkanAutomaticDescriptors::Bind(
             arguments.GetTable(set) = table.pages.at(table.current_page);
     }
 
-    for (const auto& block : bindings.index_blocks) {
+    for (const auto& block : pipeline.GetIndexBlocks()) {
         Array<uint32> data;
         for (const auto& index : block) {
             const auto   set  = ResourceInfo(index.kind).set;
             const uint32 word = index.byte_offset / sizeof(uint32);
             if (data.size() <= word)
                 data.resize(word + 1);
-            data[word] = Insert(bindings.set_bindings.at(set), GetTable(mode, set), index, arguments.original.args.at(index.argument));
+            const auto& binding = pipeline.GetSetLayouts().at(set).IndexedBinding();
+            data[word]          = Insert(binding, GetTable(mode, set), index, arguments.original.args.at(index.argument));
         }
         const auto bytes     = Moer::AlignUp<uint64>(data.size() * sizeof(uint32), 16);
         const auto alignment = device.GetCoreProperties().core_1_0.limits.minUniformBufferOffsetAlignment;

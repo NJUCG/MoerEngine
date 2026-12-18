@@ -73,7 +73,7 @@ written-ranges 也受分配粒度影响：单 lease 的相邻范围可合并为 
 
 如果继续采用 VMA，值得验证的边界是：按现有录制任务的真实需求申请一段空间，在该段内仅使用游标，完成后按原提交生命周期回收。只有先确定该任务需要多少 descriptor 字节，才能同时减少全局调用次数和固定大块预留浪费；若仍按固定 64 KiB 粗分配，这次两个容量反例不会因此自动消失。
 
-当前每次绑定的字节数来自 `binding_template.resource_descriptor_allocation_size`，但这不等于现有调度器已经提供了整个任务的精确总量。是否可以在现有命令遍历阶段顺带求和、串行路径和 fallback 如何保持一致，是下一步需要核实的具体条件。不能为了规避本实验的开销，未经验证再引入第二套生命周期、任务调度或失败重试状态。
+实验中每次绑定所需的字节数由管线布局决定。现在可通过 `VulkanPipelineState::GetResourceDescriptorSize()` 读取该值。整个任务如何汇总和预留空间，见[提交预留与录制游标](VULKAN_DESCRIPTOR_RESERVATION.md)。
 
 当前决策是保留这个可复现实验，不将逐 bind 的 VMA 候选替换进生产代码。
 

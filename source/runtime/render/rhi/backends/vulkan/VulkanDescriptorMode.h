@@ -43,7 +43,7 @@ constexpr VulkanDescriptorMode ResolveVulkanDescriptorMode(
 }
 
 // Select a candidate from the shader interface; check heap push-data capacity
-// after constructing the complete heap mapping.
+// before assigning offsets or building native heap mappings.
 constexpr VulkanDescriptorMode SelectVulkanPipelineDescriptorMode(
     VulkanDescriptorMode preferred,
     bool                 requires_sets

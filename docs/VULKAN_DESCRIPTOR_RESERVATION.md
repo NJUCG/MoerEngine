@@ -2,7 +2,7 @@
 
 ## 从约束推导边界
 
-GPU 按描述符表的基址和偏移访问数据，存储必须满足对应布局和对齐要求。当前 binding template 把一次 bind 的资源描述符打包为一个表，通过统一基址加 set/资源偏移寻址，因此本实现以一次 bind 为最小连续分配单位；把多个 set 合并分配是当前实现的组织选择，并非 Vulkan 要求整个 bind 的所有 set 相邻。不同 bind 的表不必相邻。
+GPU 按描述符表的基址和偏移访问数据，存储必须满足对应布局和对齐要求。当前实现将一次 bind 的普通资源描述符连续分配，通过统一基址加上 `VulkanSetLayout::draw_byte_offset` 和 `VulkanBindingInfo::set_byte_offset` 寻址。多个 set 共享一次分配是引擎的组织选择。不同 bind 的表不必相邻。
 
 描述符一旦被录制的命令引用，必须保留到该命令不再可能执行，或其 GPU 执行完成。对于非 coherent 内存，flush 的边界还必须避免触及其他仍在写入的提交所拥有的 memory atom。
 
@@ -25,7 +25,7 @@ GPU 按描述符表的基址和偏移访问数据，存储必须满足对应布�
 
 ## 预留与录制
 
-1. 提交进入 preprocessing 和 native command recording 之前，读取 pipeline 已生成的 binding template，收集各次 bind 的资源表大小。Dispatch 和 SetDrawState 各一次，MultiDraw 按 batch element 逐次计算。TLAS 实例更新最多一次内部绑定。手动注册直接写入持久槽位，无需预留更新命令。Sets、push descriptors、直接地址路径没有临时描述符字节需求时不占空间。
+1. 提交进入 preprocessing 和 native command recording 之前，通过 `VulkanPipelineState::GetResourceDescriptorSize()` 收集各次 bind 的普通资源表大小。Dispatch 和 SetDrawState 各一次，MultiDraw 按 batch element 逐次计算。TLAS 实例更新最多一次内部绑定。手动注册直接写入持久槽位，无需预留更新命令。Sets、push descriptors、直接地址路径没有临时描述符字节需求时不占空间。
 2. allocator 在候选 free list 中按绑定顺序做 first-fit。每次绑定保持连续，同一命令的相邻区间合并；整个批次可以利用多个空洞。
 3. 只有各个 lease 占用区间的末端向 `max(descriptor alignment, nonCoherentAtomSize)` 取整。一个 lease 内的命令可以共享 atom，但不同 lease 不共享。临时预留不再逐 block 向 64 KiB 取整。
 4. CPU 元数据和 GPU 区间全部准备成功后，一次提交 allocator 状态变更。空间不足或准备时 CPU 分配失败不会留下部分 GPU 预留。

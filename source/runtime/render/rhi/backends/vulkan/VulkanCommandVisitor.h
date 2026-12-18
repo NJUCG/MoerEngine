@@ -63,14 +63,14 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
         std::vector<uint64>   binds;
         auto                  add = [&](const PipelineHandle& pipeline, size_t count = 1) {
             const auto* state = static_cast<const VulkanPipelineState*>(pipeline.GetState());
-            if (!state->binding_template->index_blocks.empty()) {
+            if (!state->GetIndexBlocks().empty()) {
                 if (!plan->automatic)
                     plan->automatic = std::make_shared<VulkanAutomaticDescriptors>(device);
                 for (size_t i = 0; reserved && i < count; ++i)
                     reserved = plan->automatic->Reserve(*state, lease);
             }
             if (state->GetDescriptorMode() != VulkanDescriptorMode::Sets) {
-                const uint64 size = state->binding_template->resource_descriptor_allocation_size;
+                const uint64 size = state->GetResourceDescriptorSize();
                 if (size != 0) {
                     binds.insert(binds.end(), count, size);
                 }

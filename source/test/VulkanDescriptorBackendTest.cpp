@@ -90,7 +90,7 @@ void CheckIndexedTlasReadback() {
     const auto* state = static_cast<VulkanPipelineState*>(pipeline.handle.GetState());
     if (!state || state->GetDescriptorMode() != native.GetDescriptorMode())
         throw std::runtime_error("Unexpected TLAS descriptor mode");
-    const auto& bindings = state->binding_template->set_bindings;
+    const auto& bindings = state->GetSetLayouts();
     const auto table = bindings.find(8);
     if (Testing::AutomaticBindingEnabled() ?
             (table == bindings.end() || table->second.indexed_argument_count != 2) :
@@ -188,15 +188,15 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         throw std::runtime_error("Eligible ordinary and bindless pipelines must use the device backend");
     const auto find_push_set = [](const VulkanPipelineState& pipeline) {
         std::optional<uint32> pushed_set;
-        for (const auto& [set, binding] : pipeline.binding_template->set_bindings) {
-            if (!binding.push)
+        for (const auto& [set, layout] : pipeline.GetSetLayouts()) {
+            if (layout.kind != VulkanSetKind::PushDescriptor)
                 continue;
             if (pushed_set)
                 throw std::runtime_error("Only one set may use push descriptors");
             pushed_set = set;
-            const auto& resources = binding.resource_bindings;
-            for (const auto& resource : resources.bindings) {
-                if (resource.descriptor_count && resource.descriptor_type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+            for (const auto& binding : layout.bindings) {
+                const auto& reflection = binding.reflection;
+                if (reflection.descriptorCount && reflection.descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
                     throw std::runtime_error("Only uniform buffers may use push descriptors");
             }
         }
@@ -211,11 +211,21 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
     const auto uniform_push_set = find_push_set(*native_uniform_push);
     if (uniform_push_set != (expect_uniform_push ? std::optional<uint32>{1} : std::nullopt))
         throw std::runtime_error("A pure UB set with binding gaps must use push descriptors when supported");
-    if (large_constants && native_device.GetDescriptorMode() == VulkanDescriptorMode::Heap &&
-        native_device.GetDescriptorCapabilities().max_push_data < 272 &&
-        static_cast<VulkanPipelineState*>(fallback.handle.GetState())->GetDescriptorMode() !=
-            VulkanDescriptorMode::Sets)
-        throw std::runtime_error("Heap push-data overflow did not fall back to native descriptor sets");
+    if (large_constants && native_device.GetDescriptorMode() == VulkanDescriptorMode::Heap && caps.max_push_data < 272) {
+        const auto* state = static_cast<VulkanPipelineState*>(fallback.handle.GetState());
+        if (!state || state->GetDescriptorMode() != VulkanDescriptorMode::Sets)
+            throw std::runtime_error("Heap push-data overflow did not fall back to native descriptor sets");
+        if (state->GetResourceDescriptorSize() || state->GetHeapPushSize())
+            throw std::runtime_error("Descriptor set fallback retained heap allocation requirements");
+        for (const auto& [set, layout] : state->GetSetLayouts()) {
+            if (layout.heap_base_push_offset || layout.draw_byte_offset || layout.table_page_bytes)
+                throw std::runtime_error("Descriptor set fallback retained heap set offsets or table storage");
+            for (const auto& binding : layout.bindings) {
+                if (binding.heap_value_push_offset || binding.set_byte_offset)
+                    throw std::runtime_error("Descriptor set fallback retained heap binding offsets");
+            }
+        }
+    }
     constexpr auto usage = EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_SRC |
                            EBufferUsageFlags::TRANSFER_DST;
     auto input = device.CreateBuffer<uint32>("descriptor_input", 1, usage | EBufferUsageFlags::TEXTURE_BUFFER);
@@ -282,7 +292,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     if (test_reservation_pressure && native_bindless->GetDescriptorMode() != VulkanDescriptorMode::Sets &&
-        native_bindless->binding_template->resource_descriptor_allocation_size != 0) {
+        native_bindless->GetResourceDescriptorSize() != 0) {
         auto& heap = native_device.GetGlobalDescriptorHeap();
         auto occupied = heap.CreateDescriptorBufferLease();
         auto release = OnScopeExit([&] { heap.RecycleDescriptorBufferLease(std::move(occupied)); });
