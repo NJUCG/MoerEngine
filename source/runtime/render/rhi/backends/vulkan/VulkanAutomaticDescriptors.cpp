@@ -17,7 +17,7 @@ VulkanAutomaticDescriptors::~VulkanAutomaticDescriptors() {
 }
 
 VulkanAutomaticDescriptors::Table& VulkanAutomaticDescriptors::GetTable(VulkanDescriptorMode mode, uint32 set) {
-    return (mode == VulkanDescriptorMode::Sets ? sets : buffered).at(set - first_resource_table);
+    return (mode == VulkanDescriptorMode::Sets ? sets : heap_tables).at(set - first_resource_table);
 }
 
 bool VulkanAutomaticDescriptors::Reserve(
@@ -39,7 +39,7 @@ bool VulkanAutomaticDescriptors::Reserve(
         }
         table.remaining = descriptor_page_capacity - layout.indexed_argument_count;
         auto& page = table.pages.emplace_back();
-        if (mode != VulkanDescriptorMode::Sets) {
+        if (mode == VulkanDescriptorMode::Heap) {
             const auto offset = device.GetGlobalDescriptorHeap().ReserveDescriptorRange(lease, layout.table_page_bytes);
             if (!offset)
                 return false;
@@ -114,7 +114,7 @@ uint32 VulkanAutomaticDescriptors::Insert(
                     throw std::invalid_argument("Invalid automatic Vulkan descriptor");
             }
         }();
-        heap.CopyDescriptorToBuffer(descriptor, page.byte_offset + binding.set_byte_offset + uint64(slot) * heap.GetDescriptorSize(type));
+        heap.CopyDescriptorToBuffer(descriptor, page.byte_offset + uint64(slot) * heap.GetDescriptorSize(type));
         return slot;
     }
 

@@ -162,29 +162,12 @@ VkDescriptorSet VulkanCommandList::AllocateDescriptorSet(
 
 void VulkanCommandList::BindPipelineDescriptorSets(
     const VulkanPipelineState&   pipeline,
-    const VulkanShaderArguments& arguments,
-    uint64                       allocation_offset
+    const VulkanShaderArguments& arguments
 ) {
     auto& device = command_pool.GetDevice();
     // Bind every set in ascending order, including push UBs. Binding lower sets
     // after higher ones can disturb the latter when pipeline layouts change.
     for (const auto& [set_index, set] : pipeline.GetSetLayouts()) {
-        if (pipeline.GetDescriptorMode() == VulkanDescriptorMode::Buffer && set.kind != VulkanSetKind::PushDescriptor) {
-            const VkDeviceSize byte_offset = set.kind == VulkanSetKind::Indexed ?
-                                                 arguments.GetTable(set_index).byte_offset :
-                                                 allocation_offset + set.draw_byte_offset;
-            constexpr uint32   buffer_index = 0; // All sets share the one bound descriptor buffer.
-            vkCmdSetDescriptorBufferOffsetsEXT(
-                command_buffer,
-                pipeline.GetPipelineBindPoint(),
-                pipeline.GetPipelineLayout(),
-                set_index,
-                1,
-                &buffer_index,
-                &byte_offset
-            );
-            continue;
-        }
         if (set.kind == VulkanSetKind::Indexed) {
             const VkDescriptorSet native_set = arguments.GetTable(set_index).set;
             vkCmdBindDescriptorSets(

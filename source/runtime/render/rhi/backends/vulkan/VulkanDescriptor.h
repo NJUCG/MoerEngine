@@ -20,7 +20,6 @@ class VulkanBuffer;
 class VulkanAccelerationStructure;
 class BufferView;
 struct TextureView;
-struct Sampler;
 
 // Non-owning location in the CPU cache. The resource must outlive every copy.
 struct VulkanCachedDescriptor {
@@ -46,13 +45,7 @@ public:
     VulkanDescriptorHeap(VulkanDescriptorHeap&&)                 = delete;
     VulkanDescriptorHeap& operator=(VulkanDescriptorHeap&&)      = delete;
 
-    // Native descriptor size and GPU storage address.
-    uint32          GetDescriptorSize(VkDescriptorType type) const;
-    VkDeviceAddress GetDescriptorBufferAddress() const;
-
-    VulkanBuffer* GetResourceHeapBuffer() const {
-        return descriptor_buffer.get();
-    }
+    uint32 GetDescriptorSize(VkDescriptorType type) const;
     const VkBindHeapInfoEXT& GetResourceHeapBinding() const {
         return resource_heap_binding;
     }
@@ -75,7 +68,6 @@ public:
     );
     VulkanCachedDescriptor
     GetOrCreateAccelerationStructureDescriptor(VulkanAccelerationStructure* acceleration_structure);
-    VulkanCachedDescriptor GetSamplerDescriptor(Sampler sampler) const;
 
     void FreeBufferDescriptorSlot(uint32 slot_index);
     void FreeImageDescriptorSlot(uint32 slot_index);
@@ -111,10 +103,8 @@ private:
         uint32        next_slot{0};
     };
 
-    void InitializeSamplerDescriptors();
     void CreateNativeHeaps();
-    void CreateDescriptorBuffer();
-    void MapDescriptorBuffer();
+    void MapResourceHeap();
 
     // Call with cache_mutex held; views never escape the descriptor copy.
     std::span<const byte> GetCachedDescriptor(VulkanCachedDescriptor descriptor) const;
@@ -128,14 +118,13 @@ private:
     DescriptorCache         image_cache;
     Array<VkDescriptorType> image_descriptor_types;
     DescriptorCache         acceleration_structure_cache;
-    Array<byte>             sampler_descriptors;
     std::mutex              cache_mutex;
     std::unique_ptr<VulkanBuffer> sampler_heap;
     VkBindHeapInfoEXT             resource_heap_binding{VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT};
     VkBindHeapInfoEXT             sampler_heap_binding{VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT};
 
     // Owned GPU storage; destroyed before the device's VMA allocator.
-    std::unique_ptr<VulkanBuffer> descriptor_buffer;
+    std::unique_ptr<VulkanBuffer> resource_heap;
     uint8*                        mapped_descriptor_data{nullptr};
 
     // Graphics and compute share free storage; completion owns each lease's lifetime.

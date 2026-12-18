@@ -87,7 +87,6 @@ VkResult CreateDevice(VkPhysicalDevice gpu, VkDeviceCreateInfo request, VulkanDe
     // filtering queried support into the exact set of enabled capabilities.
     VkPhysicalDeviceMaintenance5FeaturesKHR              maintenance5{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
     VkPhysicalDeviceDescriptorHeapFeaturesEXT            heap{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT};
-    VkPhysicalDeviceDescriptorBufferFeaturesEXT          buffer{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT};
     VkPhysicalDeviceMemoryPriorityFeaturesEXT            priority{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT};
     VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageable{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR         matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
@@ -107,7 +106,6 @@ VkResult CreateDevice(VkPhysicalDevice gpu, VkDeviceCreateInfo request, VulkanDe
     query_feature(VK_KHR_MAINTENANCE_5_EXTENSION_NAME, maintenance5);
     if (supports(VK_KHR_MAINTENANCE_5_EXTENSION_NAME))
         query_feature(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME, heap);
-    query_feature(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, buffer);
     query_feature(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME, priority);
     query_feature(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME, pageable);
     query_feature(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, matrix);
@@ -138,10 +136,6 @@ VkResult CreateDevice(VkPhysicalDevice gpu, VkDeviceCreateInfo request, VulkanDe
     heap.descriptorHeapCaptureReplay = VK_FALSE;
     caps.has_ext_descriptor_heap   = enable_feature(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME, heap, heap.descriptorHeap && caps.has_khr_maintenance5);
     const bool push_descriptors      = enable_extension(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
-    if (!push_descriptors)
-        buffer.descriptorBufferPushDescriptors = VK_FALSE;
-    caps.has_ext_descriptor_buffer                       = enable_feature(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, buffer, buffer.descriptorBuffer);
-    caps.has_descriptor_buffer_push                      = caps.has_ext_descriptor_buffer && buffer.descriptorBufferPushDescriptors;
     caps.has_memory_priority                             = enable_feature(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME, priority, priority.memoryPriority);
     caps.has_pageable_device_local_memory                = enable_feature(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME, pageable, pageable.pageableDeviceLocalMemory && caps.has_memory_priority);
     caps.has_khr_cooperative_matrix                      = enable_feature(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, matrix, matrix.cooperativeMatrix);
@@ -175,7 +169,6 @@ VkResult CreateDevice(VkPhysicalDevice gpu, VkDeviceCreateInfo request, VulkanDe
     };
     auto& optional = info.optional_properties;
     query_property(optional.descriptor_heap_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT, caps.has_ext_descriptor_heap);
-    query_property(optional.descriptor_buffer_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT, caps.has_ext_descriptor_buffer);
     query_property(optional.push_descriptor_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR, push_descriptors);
     query_property(optional.acceleration_structure_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR, caps.has_khr_acceleration_structure);
     query_property(optional.ray_tracing_pipeline_properties, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR, caps.has_khr_ray_tracing_pipeline);

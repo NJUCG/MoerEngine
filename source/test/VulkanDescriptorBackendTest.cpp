@@ -206,8 +206,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         throw std::runtime_error("Mixed UB/SSBO, texture and texel-buffer sets must use ordinary storage");
     const auto& caps = native_device.GetDescriptorCapabilities();
     const bool expect_uniform_push = caps.push && caps.max_push_descriptors >= 1 &&
-        (native_uniform_push->GetDescriptorMode() == VulkanDescriptorMode::Sets ||
-         (native_uniform_push->GetDescriptorMode() == VulkanDescriptorMode::Buffer && caps.buffer_push));
+        native_uniform_push->GetDescriptorMode() == VulkanDescriptorMode::Sets;
     const auto uniform_push_set = find_push_set(*native_uniform_push);
     if (uniform_push_set != (expect_uniform_push ? std::optional<uint32>{1} : std::nullopt))
         throw std::runtime_error("A pure UB set with binding gaps must use push descriptors when supported");
@@ -291,7 +290,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
     RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
-    if (test_reservation_pressure && native_bindless->GetDescriptorMode() != VulkanDescriptorMode::Sets &&
+    if (test_reservation_pressure && native_bindless->GetDescriptorMode() == VulkanDescriptorMode::Heap &&
         native_bindless->GetResourceDescriptorSize() != 0) {
         auto& heap = native_device.GetGlobalDescriptorHeap();
         auto occupied = heap.CreateDescriptorBufferLease();

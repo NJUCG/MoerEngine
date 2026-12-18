@@ -227,8 +227,7 @@ private:
     VkDescriptorSet AllocateDescriptorSet(VkDescriptorSetLayout layout, std::span<const VulkanBindingInfo> bindings);
     void BindPipelineDescriptorSets(
         const class VulkanPipelineState& pipeline,
-        const VulkanShaderArguments&     arguments,
-        uint64                           allocation_offset = 0
+        const VulkanShaderArguments&     arguments
     );
     void BindHeapDescriptors(
         const class VulkanPipelineState& pipeline,

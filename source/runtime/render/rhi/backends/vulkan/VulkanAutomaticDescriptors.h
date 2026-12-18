@@ -62,7 +62,7 @@ private:
     VulkanDevice& device;
     Array<DirectDescriptorRef> shared_descriptors;
 
-    ResourceTables<Table>          buffered;
+    ResourceTables<Table>          heap_tables;
     ResourceTables<Table>          sets;
     std::vector<VkDescriptorPool> pools;
     Array<VkBufferView>           texel_views;

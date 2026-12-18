@@ -13,7 +13,7 @@ def main():
     parser.add_argument("--exe", type=Path, default=root / "target/bin/Debug/TestVulkanDescriptorBackend.exe")
     parser.add_argument("--validation-layer-dir", type=Path)
     parser.add_argument("--output", type=Path, default=root / "build/descriptor-backends")
-    parser.add_argument("--modes", nargs="+", choices=("auto", "heap", "buffer", "sets"), default=("auto", "heap", "buffer", "sets"))
+    parser.add_argument("--modes", nargs="+", choices=("auto", "heap", "sets"), default=("auto", "heap", "sets"))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     executable = args.exe.resolve()

@@ -69,7 +69,7 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
                 for (size_t i = 0; reserved && i < count; ++i)
                     reserved = plan->automatic->Reserve(*state, lease);
             }
-            if (state->GetDescriptorMode() != VulkanDescriptorMode::Sets) {
+            if (state->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
                 const uint64 size = state->GetResourceDescriptorSize();
                 if (size != 0) {
                     binds.insert(binds.end(), count, size);
@@ -103,6 +103,10 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
             requests.push_back(std::move(binds));
         }
     }
+    // Sets still need automatic descriptor pages, but never reserve heap bytes.
+    if (requests.empty())
+        return device.IsFaulted() ? nullptr : plan;
+
     // Ordinary binds still use the per-command reservation cursor.
     for (const auto* command : commands) {
         plan->commands.emplace(command, VulkanDescriptorBufferAllocator::Recording{});

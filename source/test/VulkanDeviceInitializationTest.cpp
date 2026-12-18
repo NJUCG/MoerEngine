@@ -15,7 +15,6 @@ std::set<std::string>     enabled;
 std::set<VkStructureType> queried;
 std::set<VkStructureType> created;
 bool                      maintenance5_available = true;
-bool                      buffer_available       = true;
 bool                      enum_incomplete        = false;
 Moer::uint32              create_calls           = 0;
 VkResult                  create_result          = VK_SUCCESS;
@@ -59,12 +58,6 @@ VKAPI_ATTR void VKAPI_CALL Features(VkPhysicalDevice, VkPhysicalDeviceFeatures2*
                 feature->descriptorHeapCaptureReplay = VK_TRUE;
                 break;
             }
-            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT: {
-                auto* feature                            = reinterpret_cast<VkPhysicalDeviceDescriptorBufferFeaturesEXT*>(node);
-                feature->descriptorBuffer                = buffer_available;
-                feature->descriptorBufferPushDescriptors = VK_TRUE;
-                break;
-            }
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT:
                 reinterpret_cast<VkPhysicalDeviceMemoryPriorityFeaturesEXT*>(node)->memoryPriority = VK_TRUE;
                 break;
@@ -87,8 +80,6 @@ VKAPI_ATTR void VKAPI_CALL Properties(VkPhysicalDevice, VkPhysicalDeviceProperti
     for (auto* node = static_cast<VkBaseOutStructure*>(out->pNext); node; node = node->pNext) {
         if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT)
             reinterpret_cast<VkPhysicalDeviceDescriptorHeapPropertiesEXT*>(node)->maxPushDataSize = 256;
-        if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT)
-            reinterpret_cast<VkPhysicalDeviceDescriptorBufferPropertiesEXT*>(node)->descriptorBufferOffsetAlignment = 64;
     }
 }
 
@@ -119,8 +110,6 @@ VKAPI_ATTR VkResult VKAPI_CALL Create(VkPhysicalDevice, const VkDeviceCreateInfo
         Check(created.insert(node->sType).second, "duplicate or cyclic create chain");
         if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT)
             Check(!reinterpret_cast<const VkPhysicalDeviceDescriptorHeapFeaturesEXT*>(node)->descriptorHeapCaptureReplay, "heap capture replay was enabled");
-        if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT)
-            Check(reinterpret_cast<const VkPhysicalDeviceDescriptorBufferFeaturesEXT*>(node)->descriptorBufferPushDescriptors == enabled.contains(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME), "push feature enabled without its extension");
     }
     Check(created.contains(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES) && created.contains(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) && created.contains(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES), "missing core feature chain");
     Check(request->pEnabledFeatures != nullptr, "missing core 1.0 features");
@@ -134,7 +123,6 @@ void Reset() {
     for (const char* required : VulkanInitialization::RequiredDeviceExtensions())
         advertised.insert(required);
     maintenance5_available = true;
-    buffer_available       = true;
     create_result          = VK_SUCCESS;
     queried.clear();
 }
@@ -144,7 +132,7 @@ VkResult Initialize(VulkanDeviceInfo& info) {
     VkDeviceCreateInfo request{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     const auto         result = VulkanInitialization::CreateDevice(VK_NULL_HANDLE, request, info, device);
     Check(!info.core_features.GetCore11Features().pNext && !info.core_features.GetCore12Features().pNext && !info.core_features.GetCore13Features().pNext, "create mutated the core snapshot");
-    Check(!info.optional_properties.descriptor_heap_properties.pNext && !info.optional_properties.descriptor_buffer_properties.pNext && !info.optional_properties.cooperative_matrix_properties.pNext && !info.optional_properties.cooperative_vector_properties.pNext, "optional property snapshot retained pointers");
+    Check(!info.optional_properties.descriptor_heap_properties.pNext && !info.optional_properties.cooperative_matrix_properties.pNext && !info.optional_properties.cooperative_vector_properties.pNext, "optional property snapshot retained pointers");
     return result;
 }
 } // namespace
@@ -166,15 +154,21 @@ int main() {
         advertised.insert(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME);
         advertised.insert(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
         enum_incomplete = true;
-        Check(Initialize(info) == VK_SUCCESS && info.capabilities.has_ext_descriptor_heap && info.capabilities.has_ext_descriptor_buffer && info.capabilities.has_descriptor_buffer_push, "descriptor capabilities lost");
-        Check(info.optional_properties.descriptor_heap_properties.maxPushDataSize == 256 && info.optional_properties.descriptor_buffer_properties.descriptorBufferOffsetAlignment == 64, "descriptor properties lost");
+        Check(Initialize(info) == VK_SUCCESS && info.capabilities.has_ext_descriptor_heap &&
+              enabled.contains(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME), "descriptor capabilities lost");
+        Check(info.optional_properties.descriptor_heap_properties.maxPushDataSize == 256, "heap properties lost");
+        Check(!enabled.contains(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME), "unused descriptor buffer extension enabled");
         maintenance5_available = false;
-        buffer_available       = false;
-        Check(Initialize(info) == VK_SUCCESS && !info.capabilities.has_ext_descriptor_heap && !info.capabilities.has_ext_descriptor_buffer && !info.capabilities.has_descriptor_buffer_push && !created.contains(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT) && !created.contains(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT), "unsupported feature was enabled");
+        Check(Initialize(info) == VK_SUCCESS && !info.capabilities.has_ext_descriptor_heap &&
+              !created.contains(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT),
+              "heap enabled without maintenance5");
         Reset();
+        // A device exposing only the old descriptor extension must work with conventional sets.
         advertised.insert(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME);
+        Check(Initialize(info) == VK_SUCCESS && !info.capabilities.has_ext_descriptor_heap &&
+              !enabled.contains(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME), "unexpected descriptor extension dependency");
         advertised.insert(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME);
-        Check(Initialize(info) == VK_SUCCESS && !info.capabilities.has_descriptor_buffer_push && !info.capabilities.has_pageable_device_local_memory, "optional dependency was ignored");
+        Check(Initialize(info) == VK_SUCCESS && !info.capabilities.has_pageable_device_local_memory, "optional dependency was ignored");
         advertised.insert(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
         advertised.insert(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
         advertised.insert(VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME);

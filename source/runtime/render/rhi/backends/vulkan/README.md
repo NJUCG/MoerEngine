@@ -55,20 +55,19 @@ resources through the existing submission lifetime.
 
 ## Descriptor storage and binding
 
-The shader-facing set/binding interface is preserved. The device selects native
-**descriptor heap > descriptor buffer > descriptor sets** from its capabilities;
-ordinary and bindless pipelines both use that backend. Pipeline reflection only
-selects traditional sets for concrete fallback constraints: input attachments in
-the current implementation or a complete heap push-data layout over the device limit.
+The device prefers **descriptor heap** when supported and otherwise uses
+**descriptor sets**. Both paths preserve shader set/binding numbers for ordinary
+and bindless resources. A heap pipeline falls back to sets when it uses input
+attachments or its complete push-data layout exceeds the device limit.
 
-Heap pipelines use shader binding mappings and push data. Buffer pipelines may
-combine descriptor-buffer offsets with one push descriptor set when the device
-supports bufferless push descriptors. Pass authors do not select these APIs.
+Heap pipelines use shader binding mappings and push data. A sets pipeline may
+push one uniform-buffer-only set when supported. Pass authors do not select
+these APIs.
 
 | Owner | Responsibility |
 |---|---|
-| `VulkanDescriptorHeap` | Encode/cache native descriptors and own the selected backend's GPU storage; no descriptor byte storage in sets mode. |
-| `VulkanDescriptorBufferAllocator` | Reserve byte ranges and recycle them under existing submission or persistent-array lifetime guarantees. |
+| `VulkanDescriptorHeap` | Own the resource and sampler heaps and cache encoded descriptors. Created only in heap mode. |
+| `VulkanDescriptorBufferAllocator` | Reserve ranges of the resource heap backing buffer and recycle them after submission completion or persistent-array retirement. |
 | `VulkanBindlessTables` | Share storage buffers, sampled images and samplers across manual and automatic bindings. Keep compatible sets and their layouts alive for pipeline fallback. |
 | `VulkanPipelineState` | Retain backend choice, layouts or heap mappings, binding offsets, and immediate-data metadata. |
 | `VulkanCommandList` / `VulkanDescriptorBinding.cpp` | Write/bind descriptors and immediate data; own transient native pools and texel views until context completion. |

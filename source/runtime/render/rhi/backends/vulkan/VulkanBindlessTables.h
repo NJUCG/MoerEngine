@@ -1,7 +1,6 @@
 #pragma once
 
 #include "VulkanDescriptor.h"
-#include "VulkanDescriptorMode.h"
 #include "rhi/DirectBindless.h"
 
 namespace Moer::Render {
@@ -27,12 +26,11 @@ public:
         return tables.at(set - buffers);
     }
 
-    static VkDescriptorSetLayout CreateLayout(VkDevice device, VulkanDescriptorMode mode, VkDescriptorType type, uint32 count);
+    static VkDescriptorSetLayout CreateLayout(VkDevice device, VkDescriptorType type, uint32 count);
 
 private:
     struct Table : VulkanDescriptorTable {
         VkDescriptorSetLayout layout         = VK_NULL_HANDLE;
-        uint64                binding_offset = 0;
         Array<uint32>         free_slots;
         uint32                next = 1;
     };

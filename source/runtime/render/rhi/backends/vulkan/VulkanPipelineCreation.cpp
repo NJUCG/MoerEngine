@@ -791,8 +791,6 @@ VulkanDevice::CreatePipeline(GfxPsoCreateInfo&& create_info, PipelineShaderInfo&
         flags2.flags                     = VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT;
         flags2.pNext                     = create_data.vk_create_info.pNext;
         create_data.vk_create_info.pNext = &flags2;
-    } else if (vk_pso->GetDescriptorMode() == VulkanDescriptorMode::Buffer) {
-        create_data.vk_create_info.flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
     }
     vk_pso->b_uses_stencil_attachment = create_data.uses_stencil_attachment;
     vk_pso->view_mask                 = create_info.view_mask;
@@ -834,8 +832,6 @@ PipelineHandle VulkanDevice::CreatePipeline(PipelineShaderInfo&& shader_info) {
         pipeline_create_info.stage.pNext = &mapping_info;
         flags2.flags                     = VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT;
         pipeline_create_info.pNext       = &flags2;
-    } else if (vk_pso->GetDescriptorMode() == VulkanDescriptorMode::Buffer) {
-        pipeline_create_info.flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
     }
     VK_CHECK_RESULT(vkCreateComputePipelines(
         device, VK_NULL_HANDLE, 1, &pipeline_create_info, nullptr, &vk_pso->pipeline

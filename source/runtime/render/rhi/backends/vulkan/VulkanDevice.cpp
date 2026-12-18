@@ -605,8 +605,6 @@ std::optional<VulkanDescriptorMode> ReadDescriptorModeOverride() {
         return std::nullopt;
     if (requested == "sets")
         return VulkanDescriptorMode::Sets;
-    if (requested == "buffer")
-        return VulkanDescriptorMode::Buffer;
     if (requested == "heap")
         return VulkanDescriptorMode::Heap;
     throw std::runtime_error("Requested Vulkan descriptor backend is unavailable or invalid");
@@ -625,11 +623,8 @@ void VulkanDevice::CreateDescriptorHeap() {
     const auto& props = GetOptionalProperties();
     descriptor_caps   = {
         .heap   = ext.has_ext_descriptor_heap,
-        .buffer = ext.has_ext_descriptor_buffer,
         .push =
             HasDeviceExtension(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) && !ReadPushDescriptorDisableOverride(),
-        .buffer_push =
-            ext.has_descriptor_buffer_push && props.descriptor_buffer_properties.bufferlessPushDescriptors,
         .max_push_descriptors = props.push_descriptor_properties.maxPushDescriptors,
         .max_push_data        = static_cast<uint32>(props.descriptor_heap_properties.maxPushDataSize),
     };
@@ -653,14 +648,9 @@ void VulkanDevice::CreateDescriptorHeap() {
             fn.write_resources && fn.write_samplers && fn.bind_resources && fn.bind_samplers && fn.push_data;
     }
     descriptor_mode = ResolveVulkanDescriptorMode(descriptor_caps, ReadDescriptorModeOverride());
-    LOG_INFO(
-        "Vulkan descriptors: backend={}, push={}, buffer_push={}",
-        VulkanDescriptorModeName(descriptor_mode),
-        descriptor_caps.push,
-        descriptor_caps.buffer_push
-    );
-    global_descriptor_heap.emplace(*this);
-    LOG_INFO("VulkanRHI: Descriptor Heap initialized.");
+    LOG_INFO("Vulkan descriptors: backend={}, push={}", VulkanDescriptorModeName(descriptor_mode), descriptor_caps.push);
+    if (descriptor_mode == VulkanDescriptorMode::Heap)
+        global_descriptor_heap.emplace(*this);
 }
 
 void VulkanDevice::CreateInternalShaders() {

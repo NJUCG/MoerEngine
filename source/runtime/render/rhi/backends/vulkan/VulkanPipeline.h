@@ -36,7 +36,7 @@ struct VulkanBindingInfo {
     Source source       = Source::Argument;
     uint32 source_index = 0;
 
-    uint64                set_byte_offset = 0; // Within the set or indexed table page.
+    uint64                set_byte_offset = 0; // Within an ordinary Heap set.
     std::optional<uint32> heap_value_push_offset; // Push data slot for a buffer address or sampler index.
 
     bool Active(uint64 mask) const {
@@ -119,10 +119,6 @@ public:
         return push_constants_info;
     }
 
-    const std::optional<VkDescriptorBufferBindingInfoEXT>& GetDescriptorBuffer() const {
-        return descriptor_buffer;
-    }
-
     VkDescriptorSetLayout GetDescriptorSetLayout(uint32 set) const {
         return descriptor_set_layouts.at(set);
     }
@@ -177,7 +173,6 @@ private:
     uint64                                          resource_descriptor_size = 0;
     uint32                                          heap_push_size           = 0;
     VkPushConstantsInfoKHR                          push_constants_info{};
-    std::optional<VkDescriptorBufferBindingInfoEXT> descriptor_buffer;
 
     // Owned native objects and reflection data; device outlives the pipeline.
     VulkanDevice*                device;

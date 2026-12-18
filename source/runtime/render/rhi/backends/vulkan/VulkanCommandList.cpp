@@ -203,15 +203,6 @@ void WriteResourceBindingDescriptors(
 ) {
     const VkDescriptorType descriptor_type = binding.reflection.descriptorType;
     switch (descriptor_type) {
-        case VK_DESCRIPTOR_TYPE_SAMPLER: {
-            if (binding.reflection.descriptorCount != 1) {
-                throw std::runtime_error("sampler descriptor arrays are not supported by ArrayArguments");
-            }
-            heap.CopyDescriptorToBuffer(
-                heap.GetSamplerDescriptor(std::get<Sampler>(argument)), binding_byte_offset
-            );
-            break;
-        }
         case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
         case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
             const bool is_storage = descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -336,7 +327,6 @@ void VulkanCommandList::BindShaderArguments(
 ) {
     auto* pipeline = static_cast<VulkanPipelineState*>(pipeline_handle.GetState());
     assert(pipeline);
-    VulkanDescriptorHeap&                descriptor_heap = command_pool.GetDevice().GetGlobalDescriptorHeap();
 
     VulkanShaderArguments arguments{original};
     auto& tables = command_pool.GetDevice().GetBindlessTables();
@@ -362,15 +352,9 @@ void VulkanCommandList::BindShaderArguments(
         );
     }
 
-    WriteShaderArgumentDescriptors(descriptor_heap, *pipeline, arguments, *allocation_offset);
-    if (pipeline->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
-        BindHeapDescriptors(*pipeline, arguments, *allocation_offset);
-        return;
-    }
-    if (const auto& buffer = pipeline->GetDescriptorBuffer())
-        vkCmdBindDescriptorBuffersEXT(command_buffer, 1, &*buffer);
-    BindPipelineDescriptorSets(*pipeline, arguments, *allocation_offset);
-    PushShaderConstants(command_buffer, pipeline->GetPushConstantsInfo(), arguments.constants);
+    auto& heap = command_pool.GetDevice().GetGlobalDescriptorHeap();
+    WriteShaderArgumentDescriptors(heap, *pipeline, arguments, *allocation_offset);
+    BindHeapDescriptors(*pipeline, arguments, *allocation_offset);
 }
 
 // Vertex input and dynamic state.

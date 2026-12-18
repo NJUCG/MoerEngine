@@ -50,34 +50,11 @@ void VulkanPipelineState::CreatePipelineLayout(
 
 namespace {
 
-// The driver supplies offsets for descriptor buffers. Indexed pages use the
-// native size directly; ordinary allocations retain the AMD alignment padding.
-uint64 QueryDescriptorBufferLayout(
-    const VulkanDevice&   device,
-    VkDescriptorSetLayout handle,
-    VulkanSetLayout&      layout
-) {
-    for (auto& binding : layout.bindings) {
-        vkGetDescriptorSetLayoutBindingOffsetEXT(
-            device.GetDevice(), handle, binding.reflection.binding, &binding.set_byte_offset
-        );
-    }
-    uint64 size = 0;
-    vkGetDescriptorSetLayoutSizeEXT(device.GetDevice(), handle, &size);
-    if (layout.kind == VulkanSetKind::Indexed)
-        return size;
-
-    const uint64 alignment =
-        device.GetOptionalProperties().descriptor_buffer_properties.descriptorBufferOffsetAlignment;
-    return Moer::AlignUp(size, alignment) + alignment;
-}
-
 void SelectPushUniformBufferSet(
     Map<uint32, VulkanSetLayout>&       layouts,
-    VulkanDescriptorMode                mode,
     const VulkanDescriptorCapabilities& caps
 ) {
-    if (!caps.push || (mode == VulkanDescriptorMode::Buffer && !caps.buffer_push))
+    if (!caps.push)
         return;
 
     // Only one set may use push descriptors. Keep the lowest index on a tie.
@@ -159,7 +136,6 @@ void VulkanPipelineState::CreateDescriptorSetLayouts() {
 
     // Set numbers are positions in pSetLayouts. Gaps require empty native
     // layouts but do not participate in descriptor allocation or recording.
-    const bool buffered = descriptor_mode == VulkanDescriptorMode::Buffer;
     // The pipeline owns each successful creation even if a later layout fails.
     descriptor_set_layouts.resize(last_set + 1, VK_NULL_HANDLE);
     Array<VkDescriptorSetLayoutBinding> native_bindings;
@@ -170,12 +146,10 @@ void VulkanPipelineState::CreateDescriptorSetLayouts() {
         if (layout && layout->kind == VulkanSetKind::Indexed) {
             const auto& table = layout->IndexedBinding().reflection;
             handle            = VulkanBindlessTables::CreateLayout(
-                device->GetDevice(), descriptor_mode, table.descriptorType, table.descriptorCount
+                device->GetDevice(), table.descriptorType, table.descriptorCount
             );
         } else {
             VkDescriptorSetLayoutCreateInfo create{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-            if (buffered)
-                create.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
             if (layout) {
                 if (layout->kind == VulkanSetKind::PushDescriptor)
                     create.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
@@ -188,23 +162,6 @@ void VulkanPipelineState::CreateDescriptorSetLayouts() {
             VkDescriptorSetLayout native_layout = VK_NULL_HANDLE;
             VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device->GetDevice(), &create, nullptr, &native_layout));
             handle = native_layout;
-        }
-
-        if (!buffered || !layout || layout->kind == VulkanSetKind::PushDescriptor)
-            continue;
-        const uint64 size = QueryDescriptorBufferLayout(*device, handle, *layout);
-        if (layout->kind == VulkanSetKind::Indexed) {
-            layout->table_page_bytes = size;
-        } else {
-            layout->draw_byte_offset = resource_descriptor_size;
-            resource_descriptor_size += size;
-        }
-        if (!descriptor_buffer) {
-            descriptor_buffer = VkDescriptorBufferBindingInfoEXT{
-                .sType   = VK_STRUCTURE_TYPE_DESCRIPTOR_BUFFER_BINDING_INFO_EXT,
-                .address = device->GetGlobalDescriptorHeap().GetDescriptorBufferAddress(),
-                .usage   = VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT | VK_BUFFER_USAGE_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT,
-            };
         }
     }
 }
@@ -293,7 +250,7 @@ Array<VkDescriptorSetAndBindingMappingEXT> VulkanPipelineState::InitPipelineLayo
         descriptor_mode = VulkanDescriptorMode::Sets;
     }
 
-    SelectPushUniformBufferSet(set_layouts, descriptor_mode, caps);
+    SelectPushUniformBufferSet(set_layouts, caps);
     CreateDescriptorSetLayouts();
     CreatePipelineLayout(push_constant_range);
     push_constants_info.layout = pipeline_layout;
