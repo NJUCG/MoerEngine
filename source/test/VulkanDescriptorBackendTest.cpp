@@ -84,7 +84,7 @@ std::span<const Moer::byte> Bytes(const T& value) {
 void CheckIndexedTlasReadback() {
     auto& device = RenderDevice::Get();
     auto& native = *static_cast<VulkanDevice*>(device.GetImpl());
-    if (!native.SupportsAutomaticBindless(IndexedResourceKind::AccelerationStructure)) {
+    if (Testing::AutomaticBindingEnabled() && !native.SupportsAutomaticBindless(IndexedResourceKind::AccelerationStructure)) {
         std::cout << "[SKIP] Vulkan has no automatic TLAS table\n";
         return;
     }
@@ -94,8 +94,14 @@ void CheckIndexedTlasReadback() {
         throw std::runtime_error("Unexpected TLAS descriptor mode");
     const auto& bindings = state->GetSetLayouts();
     const auto table = bindings.find(8);
-    if (table == bindings.end() || table->second.bindless_argument_count != 2)
-        throw std::runtime_error("Both TLAS arguments must use the bindless table");
+    if (Testing::AutomaticBindingEnabled()) {
+        if (table == bindings.end() || table->second.bindless_argument_count != 2)
+            throw std::runtime_error("Both TLAS arguments must use the bindless table");
+    } else if (table != bindings.end() || std::ranges::count_if(bindings.at(0).bindings, [](const auto& binding) {
+                   return binding.reflection.descriptorType == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+               }) != 2) {
+        throw std::runtime_error("Ordinary TLAS arguments need separate descriptors");
+    }
 
     constexpr auto usage = EBufferUsageFlags::TRANSFER_DST | EBufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT;
     auto vertices = device.CreateBuffer<float3>("triangle", 3, usage);
@@ -164,19 +170,23 @@ void CheckIndexedTlasReadback() {
 }
 
 void CheckExplicitBindingsRejected(ShaderManager& shaders) {
+    const bool indexed = Testing::AutomaticBindingEnabled();
+    const auto expected = indexed ? "requires a bindless resource" : "Unexpected ordinary Vulkan stage set";
     for (uint32 set : {0u, 3u, first_resource_table, last_resource_table}) {
+        if (!indexed && set == 0)
+            continue; // Compute resources belong in set 0.
         ShaderAsset asset("test/DescriptorBackend.hlsl", "BoundMain");
         asset.environment.SetDefine("TEST_EXPLICIT_SET", set);
         try {
             shaders.Compute<DescriptorBoundTest>(std::move(asset));
         } catch (const std::invalid_argument& error) {
-            if (std::string_view(error.what()).find("requires a bindless resource") == std::string_view::npos)
+            if (std::string_view(error.what()).find(expected) == std::string_view::npos)
                 throw;
             continue;
         }
         throw std::runtime_error("Ordinary uniform buffer accepted in set " + std::to_string(set));
     }
-    std::cout << "[PASS] Ordinary bindings rejected in parameter, unused and table sets\n";
+    std::cout << "[PASS] Incompatible explicit bindings rejected\n";
 }
 
 void RunDescriptorReadback(bool test_reservation_pressure) {
@@ -194,24 +204,43 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
     const auto* native_arrays   = static_cast<VulkanPipelineState*>(arrays.handle.GetState());
     const auto* native_reordered = static_cast<VulkanPipelineState*>(reordered.handle.GetState());
     const auto* native_large = static_cast<VulkanPipelineState*>(large.handle.GetState());
+    const bool indexed = Testing::AutomaticBindingEnabled();
     const auto& caps = native_device.GetDescriptorCapabilities();
     for (const auto* state : {native_bound, native_arrays, native_reordered, native_bindless, native_large}) {
         if (state->GetDescriptorMode() != native_device.GetDescriptorMode())
             throw std::runtime_error("User constants must not consume heap push data");
-        const auto& uniform = state->GetSetLayouts().at(0).reflection;
-        if (uniform.descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || uniform.descriptorCount != 1 ||
-            uniform.binding != 0 || state->GetParameterSize() <= state->GetConstantSize() ||
-            state->GetResourceIndices().empty())
-            throw std::runtime_error("Expected a single UBO containing constants and resource indices");
-        const bool push = caps.push && caps.max_push_descriptors && state->GetDescriptorMode() == VulkanDescriptorMode::Sets;
+        const auto& stage = state->GetSetLayouts().at(0).bindings;
+        const auto block = std::ranges::find_if(stage, [](const auto& binding) { return !binding.argument; });
+        if (block == stage.end() || block->reflection.descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+            block->reflection.descriptorCount != 1 || !state->GetConstantSize())
+            throw std::runtime_error("Missing parameter UBO");
+        if (indexed) {
+            if (stage.size() != 1 || block->reflection.binding != 0 ||
+                state->GetParameterSize() <= state->GetConstantSize() || state->GetResourceIndices().empty())
+                throw std::runtime_error("Expected packed constants and resource indices");
+        } else if (stage.size() < 2 || !state->GetResourceIndices().empty() ||
+                   state->GetParameterSize() != ((state->GetConstantSize() + 15u) & ~15u)) {
+            throw std::runtime_error("Ordinary resources should have independent bindings and no generated indices");
+        }
+        const bool push = indexed && caps.push && caps.max_push_descriptors &&
+                          state->GetDescriptorMode() == VulkanDescriptorMode::Sets;
         if (state->UsesPushDescriptor() != push)
-            throw std::runtime_error("Only the parameter UBO can use push descriptors");
+            throw std::runtime_error("Only a standalone parameter UBO can use push descriptors");
         for (const auto& [set, layout] : state->GetSetLayouts())
-            if (set != 0 && !IsBindlessSet(set))
-                throw std::runtime_error("Unexpected ordinary Vulkan set");
+            if (set != 0 && (!IsBindlessSet(set) || (!indexed && IsPagedBindlessSet(set))))
+                throw std::runtime_error("Unexpected compute shader descriptor set");
     }
-    if (native_arrays->GetSetLayouts().at(10).bindless_argument_count != 40)
-        throw std::runtime_error("Array slots were not counted in the table reservation");
+    if (indexed) {
+        if (native_arrays->GetSetLayouts().at(10).bindless_argument_count != 40)
+            throw std::runtime_error("Array slots were not counted in the table reservation");
+    } else {
+        const auto& bindings = native_arrays->GetSetLayouts().at(0).bindings;
+        if (!std::ranges::any_of(bindings, [](const auto& b) {
+                return b.reflection.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER &&
+                       b.reflection.descriptorCount == 40;
+            }))
+            throw std::runtime_error("Ordinary array did not reserve 40 descriptors");
+    }
     constexpr auto usage = EBufferUsageFlags::UNORDERED_ACCESS | EBufferUsageFlags::TRANSFER_SRC |
                            EBufferUsageFlags::TRANSFER_DST;
     auto input = device.CreateBuffer<uint32>("descriptor_input", 1, usage | EBufferUsageFlags::TEXTURE_BUFFER);
@@ -279,7 +308,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     if (test_reservation_pressure && native_bindless->GetDescriptorMode() == VulkanDescriptorMode::Heap &&
-        native_bindless->GetSetLayouts().contains(12)) {
+        (native_bindless->GetSetLayouts().contains(12) || native_bindless->GetResourceDescriptorSize())) {
         auto& heap = native_device.GetGlobalDescriptorHeap();
         auto occupied = heap.CreateDescriptorBufferLease();
         auto release = OnScopeExit([&] { heap.RecycleDescriptorBufferLease(std::move(occupied)); });
@@ -391,6 +420,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
               << VulkanDescriptorModeName(native_bindless->GetDescriptorMode())
               << " bound_backend=" << VulkanDescriptorModeName(native_bound->GetDescriptorMode())
               << " array_backend=" << VulkanDescriptorModeName(native_arrays->GetDescriptorMode())
+              << " binding=" << (indexed ? "bindless" : "ordinary")
               << " uniform_push=" << native_reordered->UsesPushDescriptor()
               << " dispatches=1536 arrays=40 batches=8 in_flight=4 large_constants="
               << (native_large->GetConstantSize() >= 256) << " elapsed_ms=" << elapsed << '\n';

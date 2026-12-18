@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstring>
 #include <format>
 #include <limits>
 #include <optional>
@@ -160,6 +161,38 @@ void VulkanCommandList::BindPipeline(const PipelineHandle& pipeline_handle) {
     vkCmdBindPipeline(command_buffer, pipeline->GetPipelineBindPoint(), pipeline->GetHandle());
 }
 
+namespace {
+BufferView UploadShaderParameters(
+    VulkanDevice&                        device,
+    VulkanTemporaryBufferAllocator&      uploads,
+    const VulkanPipelineState&           pipeline,
+    VulkanShaderArguments&               arguments,
+    const VulkanDescriptorRecordingPlan* plan
+) {
+    const auto size          = pipeline.GetParameterSize();
+    const auto constant_size = pipeline.GetConstantSize();
+    const auto& constants    = arguments.original.constants;
+    if (constant_size > constants.size() * sizeof(uint32))
+        throw std::invalid_argument("Vulkan parameter constants are incomplete");
+
+    const auto alignment = device.GetCoreProperties().core_1_0.limits.minUniformBufferOffsetAlignment;
+    auto buffer = uploads.AllocateUniformBuffer(size, static_cast<uint32>(alignment));
+    if (pipeline.GetResourceIndices().empty()) {
+        device.CopyData(buffer, constants.data(), constant_size);
+        return buffer;
+    }
+
+    if (!plan || !plan->automatic)
+        throw std::logic_error("Automatic descriptor tables were not reserved");
+    Array<uint32> data(size / sizeof(uint32), 0u);
+    if (constant_size)
+        memcpy(data.data(), constants.data(), constant_size);
+    plan->automatic->WriteIndices(pipeline, arguments, data);
+    device.CopyData(buffer, data.data(), size);
+    return buffer;
+}
+} // namespace
+
 void VulkanCommandList::BindShaderArguments(
     VulkanCommandContext& context,
     const PipelineHandle& pipeline_handle,
@@ -169,13 +202,14 @@ void VulkanCommandList::BindShaderArguments(
     assert(pipeline);
 
     VulkanShaderArguments arguments{original};
-    auto& tables = command_pool.GetDevice().GetBindlessTables();
+    auto& device = command_pool.GetDevice();
+    auto& tables = device.GetBindlessTables();
     for (uint32 set = VulkanBindlessTables::buffers; set <= VulkanBindlessTables::samplers; ++set)
         arguments.GetTable(set) = tables.Get(set);
     if (pipeline->GetParameterSize() != 0) {
-        if (!descriptor_recording_plan || !descriptor_recording_plan->automatic)
-            throw std::logic_error("Automatic descriptor tables were not reserved");
-        descriptor_recording_plan->automatic->Bind(*pipeline, arguments, context.GetTemporaryBufferAllocator());
+        arguments.parameters = UploadShaderParameters(
+            device, context.GetTemporaryBufferAllocator(), *pipeline, arguments, descriptor_recording_plan.get()
+        );
     }
 
     if (pipeline->GetDescriptorMode() == VulkanDescriptorMode::Sets) {

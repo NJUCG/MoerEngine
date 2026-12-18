@@ -7,6 +7,8 @@
 #include "rhi/RHIResource.h"
 #include "rhi/ShaderResourceIndex.h"
 
+#include <cassert>
+#include <optional>
 #include <span>
 
 namespace Moer::Render {
@@ -16,13 +18,25 @@ struct VulkanPipelineReflection;
 
 inline constexpr uint32 descriptor_page_capacity = 256;
 
-// Each set has exactly one binding. Set 0 supplies the draw/dispatch UBO.
-// Resource sets point at device tables or submission-local pages.
-struct VulkanSetLayout {
+struct VulkanBindingInfo {
     VkDescriptorSetLayoutBinding reflection{};
-    uint32                       heap_push_offset = 0;
-    uint32                       bindless_argument_count = 0;
-    uint64                       table_page_bytes = 0;
+    // For stage sets, an absent argument denotes the shared parameter UBO.
+    // Table sets are bound as a whole and never read individual arguments.
+    std::optional<uint32> argument;
+    uint32                heap_push_offset = 0;
+    std::optional<uint32> heap_byte_offset; // In the shared per-draw descriptor allocation.
+};
+
+struct VulkanSetLayout {
+    Array<VulkanBindingInfo>    bindings; // Only live bindings, sorted by binding number.
+    Array<VkDescriptorPoolSize> pool_sizes; // Per allocation, only for transient native sets.
+    uint32                      bindless_argument_count = 0;
+    uint64                      table_page_bytes        = 0;
+
+    const VkDescriptorSetLayoutBinding& TableBinding() const {
+        assert(bindings.size() == 1 && bindings.front().reflection.binding == 0);
+        return bindings.front().reflection;
+    }
 };
 
 class VulkanPipelineState : public PipelineState {

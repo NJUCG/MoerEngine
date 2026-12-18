@@ -4,11 +4,11 @@
 
 #include "VulkanDescriptor.h"
 #include "VulkanPipeline.h"
-#include "VulkanTemporaryBufferAllocator.h"
 #include "shader/ShaderPipeline.h"
 
 #include <array>
 #include <map>
+#include <span>
 
 namespace Moer::Render {
 
@@ -40,7 +40,7 @@ public:
     ~VulkanAutomaticDescriptors();
 
     bool Reserve(const VulkanPipelineState& pipeline, const VulkanDescriptorBufferLease& lease);
-    void Bind(const VulkanPipelineState& pipeline, VulkanShaderArguments& arguments, VulkanTemporaryBufferAllocator& uploads);
+    void WriteIndices(const VulkanPipelineState& pipeline, VulkanShaderArguments& arguments, std::span<uint32> data);
 
 private:
     struct Table {

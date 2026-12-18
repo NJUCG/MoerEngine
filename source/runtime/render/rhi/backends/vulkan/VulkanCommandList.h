@@ -218,10 +218,12 @@ private:
     struct DescriptorPoolPage {
         VkDescriptorPool            pool           = VK_NULL_HANDLE;
         uint32                      remaining_sets = 64;
+        Array<VkDescriptorPoolSize> remaining_descriptors;
     };
     Array<DescriptorPoolPage> descriptor_pools;
+    Array<VkBufferView>       descriptor_buffer_views;
     void                      ResetTransientDescriptors();
-    VkDescriptorSet AllocateParameterSet(VkDescriptorSetLayout layout);
+    VkDescriptorSet AllocateDescriptorSet(VkDescriptorSetLayout layout, std::span<const VkDescriptorPoolSize> counts);
     void BindPipelineDescriptorSets(
         const class VulkanPipelineState& pipeline,
         const VulkanShaderArguments&     arguments

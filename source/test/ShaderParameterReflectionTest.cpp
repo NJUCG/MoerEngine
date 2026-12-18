@@ -325,6 +325,10 @@ void CheckAutomaticBindless(EShaderPlatform platform) {
                 (map.contains(std::string(ReflectParamInfo::bdls_name)) == (platform == SP_VULKAN_SM6)) && map.contains("layers"),
                 "Manual table or explicit resource array was converted"
             );
+            if (platform == SP_VULKAN_SM6) {
+                const auto* layers = map.at("layers").GetSpirvReflection().TryGetResource();
+                Require(layers && layers->count == 2, "SPIR-V reflection lost the fixed descriptor array length");
+            }
         } else {
             Require(
                 !map.contains("items") && !map.contains("color") && !map.contains("filter_sampler"),
@@ -382,13 +386,14 @@ void CheckAutomaticBindless(EShaderPlatform platform) {
 }
 
 void CheckPackedParameters() {
-    const auto compile = [](EShaderType stage, const char* entry) {
+    const auto compile = [](EShaderType stage, const char* entry,
+                            ShaderBindingMode mode = ShaderBindingMode::AutomaticBindless) {
         ShaderCompilerInput input{};
         input.target_info = ShaderTargetInfo(stage, SP_VULKAN_SM6);
         input.entry_point = entry;
         input.relative_source_file_path = "test/PackedParameters.hlsl";
         auto& env = input.environment;
-        env.binding_mode = ShaderBindingMode::AutomaticBindless;
+        env.binding_mode = mode;
         env.SetDefine("MOER_PACKED_CONSTANT_BYTES", 16u);
         env.SetDefine("MOER_INDEX_OFFSET_color_sampler", 16u);
         env.SetDefine("MOER_INDEX_COUNT_color_sampler", 1u);
@@ -400,6 +405,19 @@ void CheckPackedParameters() {
         Require(result.b_succeeded, "Failed to compile packed Vulkan parameters");
         return std::move(result.parameter_map);
     };
+    const auto check_ordinary = [&](EShaderType stage, const char* entry, uint32 set) {
+        const auto parameters = compile(stage, entry, ShaderBindingMode::Ordinary);
+        const auto& map = parameters.reflect_map;
+        const auto* block = map.at("moer_parameters").GetSpirvReflection().TryGetResource();
+        const auto* draw = map.at("draw").GetSpirvReflection().TryGetConstant();
+        const auto* color = map.at("color").GetSpirvReflection().TryGetResource();
+        Require(parameters.resource_indices.empty() && draw && draw->offset == 0 && draw->size == 16 &&
+                    block && block->set == set && block->desc_type == VDT_UNIFORM_BUFFER &&
+                    color && color->set == set && color->binding != block->binding,
+                "Ordinary resources and constants must share their stage set with distinct bindings");
+    };
+    check_ordinary(ST_VERTEX, "VertexMain", 1);
+    check_ordinary(ST_FRAGMENT, "PixelMain", 0);
     const auto vertex = compile(ST_VERTEX, "VertexMain");
     const auto pixel = compile(ST_FRAGMENT, "PixelMain");
     const auto constants = compile(ST_FRAGMENT, "ConstantsOnly");

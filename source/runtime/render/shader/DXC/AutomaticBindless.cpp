@@ -158,8 +158,11 @@ struct PackedBlock {
             arrays.push_back(name);
     }
 
-    std::string Emit(std::string body) const {
-        std::string block = std::format("[[vk::binding(0, 0)]] cbuffer {} {{ {}", ShaderParametersInfoMap::packed_block_name, constants);
+    std::string Emit(std::string body, bool indexed) const {
+        // Ordinary stages let DXC place the UBO alongside that stage's resources.
+        // All descriptors for this block point to the same upload.
+        std::string block = indexed ? "[[vk::binding(0, 0)]] " : "";
+        block += std::format("cbuffer {} {{ {}", ShaderParametersInfoMap::packed_block_name, constants);
         for (const auto& [offset, field] : fields)
             block += field;
         body.insert(position, block + "}; " + definitions + "\n");
@@ -200,7 +203,7 @@ struct PackedBlock {
 
 } // namespace
 
-std::string GenerateBindlessHlsl(
+std::string GeneratePipelineHlsl(
     std::string_view            source,
     bool                        spirv,
     const ShaderCompilerEnvironment& environment,
@@ -209,6 +212,7 @@ std::string GenerateBindlessHlsl(
     const auto& defines = environment.GetDefines();
     const auto constant_bytes = defines.find("MOER_PACKED_CONSTANT_BYTES");
     const bool packed = spirv && constant_bytes != defines.end();
+    const bool indexed = environment.binding_mode == ShaderBindingMode::AutomaticBindless;
     PackedBlock parameters;
     Tokens      tokens{source};
     int         depth    = 0;
@@ -257,6 +261,10 @@ std::string GenerateBindlessHlsl(
             parameters.position = body.size();
             tokens = lookahead;
             copied = tokens.position;
+            continue;
+        }
+        if (!indexed) {
+            at_start = type == ";";
             continue;
         }
         lookahead = tokens;
@@ -335,7 +343,7 @@ std::string GenerateBindlessHlsl(
         return std::string(source);
     body.append(source.substr(copied));
     if (packed)
-        return parameters.Emit(std::move(body));
+        return parameters.Emit(std::move(body), indexed);
     return std::format("cbuffer {} {{ {} }};\n{}", ShaderParametersInfoMap::index_block_name, block, body);
 }
 

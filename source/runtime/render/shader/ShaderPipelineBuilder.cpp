@@ -106,10 +106,12 @@ Shader& ShaderManager::ResolvePipelineShader(
     ShaderAsset& asset = std::get<ShaderAsset>(source);
     const auto platform = GetDevice().GetShaderPlatform();
     ApplyShaderConstantLayoutDefines(asset, argument_metadata);
+    auto& env = asset.environment;
+    env.binding_mode = GetDevice().GetImpl()->ResolveShaderBindingMode(env.binding_mode);
     if (platform == SP_VULKAN_SM6) {
-        auto& env = asset.environment;
-        env.binding_mode = ShaderBindingMode::AutomaticBindless;
         env.SetDefine("MOER_PACKED_CONSTANT_BYTES", argument_metadata.GetConstantByteSize());
+        if (env.binding_mode == ShaderBindingMode::Ordinary)
+            return CompileShader(shader_type, std::move(asset));
         const PackedParameterLayout layout(argument_metadata);
         const auto arguments = argument_metadata.GetArguments();
         for (size_t i = 0; i < arguments.size(); ++i) {

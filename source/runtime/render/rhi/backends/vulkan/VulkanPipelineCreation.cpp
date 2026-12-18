@@ -155,15 +155,22 @@ void MarkShaderArgumentActive(
 void MergeDescriptorBinding(
     uint32                              set,
     const VkDescriptorSetLayoutBinding& incoming,
-    VulkanPipelineReflection&           out_reflection
+    VulkanPipelineReflection&           out_reflection,
+    std::optional<uint32>               argument = std::nullopt
 ) {
-    auto& binding = out_reflection.set_layouts[set].reflection;
-    if (!binding.descriptorCount) {
-        binding = incoming;
+    auto& bindings = out_reflection.set_layouts[set].bindings;
+    const auto it = std::ranges::lower_bound(bindings, incoming.binding, {}, [](const VulkanBindingInfo& entry) {
+        return entry.reflection.binding;
+    });
+    if (it == bindings.end() || it->reflection.binding != incoming.binding) {
+        bindings.insert(it, VulkanBindingInfo{incoming, argument});
         return;
     }
-    if (binding.descriptorType != incoming.descriptorType || binding.descriptorCount != incoming.descriptorCount)
-        throw std::invalid_argument("Conflicting Vulkan descriptor types at set " + std::to_string(set));
+    auto& binding = it->reflection;
+    if (it->argument != argument || binding.descriptorType != incoming.descriptorType ||
+        binding.descriptorCount != incoming.descriptorCount)
+        throw std::invalid_argument("Conflicting Vulkan descriptors at set " + std::to_string(set) +
+                                    ", binding " + std::to_string(incoming.binding));
     binding.stageFlags |= incoming.stageFlags;
 }
 
@@ -236,29 +243,86 @@ void AccumulateResourceIndices(
     }
 }
 
-// Match this shader's reflection to C++ arguments and accumulate the pipeline's layout and binding metadata.
+void AccumulateOrdinaryResource(
+    const ReflectParamInfo::Resource&     resource,
+    std::string_view                      name,
+    std::span<const PipelineArgumentInfo> arguments,
+    VkShaderStageFlagBits                 stage,
+    VulkanPipelineReflection&             out
+) {
+    const auto found = std::ranges::find(arguments, name, &PipelineArgumentInfo::name);
+    const auto type = METoVkDescriptorType(resource.desc_type);
+    const auto expected = type == VK_DESCRIPTOR_TYPE_SAMPLER ? SDA_Sampler :
+                          type == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR ? SDA_TLAS :
+                          type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ?
+                              SDA_Texture : SDA_Buffer;
+    if (found == arguments.end() || found->cpp_info.type != expected || !found->cpp_info.array_size)
+        throw std::invalid_argument("Missing or incompatible Vulkan shader argument: " + std::string(name));
+    // A runtime-sized array has a reflected count of zero and uses the C++ capacity.
+    if (resource.count && resource.count != found->cpp_info.array_size)
+        throw std::invalid_argument("Vulkan descriptor array size mismatch: " + std::string(name));
+
+    const auto argument = static_cast<uint32>(found - arguments.begin());
+    const VkDescriptorSetLayoutBinding binding{
+        resource.binding, type, found->cpp_info.array_size, static_cast<VkShaderStageFlags>(stage), nullptr
+    };
+    MergeDescriptorBinding(resource.set, binding, out, argument);
+    auto& usage = out.argument_infos[argument];
+    const auto access = static_cast<EShaderResourceType>(resource.resource_type);
+    const auto sampling = static_cast<VulkanImageSampling>(resource.sampled);
+    const auto format = type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER ?
+                            resource.format : PF_UNDEFINED;
+    if (usage.stages && (usage.resource_type != access || usage.image_sampling != sampling || usage.texel_format != format))
+        throw std::invalid_argument("Incompatible Vulkan resource usage across stages: " + std::string(name));
+    usage.resource_type = access;
+    usage.image_sampling = sampling;
+    usage.texel_format = format;
+    usage.stages |= ToVulkanPipelineStageFlags(stage);
+    MarkShaderArgumentActive(argument, true, out);
+}
+
 void AccumulateShaderPipelineBindings(
     const SingleShaderInfo&               shader,
     std::span<const PipelineArgumentInfo> arguments,
     VkShaderStageFlagBits                 shader_stage,
+    ShaderBindingMode                     mode,
     VulkanPipelineReflection&             out_reflection
 ) {
-    const auto& reflection_map = shader.shader_param_map->reflect_map;
+    const auto& parameters = *shader.shader_param_map;
+    const auto& reflection_map = parameters.reflect_map;
+    const bool ordinary = mode == ShaderBindingMode::Ordinary;
+    if (ordinary && !parameters.resource_indices.empty())
+        throw std::invalid_argument("Indexed shader supplied to an ordinary Vulkan device");
+
     bool has_parameters = false;
     for (const auto& [name, entry] : reflection_map) {
         const auto* resource = entry.GetSpirvReflection().TryGetResource();
         if (!resource || !resource->custom_flag.active)
             continue;
-        if (name != ShaderParametersInfoMap::packed_block_name || resource->set != 0 ||
-            resource->binding != 0 || resource->desc_type != VDT_UNIFORM_BUFFER)
+        if (ordinary && resource->set != VulkanStageSet(shader.shader_type))
+            throw std::invalid_argument("Unexpected ordinary Vulkan stage set for " + name);
+        if (name == ShaderParametersInfoMap::packed_block_name) {
+            if (resource->desc_type != VDT_UNIFORM_BUFFER ||
+                (!ordinary && (resource->set != 0 || resource->binding != 0)))
+                throw std::invalid_argument("Unexpected Vulkan parameter UBO binding");
+            has_parameters = true;
+            MergeDescriptorBinding(
+                resource->set,
+                {resource->binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, static_cast<VkShaderStageFlags>(shader_stage), nullptr},
+                out_reflection
+            );
+        } else if (ordinary) {
+            AccumulateOrdinaryResource(*resource, name, arguments, shader_stage, out_reflection);
+        } else {
             throw std::invalid_argument("Vulkan pipeline requires a bindless resource: " + name);
-        has_parameters = true;
-        MergeDescriptorBinding(0, {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, static_cast<VkShaderStageFlags>(shader_stage), nullptr}, out_reflection);
+        }
     }
-    if (!has_parameters && !shader.shader_param_map->resource_indices.empty())
+    if (!has_parameters && !parameters.resource_indices.empty())
         throw std::invalid_argument("Missing Vulkan parameter UBO");
     for (uint32 argument_index = 0; argument_index < arguments.size(); ++argument_index) {
         const auto& argument = arguments[argument_index];
+        if (argument.cpp_info.type != SDA_Constant && argument.cpp_info.type != SDA_BindlessArray)
+            continue;
         const auto  reflection_name =
             argument.cpp_info.type == SDA_BindlessArray ? ReflectParamInfo::bdls_name : argument.name;
         const auto found = reflection_map.find(std::string(reflection_name));
@@ -267,29 +331,16 @@ void AccumulateShaderPipelineBindings(
         }
 
         const auto& reflection = found->second.GetSpirvReflection();
-        switch (argument.cpp_info.type) {
-            case SDA_BindlessArray:
-                AccumulateExplicitBindlessBindings(
-                    reflection.Get<ReflectParamInfo::BindlessArray>(argument.name, "BindlessArray"),
-                    argument_index,
-                    shader_stage,
-                    out_reflection
-                );
-                break;
-            case SDA_Constant: {
-                const auto& constant = reflection.Get<ReflectParamInfo::Constant>(argument.name, "Constant");
-                if (constant.custom_flag.active && !has_parameters)
-                    throw std::invalid_argument("Vulkan user constants require the packed parameter UBO");
-                MarkShaderArgumentActive(argument_index, constant.custom_flag.active, out_reflection);
-                break;
-            }
-            case SDA_Buffer:
-            case SDA_Texture:
-            case SDA_TLAS:
-            case SDA_Sampler:
-                break; // Only inactive declarations can remain after lowering.
-            default:
-                assert(false && "Unknown shader arg type.");
+        if (argument.cpp_info.type == SDA_BindlessArray) {
+            AccumulateExplicitBindlessBindings(
+                reflection.Get<ReflectParamInfo::BindlessArray>(argument.name, "BindlessArray"),
+                argument_index, shader_stage, out_reflection
+            );
+        } else {
+            const auto& constant = reflection.Get<ReflectParamInfo::Constant>(argument.name, "Constant");
+            if (constant.custom_flag.active && !has_parameters)
+                throw std::invalid_argument("Vulkan user constants require the packed parameter UBO");
+            MarkShaderArgumentActive(argument_index, constant.custom_flag.active, out_reflection);
         }
     }
 }
@@ -297,13 +348,16 @@ void AccumulateShaderPipelineBindings(
 VulkanPipelineReflection ReflectPipeline(
     std::span<const SingleShaderInfo* const> shaders,
     const PipelineShaderInfo&                shader_info,
+    ShaderBindingMode                        mode,
     uint32                                   max_uniform_range
 ) {
     VulkanPipelineReflection reflection_info;
     const auto arguments = shader_info.argument_metadata.GetArguments();
     if (arguments.size() > 64)
         throw std::invalid_argument("Vulkan pipelines support at most 64 logical arguments in the active mask");
-    const PackedParameterLayout layout(shader_info.argument_metadata);
+    std::optional<PackedParameterLayout> layout;
+    if (mode == ShaderBindingMode::AutomaticBindless)
+        layout.emplace(shader_info.argument_metadata);
     reflection_info.constant_size = ValidatePipelineConstants(shader_info, max_uniform_range);
     reflection_info.parameter_size = reflection_info.constant_size;
     reflection_info.argument_infos.resize(arguments.size());
@@ -311,8 +365,9 @@ VulkanPipelineReflection ReflectPipeline(
         const auto shader_stage = static_cast<VkShaderStageFlagBits>(
             VulkanEnumTranslator::METoVKShaderStageFlags(shader->shader_type)
         );
-        AccumulateShaderPipelineBindings(*shader, arguments, shader_stage, reflection_info);
-        AccumulateResourceIndices(*shader->shader_param_map, arguments, layout, shader_stage, reflection_info);
+        AccumulateShaderPipelineBindings(*shader, arguments, shader_stage, mode, reflection_info);
+        if (layout)
+            AccumulateResourceIndices(*shader->shader_param_map, arguments, *layout, shader_stage, reflection_info);
     }
     reflection_info.parameter_size = (reflection_info.parameter_size + 15u) & ~15u;
     if (reflection_info.parameter_size > max_uniform_range)
@@ -680,7 +735,7 @@ VulkanDevice::CreatePipeline(GfxPsoCreateInfo&& create_info, PipelineShaderInfo&
     const Array<const SingleShaderInfo*> ordered_shaders =
         GetGraphicsShadersInStageOrder(shader_info.shaders);
     auto reflection_info = ReflectPipeline(
-        ordered_shaders, shader_info, device_info.core_properties.core_1_0.limits.maxUniformBufferRange
+        ordered_shaders, shader_info, shader_binding_mode, device_info.core_properties.core_1_0.limits.maxUniformBufferRange
     );
 
     UniquePtr<VulkanPipelineState> vk_pso = MakeUnique<VulkanPipelineState>(
@@ -725,7 +780,7 @@ PipelineHandle VulkanDevice::CreatePipeline(PipelineShaderInfo&& shader_info) {
     const SingleShaderInfo* shader = &shader_info.shaders.front();
     const std::span<const SingleShaderInfo* const> stages(&shader, 1);
     auto reflection_info = ReflectPipeline(
-        stages, shader_info, device_info.core_properties.core_1_0.limits.maxUniformBufferRange
+        stages, shader_info, shader_binding_mode, device_info.core_properties.core_1_0.limits.maxUniformBufferRange
     );
     UniquePtr<VulkanPipelineState> vk_pso =
         MakeUnique<VulkanPipelineState>(this, VulkanPipelineState::Compute, reflection_info.active_argument_bits);

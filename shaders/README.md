@@ -45,9 +45,14 @@ SSR 因此放在 `raster/reflections/`。RTAO 虽然使用 Ray Query，但它和
 ConstantBuffer<Moer::TessellatedSurfaceData> surface_data;
 ```
 
-C++ 只传一次 `surface_data`。Vulkan 将这个外部常量缓冲区放入 Set 12 的 Bindless 表。同一参数在不同阶段共用一个索引。D3D12 依据 DXIL 反射匹配寄存器、空间和资源类型。
+C++ 只传一次 `surface_data`。Vulkan 在创建设备时读取一次 `MOER_AUTO_BINDLESS`，所有图形和计算管线使用相同模式。D3D12 依据 DXIL 反射匹配寄存器、空间和资源类型。
 
-| Vulkan Set | 所有图形和计算阶段共用的 Binding 0 |
+- 默认或 `1` 开启自动 Bindless。引擎把 `surface_data` 放入 Set 12 的表，各阶段共用一个索引。
+- `0` 使用普通绑定。各阶段通过反射匹配同一份 `surface_data`，直接绑定它的缓冲区视图。PS 或 CS 用 Set 0，VS 或 Mesh 用 Set 1，HS 或 Task 用 Set 2，DS 用 Set 3，GS 用 Set 4。用户常量仍由 `moer_parameters` UBO 提供，各阶段共享一次上传。材质内显式存储的句柄继续使用 Set 5～7 的 Bindless 表。
+
+`MOER_VULKAN_DESCRIPTORS` 独立选择 Sets 或 Heap 后端。切换模式无须修改 Pass、HLSL 或手动清空缓存。详见[描述符后端与绑定选择](../docs/VULKAN_DESCRIPTOR_BACKENDS.md)。
+
+| Vulkan 自动 Bindless 的 Set | 所有图形和计算阶段共用的 Binding 0 |
 |---|---|
 | 0 | 用户常量和资源索引组成的参数 UBO |
 | 5～8 | 依次为存储缓冲区、采样纹理、采样器、加速结构 |
@@ -63,9 +68,9 @@ C++ 只传一次 `surface_data`。Vulkan 将这个外部常量缓冲区放入 Se
 
 同一条 Draw 或 Dispatch 的资源视图由 C++ 确定时，业务 HLSL 仍按名称声明资源。以 `core/utils/CopyTexture.cs.hlsl` 为例，`src_color` 和 `spl` 分别是纹理和采样器，`dst_color` 是输出 UAV。C++ 仍按原顺序传三个参数。只使用自动索引的着色器无需声明手动资源表，也无需传入 `bdls`。
 
-Vulkan 统一使用 Bindless。DXC 预处理后，编译器把 `MOER_PUSH_CONSTANT` 或 `moer_constants` 声明的用户常量和资源索引合并到 `moer_parameters`。常量按 UBO 布局读取，标量数组可改用 `uint4[]` 等向量数组保证 C++ 与 HLSL 步长一致。每个资源索引占一个 32 位字，资源数组按四个索引一组存放。各阶段按 C++ 参数表确定相同的偏移。录制时按视图取索引，每次绘制或派发上传一次参数。RDG 仍需声明实际读写关系。
+Vulkan 开启自动 Bindless 时，DXC 预处理后，编译器把 `MOER_PUSH_CONSTANT` 或 `moer_constants` 声明的用户常量和资源索引合并到 `moer_parameters`。常量按 UBO 布局读取，标量数组可改用 `uint4[]` 等向量数组保证 C++ 与 HLSL 步长一致。每个资源索引占一个 32 位字，资源数组按四个索引一组存放。各阶段按 C++ 参数表确定相同的偏移。录制时按视图取索引，每次绘制或派发上传一次参数。RDG 仍需声明实际读写关系。
 
-D3D12 默认采用普通模式。可在管线类中设置 `static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;`，也可以设置 `ShaderAsset::environment.binding_mode`。此时每阶段有一块 `moer_resource_indices`，堆访问丢失的结构化缓冲区步长、格式和常量布局在冷编译时从原声明反射。设置 `MOER_AUTO_BINDLESS=0` 可关闭 D3D12 自动索引。此开关不改变 Vulkan 管线。
+D3D12 默认采用普通模式。可在管线类中设置 `static constexpr auto binding_mode = ShaderBindingMode::AutomaticBindless;`，也可以设置 `ShaderAsset::environment.binding_mode`。此时每阶段有一块 `moer_resource_indices`，堆访问丢失的结构化缓冲区步长、格式和常量布局在冷编译时从原声明反射。设置 `MOER_AUTO_BINDLESS=0` 可关闭 D3D12 自动索引。
 
 | 资源 | 可自动转换的 HLSL 声明 |
 | --- | --- |
@@ -80,7 +85,7 @@ Vulkan 支持单独声明的纹理和缓冲区数组。固定长度须与 C++ �
 
 ### 手动和自动路径如何共享资源
 
-在 D3D12 和 Vulkan 上，两种写法只决定谁提供索引。每次绘制固定的参数由引擎生成索引块。若每个像素需要根据材质决定纹理，材质数据就要保存手动注册的索引。两者可以在同一个阶段使用，同一设备上同时有效的相同采样纹理视图或原始只读 buffer 视图共享槽位。Shader 直接用槽位访问描述符。
+在启用自动 Bindless 的 D3D12 和 Vulkan 管线上，两种写法只决定谁提供索引。每次绘制固定的参数由引擎生成索引块。若每个像素需要根据材质决定纹理，材质数据就要保存手动注册的索引。两者可以在同一个阶段使用，同一设备上同时有效的相同采样纹理视图或原始只读 buffer 视图共享槽位。Shader 直接用槽位访问描述符。
 
 以同一张纹理配两种采样器为例，C++ 只需要注册一次视图。
 

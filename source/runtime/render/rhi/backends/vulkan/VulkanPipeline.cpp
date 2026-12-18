@@ -58,22 +58,36 @@ void VulkanPipelineState::CreateDescriptorSetLayouts() {
     // layouts but do not participate in descriptor allocation or recording.
     // The pipeline owns each successful creation even if a later layout fails.
     descriptor_set_layouts.resize(last_set + 1, VK_NULL_HANDLE);
+    Array<VkDescriptorSetLayoutBinding> bindings;
     for (uint32 set = 0; set <= last_set; ++set) {
         auto&       handle = descriptor_set_layouts[set];
         const auto  it     = set_layouts.find(set);
-        const auto* layout = it == set_layouts.end() ? nullptr : &it->second;
+        auto*       layout = it == set_layouts.end() ? nullptr : &it->second;
         if (layout && IsBindlessSet(set)) {
-            const auto& table = layout->reflection;
+            const auto& table = layout->TableBinding();
             handle            = VulkanBindlessTables::CreateLayout(
                 device->GetDevice(), table.descriptorType, table.descriptorCount
             );
         } else {
             VkDescriptorSetLayoutCreateInfo create{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             if (layout) {
-                if (use_push_descriptor)
+                if (set == 0 && use_push_descriptor)
                     create.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-                create.bindingCount = 1;
-                create.pBindings    = &layout->reflection;
+                bindings.clear();
+                for (const auto& binding : layout->bindings) {
+                    const auto& info = binding.reflection;
+                    bindings.push_back(info);
+                    if (set == 0 && use_push_descriptor)
+                        continue;
+                    auto& sizes = layout->pool_sizes;
+                    const auto found = std::ranges::find(sizes, info.descriptorType, &VkDescriptorPoolSize::type);
+                    if (found == sizes.end())
+                        sizes.push_back({info.descriptorType, info.descriptorCount});
+                    else
+                        found->descriptorCount += info.descriptorCount;
+                }
+                create.bindingCount = static_cast<uint32>(bindings.size());
+                create.pBindings    = bindings.data();
             }
             VkDescriptorSetLayout native_layout = VK_NULL_HANDLE;
             VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device->GetDevice(), &create, nullptr, &native_layout));
@@ -85,28 +99,62 @@ void VulkanPipelineState::CreateDescriptorSetLayouts() {
 Array<VkDescriptorSetAndBindingMappingEXT> VulkanPipelineState::BuildHeapMappings() {
     auto&                                      storage = device->GetGlobalDescriptorHeap();
     Array<VkDescriptorSetAndBindingMappingEXT> mappings;
+    const bool robust = device->GetCoreFeatures().GetCore10Features().robustBufferAccess;
+    const auto reserve = [&](uint32 size) {
+        const auto offset = Moer::AlignUp(heap_push_size, size);
+        heap_push_size = offset + size;
+        return offset;
+    };
+    // All ordinary resource descriptors share one allocation base. Each table
+    // has its own base, and all stages can share the parameter buffer address.
+    std::optional<uint32> allocation_base, parameter_address;
     for (auto& [set, layout] : set_layouts) {
-        const auto& reflection = layout.reflection;
-        const auto type = reflection.descriptorType;
-        const auto size = storage.GetDescriptorSize(type);
-        auto& map = mappings.emplace_back();
-        map.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT;
-        map.descriptorSet = set;
-        map.bindingCount  = 1;
-        map.resourceMask  = VK_SPIRV_RESOURCE_TYPE_ALL_EXT;
-        if (type == VK_DESCRIPTOR_TYPE_SAMPLER) {
-            map.source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
-            map.sourceData.constantOffset.heapArrayStride = size;
-        } else if (set == 0 && !resource_descriptor_size) {
-            map.source = VK_DESCRIPTOR_MAPPING_SOURCE_PUSH_ADDRESS_EXT;
-            map.sourceData.pushAddressOffset = layout.heap_push_offset;
-        } else {
-            if (IsPagedBindlessSet(set))
-                layout.table_page_bytes = uint64(reflection.descriptorCount) * size;
+        for (auto& binding : layout.bindings) {
+            const auto& reflection = binding.reflection;
+            const auto type = reflection.descriptorType;
+            const auto size = storage.GetDescriptorSize(type);
+            auto& map = mappings.emplace_back();
+            map.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT;
+            map.descriptorSet = set;
+            map.firstBinding  = reflection.binding;
+            map.bindingCount  = 1;
+            map.resourceMask  = VK_SPIRV_RESOURCE_TYPE_ALL_EXT;
+            if (set == VulkanBindlessTables::samplers) {
+                map.source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
+                map.sourceData.constantOffset.heapArrayStride = size;
+                continue;
+            }
+            if (!IsBindlessSet(set) && !binding.argument && !robust) {
+                if (!parameter_address)
+                    parameter_address = reserve(sizeof(uint64));
+                binding.heap_push_offset = *parameter_address;
+                map.source = VK_DESCRIPTOR_MAPPING_SOURCE_PUSH_ADDRESS_EXT;
+                map.sourceData.pushAddressOffset = binding.heap_push_offset;
+                continue;
+            }
+
             map.source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_PUSH_INDEX_EXT;
-            map.sourceData.pushIndex.pushOffset      = layout.heap_push_offset;
-            map.sourceData.pushIndex.heapIndexStride = 1;
-            map.sourceData.pushIndex.heapArrayStride = size;
+            auto& index = map.sourceData.pushIndex;
+            index.heapArrayStride = size;
+            index.heapIndexStride = 1;
+            if (IsBindlessSet(set)) {
+                binding.heap_push_offset = reserve(sizeof(uint32));
+                if (IsPagedBindlessSet(set))
+                    layout.table_page_bytes = uint64(reflection.descriptorCount) * size;
+            } else if (type == VK_DESCRIPTOR_TYPE_SAMPLER) {
+                binding.heap_push_offset = reserve(sizeof(uint32));
+                index.heapIndexStride = size;
+            } else {
+                if (!allocation_base)
+                    allocation_base = reserve(sizeof(uint32));
+                binding.heap_push_offset = *allocation_base;
+                binding.heap_byte_offset = static_cast<uint32>(resource_descriptor_size);
+                index.heapOffset = *binding.heap_byte_offset;
+                resource_descriptor_size += Moer::AlignUp<uint64>(
+                    uint64(reflection.descriptorCount) * size, storage.GetStorageAlignment()
+                );
+            }
+            index.pushOffset = binding.heap_push_offset;
         }
     }
     return mappings;
@@ -116,30 +164,19 @@ Array<VkDescriptorSetAndBindingMappingEXT> VulkanPipelineState::InitPipelineLayo
     const auto& caps = device->GetDescriptorCapabilities();
     descriptor_mode = device->GetDescriptorMode();
     if (descriptor_mode == VulkanDescriptorMode::Heap) {
-        // Heap push data contains only the UBO address/offset and table bases.
-        // Robust buffer access needs a descriptor carrying the range.
-        const bool robust = device->GetCoreFeatures().GetCore10Features().robustBufferAccess;
-        uint32 bytes = 0;
-        for (auto& [set, layout] : set_layouts) {
-            if (layout.reflection.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER)
-                continue;
-            layout.heap_push_offset = bytes;
-            bytes += set == 0 && !robust ? sizeof(uint64) : sizeof(uint32);
-        }
-        if (bytes <= caps.max_push_data) {
-            heap_push_size = bytes;
-            if (parameter_size && robust) {
-                auto& heap = device->GetGlobalDescriptorHeap();
-                resource_descriptor_size = Moer::AlignUp<uint64>(
-                    heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER), heap.GetStorageAlignment()
-                );
-            }
-            return BuildHeapMappings();
-        }
+        auto mappings = BuildHeapMappings();
+        if (heap_push_size <= caps.max_push_data)
+            return mappings;
         descriptor_mode = VulkanDescriptorMode::Sets;
+        heap_push_size = 0;
+        resource_descriptor_size = 0;
     }
 
-    use_push_descriptor = UseVulkanPushDescriptor(descriptor_mode, caps, parameter_size);
+    // The shared parameter UBO can be pushed only if it occupies set 0 alone.
+    const auto zero = set_layouts.find(0);
+    use_push_descriptor = zero != set_layouts.end() && zero->second.bindings.size() == 1 &&
+                          !zero->second.bindings.front().argument &&
+                          UseVulkanPushDescriptor(descriptor_mode, caps, parameter_size);
     CreateDescriptorSetLayouts();
     CreatePipelineLayout();
     return {};

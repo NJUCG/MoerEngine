@@ -56,27 +56,6 @@ using ShaderFileDependency      = Moer::Render::ShaderFileDependency;
 using ReflectParamInfo          = Moer::Render::ReflectParamInfo;
 
 namespace {
-// The mesh path replaces the vertex, tessellation and geometry stages.
-// Mesh and Task can therefore reuse the Vertex and Hull sets respectively.
-constexpr Moer::uint32 VulkanStageSet(EShaderType stage) {
-    switch (stage) {
-        case ST_VERTEX:
-        case ST_MESH:
-        case ST_RAY_MISS:
-            return 1;
-        case ST_HULL:
-        case ST_AMPLIFICATION:
-        case ST_RAY_CLOSESTHIT:
-            return 2;
-        case ST_DOMAIN:
-            return 3;
-        case ST_GEOMETRY:
-            return 4;
-        default:
-            return 0; // Pixel and compute, and the default space for library profiles.
-    }
-}
-
 #if defined(__APPLE__)
 struct MetalShaderSource {
     std::string code;
@@ -290,7 +269,7 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
         arguments.push_back(L"-fvk-use-dx-position-w");
         arguments.push_back(L"-fvk-use-dx-layout");
         arguments.push_back(L"-auto-binding-space");
-        arguments.push_back(std::to_wstring(VulkanStageSet(stage)));
+        arguments.push_back(std::to_wstring(Moer::Render::VulkanStageSet(stage)));
         arguments.push_back(L"-fspv-preserve-interface");
         arguments.push_back(L"-DVULKAN=1");
         // 新版 DXC 的 SPIR-V ResourceDescriptorHeap 仍受上游问题 #7181 影响；
@@ -438,8 +417,10 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
         auto&            indices = _output.parameter_map.resource_indices;
         std::string      generated;
         std::string_view source = file_data;
-        if (_input.environment.binding_mode == Moer::Render::ShaderBindingMode::AutomaticBindless &&
-            _input.target_info.shader_platform != SP_METAL_MSL) {
+        const bool lower_parameters = _input.target_info.shader_platform == SP_VULKAN_SM6 &&
+                                      _input.environment.GetDefines().contains("MOER_PACKED_CONSTANT_BYTES");
+        if (lower_parameters || (_input.environment.binding_mode == Moer::Render::ShaderBindingMode::AutomaticBindless &&
+                                 _input.target_info.shader_platform != SP_METAL_MSL)) {
             ComPtr<IDxcResult> preprocessed;
             options.push_back(L"-P");
             if (!compile(source, preprocessed))
@@ -455,7 +436,7 @@ void DXCompiler::Compile(const ShaderCompilerInput& _input, ShaderCompilerOutput
             }
             const bool             spirv = _input.target_info.shader_platform == SP_VULKAN_SM6;
             const std::string_view expanded{hlsl->GetStringPointer(), hlsl->GetStringLength()};
-            generated = Moer::Render::GenerateBindlessHlsl(
+            generated = Moer::Render::GeneratePipelineHlsl(
                 expanded, spirv, _input.environment, indices
             );
 #if defined(_WIN32)
@@ -683,8 +664,9 @@ void DXCompiler::ReflectSPIRV(ComPtr<IDxcResult> _result, ShaderParametersInfoMa
     auto set       = comp.get_decoration(resource.id, spv::DecorationDescriptorSet); \
     auto binding   = comp.get_decoration(resource.id, spv::DecorationBinding);       \
     auto name      = comp.get_name(resource.id);                                     \
-    auto type      = comp.get_type(resource.base_type_id);                           \
-    auto count     = type.array.size() > 0 ? type.array[0] : 1;                      \
+    const auto& type = comp.get_type(resource.base_type_id);                         \
+    const auto& dims = comp.get_type(resource.type_id).array;                        \
+    auto count     = dims.empty() ? 1u : dims.front();                               \
     auto is_active = res_is_active(resource)
 
         auto handle_bdls_res_tex =

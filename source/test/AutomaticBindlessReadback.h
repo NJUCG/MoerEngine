@@ -114,7 +114,7 @@ inline bool AutomaticBindingEnabled() {
 
 inline void CheckSharedDescriptors() {
     auto&       device    = RenderDevice::Get();
-    const bool  automatic = device.GetShaderPlatform() == SP_VULKAN_SM6 || AutomaticBindingEnabled();
+    const bool  automatic = AutomaticBindingEnabled();
     ShaderAsset asset("test/SharedBindless.hlsl", "SharedMain");
     asset.environment.binding_mode = ShaderBindingMode::AutomaticBindless;
     asset.environment.SetDefine("CHECK_GENERATED_INDICES", uint32(automatic));
@@ -244,9 +244,9 @@ inline void CheckAutomaticBindlessReadback() {
             throw std::runtime_error("Automatic bindless readback did not complete");
         auto result = future->Get();
         if (result.status != ReadbackStatus::Ready || result.ReadValue<uint32>() != 57)
-            throw std::runtime_error("Ordinary and automatic bindless results must both equal 57");
+            throw std::runtime_error("Both binding mode requests must produce 57");
     }
-    std::cout << "[PASS] Ordinary and automatic texture, sampler, raw and structured buffer reads equal 57\n";
+    std::cout << "[PASS] Both pipeline requests read texture, sampler, raw and structured buffers correctly (57)\n";
 }
 
 inline void CheckIndexedUniform() {

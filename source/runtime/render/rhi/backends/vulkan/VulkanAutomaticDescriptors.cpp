@@ -3,7 +3,6 @@
 #include "VulkanEnumTranslator.h"
 #include "VulkanMacroUtils.h"
 #include <algorithm>
-#include <cstring>
 
 namespace Moer::Render {
 
@@ -47,7 +46,7 @@ bool VulkanAutomaticDescriptors::Reserve(
             page.byte_offset = *offset;
             continue;
         }
-        VkDescriptorPoolSize       size{layout.reflection.descriptorType, descriptor_page_capacity};
+        VkDescriptorPoolSize       size{layout.TableBinding().descriptorType, descriptor_page_capacity};
         VkDescriptorPoolCreateInfo create{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         create.flags         = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         create.maxSets       = 1;
@@ -157,12 +156,12 @@ uint32 VulkanAutomaticDescriptors::Insert(
     return slot;
 }
 
-void VulkanAutomaticDescriptors::Bind(
-    const VulkanPipelineState&      pipeline,
-    VulkanShaderArguments&          arguments,
-    VulkanTemporaryBufferAllocator& uploads
+void VulkanAutomaticDescriptors::WriteIndices(
+    const VulkanPipelineState& pipeline,
+    VulkanShaderArguments&     arguments,
+    std::span<uint32>          data
 ) {
-    const auto  mode     = pipeline.GetDescriptorMode();
+    const auto mode = pipeline.GetDescriptorMode();
     for (const auto& [set, layout] : pipeline.GetSetLayouts()) {
         if (!IsPagedBindlessSet(set))
             continue;
@@ -175,16 +174,9 @@ void VulkanAutomaticDescriptors::Bind(
             arguments.GetTable(set) = table.pages.at(table.current_page);
     }
 
-    Array<uint32> data(pipeline.GetParameterSize() / sizeof(uint32), 0u);
-    const auto constant_size = pipeline.GetConstantSize();
-    if (constant_size > arguments.original.constants.size() * sizeof(uint32))
-        throw std::invalid_argument("Vulkan parameter constants are incomplete");
-    if (constant_size)
-        memcpy(data.data(), arguments.original.constants.data(), constant_size);
-
     for (const auto& index : pipeline.GetResourceIndices()) {
         const auto set = ResourceInfo(index.kind).set;
-        const auto type = pipeline.GetSetLayouts().at(set).reflection.descriptorType;
+        const auto type = pipeline.GetSetLayouts().at(set).TableBinding().descriptorType;
         auto& table = GetTable(mode, set);
         const auto& arg = arguments.original.args.at(index.argument);
         auto* words = data.data() + index.byte_offset / sizeof(uint32);
@@ -202,10 +194,6 @@ void VulkanAutomaticDescriptors::Bind(
         else
             write_array(std::get<TextureViewArray>(arg));
     }
-
-    const auto alignment = device.GetCoreProperties().core_1_0.limits.minUniformBufferOffsetAlignment;
-    arguments.parameters = uploads.AllocateUniformBuffer(pipeline.GetParameterSize(), static_cast<uint32>(alignment));
-    device.CopyData(arguments.parameters, data.data(), pipeline.GetParameterSize());
 }
 
 } // namespace Moer::Render

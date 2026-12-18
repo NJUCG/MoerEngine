@@ -63,7 +63,7 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
         std::vector<uint64>   binds;
         auto                  add = [&](const PipelineHandle& pipeline, size_t count = 1) {
             const auto* state = static_cast<const VulkanPipelineState*>(pipeline.GetState());
-            if (state->GetParameterSize() != 0) {
+            if (!state->GetResourceIndices().empty()) {
                 if (!plan->automatic)
                     plan->automatic = std::make_shared<VulkanAutomaticDescriptors>(device);
                 for (size_t i = 0; reserved && i < count; ++i)

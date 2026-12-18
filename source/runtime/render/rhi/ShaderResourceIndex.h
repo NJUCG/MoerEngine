@@ -18,6 +18,27 @@ struct IndexedResourceInfo {
     ED3D12ShaderVariableType dx_type;
 };
 
+// The mesh path replaces the vertex, tessellation and geometry stages.
+// Mesh and Task can therefore reuse the Vertex and Hull sets respectively.
+constexpr Moer::uint32 VulkanStageSet(EShaderType stage) {
+    switch (stage) {
+        case ST_VERTEX:
+        case ST_MESH:
+        case ST_RAY_MISS:
+            return 1;
+        case ST_HULL:
+        case ST_AMPLIFICATION:
+        case ST_RAY_CLOSESTHIT:
+            return 2;
+        case ST_DOMAIN:
+            return 3;
+        case ST_GEOMETRY:
+            return 4;
+        default:
+            return 0; // Pixel and compute, and the default space for library profiles.
+    }
+}
+
 inline constexpr uint32 first_resource_table = 5;
 inline constexpr uint32 last_resource_table  = 12;
 

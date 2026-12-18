@@ -594,6 +594,15 @@ void VulkanDevice::CreateMemoryAllocator() {
 
 namespace {
 
+ShaderBindingMode ReadShaderBindingMode() {
+    const auto* value = std::getenv("MOER_AUTO_BINDLESS");
+    if (!value || std::string_view(value) == "1")
+        return ShaderBindingMode::AutomaticBindless;
+    if (std::string_view(value) == "0")
+        return ShaderBindingMode::Ordinary;
+    throw std::invalid_argument("MOER_AUTO_BINDLESS must be 0 (ordinary) or 1 (bindless)");
+}
+
 // Override the device preference for backend validation and comparison on the same GPU.
 std::optional<VulkanDescriptorMode> ReadDescriptorModeOverride() {
     const char* mode = std::getenv("MOER_VULKAN_DESCRIPTORS");
@@ -648,7 +657,9 @@ void VulkanDevice::CreateDescriptorHeap() {
             fn.write_resources && fn.write_samplers && fn.bind_resources && fn.bind_samplers && fn.push_data;
     }
     descriptor_mode = ResolveVulkanDescriptorMode(descriptor_caps, ReadDescriptorModeOverride());
-    LOG_INFO("Vulkan descriptors: backend={}, push={}", VulkanDescriptorModeName(descriptor_mode), descriptor_caps.push);
+    shader_binding_mode = ReadShaderBindingMode();
+    LOG_INFO("Vulkan descriptors: backend={}, push={}, binding={}", VulkanDescriptorModeName(descriptor_mode),
+             descriptor_caps.push, shader_binding_mode == ShaderBindingMode::Ordinary ? "ordinary" : "bindless");
     if (descriptor_mode == VulkanDescriptorMode::Heap)
         global_descriptor_heap.emplace(*this);
 }

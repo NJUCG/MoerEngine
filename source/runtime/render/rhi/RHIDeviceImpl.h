@@ -136,6 +136,11 @@ public:
         return false;
     }
 
+    // A backend may fix the binding mode for all pipeline stages at device creation.
+    virtual ShaderBindingMode ResolveShaderBindingMode(ShaderBindingMode requested) const {
+        return requested;
+    }
+
     virtual bool SupportsAutomaticBindless(IndexedResourceKind kind) const {
         return false;
     }
