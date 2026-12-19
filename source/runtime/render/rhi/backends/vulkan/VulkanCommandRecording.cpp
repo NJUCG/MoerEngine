@@ -1,5 +1,9 @@
 #include "VulkanCommandVisitor.h"
 #include "VulkanDynamicRendering.h"
+#include "profile/ProfileScope.h"
+#include "taskgraph/TaskGraph.h"
+
+#include <latch>
 
 namespace Moer::Render {
 
@@ -378,12 +382,85 @@ void PrepareQueryPools(
     context.EnsureQueryCapacity(queries.timestamps, queries.occlusions);
 }
 
+// Only a translation coordinator can join workers. Never recursively dispatch
+// from a source that is itself participating in a cross-queue translation wave.
+bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands, bool legacy_profiling) {
+    for (const auto& cmd : commands) {
+        switch (cmd->Type()) {
+            case Command::EType::Scope:
+                if (legacy_profiling && static_cast<const ScopeCmd&>(*cmd).QueryTimestamp()) return false;
+                break;
+            case Command::EType::ShaderDispatch:
+                if (legacy_profiling && static_cast<const DispatchCmd&>(*cmd).ProfileSectionName() != "Other")
+                    return false;
+                break;
+            case Command::EType::SetDrawState:
+            case Command::EType::MultiDraw:
+            case Command::EType::ClearResource:
+            case Command::EType::Query:
+            case Command::EType::ResourceAccessScope:
+            case Command::EType::Barrier:
+            case Command::EType::BufferToBuffer:
+            case Command::EType::BufferToTexture:
+            case Command::EType::TextureToBuffer:
+            case Command::EType::TextureToTexture:
+                break;
+            // Upload, readback, acceleration structures and custom commands
+            // may consume CPU payloads or interact with application callbacks.
+            default: return false;
+        }
+    }
+    return true;
+}
+
+template<typename Record>
+void RecordIndependentRanges(size_t begin, size_t end, const Record& record) {
+    if (end - begin == 1) {
+        record(begin);
+        return;
+    }
+    MOER_PROFILE_SCOPE("Vulkan.ParallelRecordRanges");
+    std::latch joined(static_cast<std::ptrdiff_t>(end - begin));
+    Array<std::exception_ptr> failures(end - begin);
+    const auto run = [&](size_t index) noexcept {
+        try {
+            RHIThreadRoleScope translate(ERHIThreadRole::Translate);
+            MOER_PROFILE_SCOPE("Vulkan.RecordRange");
+            record(index);
+        } catch (...) {
+            failures[index - begin] = std::current_exception();
+        }
+        joined.count_down();
+    };
+
+    // The coordinator participates. A task allocation failure leaves only
+    // unlaunched work to do locally, never replay a partially recorded range.
+    size_t index = begin + 1;
+    try {
+        for (; index < end; ++index) {
+            (void)LambdaTask::Dispatch([&run, index] { run(index); }, EThread::AnyThread_NormalPri);
+        }
+    } catch (...) {
+        for (; index < end; ++index) run(index);
+    }
+    run(begin);
+    joined.wait();
+    for (const auto& failure : failures) {
+        if (failure) std::rethrow_exception(failure);
+    }
+    static std::once_flag logged;
+    std::call_once(logged, [=] {
+        LOG_INFO("[Vulkan][RecordingRanges] parallel translation ranges={} ordered_submit=true", end - begin);
+    });
+}
+
 } // namespace
 
 struct VulkanCommandRecorder::RecordingRange {
     std::span<const UniquePtr<Command>>                commands;
     QueryRequirements                                 queries{};
     std::shared_ptr<const VulkanDescriptorRecordingPlan> descriptors;
+    bool                                                parallel{false};
 };
 
 void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
@@ -397,9 +474,13 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
     try {
         pending.resource_state_program = VulkanResourceStateValidator::Compile(pending.submit);
         const std::span<const UniquePtr<Command>> commands(pending.submit.cmds);
-        const auto append = [&](size_t begin, size_t end) {
+        const bool parallel = pending.submit.async_queue_scope == 0 && !pending.submit.translation_ranges.empty() &&
+                              TaskGraph::IsInitialized() && TaskGraph::GetInterface().GetWorkerThreadCount() > 1;
+        const auto append = [&](size_t begin, size_t end, bool independent = false) {
             const auto part = commands.subspan(begin, end - begin);
-            ranges.push_back({part, ValidateRecordingRequest(device, part, queue_type), {}});
+            const bool can_dispatch = parallel && independent &&
+                                      CanRecordIndependently(part, pending.submit.EmitsProfilingQueries());
+            ranges.push_back({part, ValidateRecordingRequest(device, part, queue_type), {}, can_dispatch});
         };
         size_t cursor = 0;
         if (queue_type == EQueueType::Graphics) {
@@ -408,7 +489,7 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
                     throw std::logic_error("invalid RDG translation range");
                 // Prefix, control passes and UI can surround the parallel ranges.
                 if (cursor < range.begin) append(cursor, range.begin);
-                append(range.begin, range.end);
+                append(range.begin, range.end, true);
                 cursor = range.end;
             }
         }
@@ -562,7 +643,20 @@ double VulkanCommandRecorder::RecordPreparedCommands(
             throw VulkanCommandRecordingFailure{"command-buffer-end-failed", end_result};
         }
     };
-    for (size_t index = 0; index < ranges.size(); ++index) record(index);
+    // The first and last profiler operations touch the queue-wide legacy
+    // timestamp state. Run them on the coordinator outside worker waves.
+    if (submit.BeginsProfilingFrame()) ranges.front().parallel = false;
+    if (submit.EndsProfilingFrame()) ranges.back().parallel = false;
+    for (size_t begin = 0; begin < ranges.size();) {
+        if (!ranges[begin].parallel) {
+            record(begin++);
+            continue;
+        }
+        size_t end = begin + 1;
+        while (end < ranges.size() && ranges[end].parallel) ++end;
+        RecordIndependentRanges(begin, end, record);
+        begin = end;
+    }
     if (pending.descriptor_lease)
         device.GetGlobalDescriptorHeap().FlushDescriptorWrites(pending.descriptor_lease);
 
