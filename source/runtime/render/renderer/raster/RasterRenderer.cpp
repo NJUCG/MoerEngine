@@ -876,7 +876,8 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                     }
                     cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
                     const bool graph_recorded = graph.RecordAndMergeFrontendCommands(
-                        cmd_list, parallel_recording_enabled, gpu_profiling
+                        cmd_list, parallel_recording_enabled, gpu_profiling, nullptr,
+                        parallel_recording_enabled ? &recording_profile : nullptr
                     );
                     if (!graph_recorded) {
                         throw std::runtime_error(

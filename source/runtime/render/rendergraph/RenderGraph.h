@@ -19,6 +19,8 @@
 
 namespace Moer::Render {
 
+class RenderGraphRecordingProfile;
+
 /**
  * Typed RDG frontend with an opt-in command-recording schedule.
  *
@@ -424,7 +426,8 @@ public:
         CommandList&                   command_list,
         bool                           parallel_recording_enabled = true,
         const GpuProfilingOptions&     gpu_profiling              = DefaultGpuProfilingOptions(),
-        RenderGraphTransientAllocator* transient_allocator        = nullptr
+        RenderGraphTransientAllocator* transient_allocator        = nullptr,
+        RenderGraphRecordingProfile*   recording_profile           = nullptr
     );
 
     [[nodiscard]] bool IsCompiled() const {

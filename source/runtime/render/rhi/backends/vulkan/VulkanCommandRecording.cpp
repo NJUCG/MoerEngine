@@ -382,10 +382,10 @@ void PrepareQueryPools(
     context.EnsureQueryCapacity(queries.timestamps, queries.occlusions);
 }
 
-// Only a translation coordinator can join workers. Never recursively dispatch
-// from a source that is itself participating in a cross-queue translation wave.
+// Restrict speculative recording to commands that only mutate private storage.
 bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands, bool legacy_profiling) {
     for (const auto& cmd : commands) {
+        if (!cmd) return false;
         switch (cmd->Type()) {
             case Command::EType::Scope:
                 if (legacy_profiling && static_cast<const ScopeCmd&>(*cmd).QueryTimestamp()) return false;
@@ -394,12 +394,14 @@ bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands, bool l
                 if (legacy_profiling && static_cast<const DispatchCmd&>(*cmd).ProfileSectionName() != "Other")
                     return false;
                 break;
+            case Command::EType::Barrier:
+                if (!static_cast<const BarrierCmd&>(*cmd).HasExplicitBarriers()) return false;
+                break;
             case Command::EType::SetDrawState:
             case Command::EType::MultiDraw:
             case Command::EType::ClearResource:
             case Command::EType::Query:
             case Command::EType::ResourceAccessScope:
-            case Command::EType::Barrier:
             case Command::EType::BufferToBuffer:
             case Command::EType::BufferToTexture:
             case Command::EType::TextureToBuffer:
@@ -515,6 +517,8 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
     try {
         pending.resource_state_program = VulkanResourceStateValidator::Compile(pending.submit);
         const std::span<const UniquePtr<Command>> commands(pending.submit.cmds);
+        // A source in a cross-queue wave can itself be running on a TaskGraph
+        // worker. Never recursively dispatch and block the worker pool there.
         const bool parallel = pending.submit.async_queue_scope == 0 && !pending.submit.translation_ranges.empty() &&
                               TaskGraph::IsInitialized() && TaskGraph::GetInterface().GetWorkerThreadCount() > 1;
         const auto append = [&](size_t begin, size_t end, bool independent = false) {

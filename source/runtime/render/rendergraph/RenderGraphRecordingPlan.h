@@ -50,7 +50,8 @@ inline std::vector<RecordingRange> PartitionRecordingRange(
     std::span<const RenderGraph::CompiledFrontendRecordUnit> units,
     RecordingDispatch                                        dispatch,
     uint32                                                   worker_count,
-    std::span<const uint8>                                   split_before = {}
+    std::span<const uint8>                                   split_before = {},
+    uint32                                                   minimum_work = 8
 ) {
     std::vector<RecordingRange> ranges;
     if (dispatch.unit_count == 0) { return ranges; }
@@ -60,7 +61,7 @@ inline std::vector<RecordingRange> PartitionRecordingRange(
         total_work += units[index].recording_workload;
     }
     const uint64 workers     = std::max(1u, worker_count);
-    const uint64 target_work = std::max(uint64{8}, (total_work + workers - 1) / workers);
+    const uint64 target_work = std::max(uint64{minimum_work}, (total_work + workers - 1) / workers);
 
     uint32 first = dispatch.first_unit;
     uint64 work  = 0;

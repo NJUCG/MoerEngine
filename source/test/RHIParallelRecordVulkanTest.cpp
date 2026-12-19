@@ -1749,7 +1749,7 @@ void RunCompiledSubmissionContract() {
              "noncompiled=rejected inferred=rejected native_rejected=0 callbacks=exactly_once recovery=accepted");
 }
 
-void RunCompiledSubrangeSubmission(EQueueType queue) {
+void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
     auto&                  device      = RenderDevice::Get();
     const auto             usage       = EBufferUsageFlags::TRANSFER_SRC | EBufferUsageFlags::TRANSFER_DST;
     auto                   source      = device.CreateBuffer<uint32>("compiled_source", 64, usage);
@@ -1772,14 +1772,16 @@ void RunCompiledSubrangeSubmission(EQueueType queue) {
     upload.Barriers(std::array{BarrierCreateInfo::Transition(source_range, undefined, write)}, queue, queue);
     upload.CopyFrom(OwnedBytes(values), source_range, "CompiledPartialUpload");
     upload.Barriers(std::array{BarrierCreateInfo::Transition(source_range, write, read)}, queue, queue);
-    auto first = upload.Submit();
-    if (first.resource_state_ownership != ERHIResourceStateOwnership::Compiled) {
-        throw std::runtime_error("explicit barriers downgraded compiled ownership");
+    if (!merged) {
+        auto first = upload.Submit();
+        if (first.resource_state_ownership != ERHIResourceStateOwnership::Compiled) {
+            throw std::runtime_error("explicit barriers downgraded compiled ownership");
+        }
+        RHIExecutor::Get().Submit(queue, std::move(first), ERHIExecSubmitFlags::FlushGPU);
     }
-    RHIExecutor::Get().Submit(queue, std::move(first), ERHIExecSubmitFlags::FlushGPU);
 
-    // The second submit consumes the first one's exported state without a host
-    // wait. Partial barriers also make any accidental legacy inference fail.
+    // The copy consumes the upload's exported state. Exercise both an earlier
+    // submission and a serial prefix in front of an already recorded buffer.
     CommandList consume(queue);
     consume.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     consume.Barriers(
@@ -1787,8 +1789,16 @@ void RunCompiledSubrangeSubmission(EQueueType queue) {
     );
     consume.CopyFrom(source_range, destination_range, "CompiledPartialCopy");
     consume.Barriers(std::array{BarrierCreateInfo::Transition(destination_range, write, read)}, queue, queue);
-    auto future = consume.Readback(destination_range);
-    RHIExecutor::Get().Submit(queue, consume.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    if (merged) {
+        consume.FinishTranslationRange(true);
+        upload.AppendRecorded(std::move(consume));
+    }
+    auto& output = merged ? upload : consume;
+    auto future = output.Readback(destination_range);
+    auto packet = output.Submit();
+    if (merged && (packet.translation_ranges.size() != 1 || !packet.translation_ranges.front().recording))
+        throw std::runtime_error("early copy was lost between upload and readback");
+    RHIExecutor::Get().Submit(queue, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
     const auto result = future.Get();
     const auto actual = result.CopyAs<uint32>();
     if (result.status != ReadbackStatus::Ready || !actual || actual->size() != values.size() ||
@@ -1797,8 +1807,8 @@ void RunCompiledSubrangeSubmission(EQueueType queue) {
     }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     LOG_INFO(
-        "[TESTCASE][PASS] name=CompiledSubrangeSubmission queue={} submits=2 readback=verified",
-        static_cast<uint32>(queue)
+        "[TESTCASE][PASS] name=CompiledSubrangeSubmission queue={} submits={} readback=verified",
+        static_cast<uint32>(queue), merged ? 1 : 2
     );
 }
 
@@ -15418,6 +15428,7 @@ int main(int argc, const char** argv) {
         }
 
         RunOrderedCommandBufferBatch();
+        RunCompiledSubrangeSubmission(EQueueType::Graphics, true);
         RunOrderedReadback(parallel);
         RunActiveRdgExplicitBarrierReadback(parallel);
         RunActiveRdgAsyncQueueDag(parallel);

@@ -3,6 +3,8 @@
 #include "rendergraph/RenderGraphInternal.h"
 #include "rendergraph/RenderGraphLowering.h"
 #include "rendergraph/RenderGraphRecordingPlan.h"
+#include "rendergraph/RenderGraphRecordingProfile.h"
+#include <chrono>
 
 #include "log/LogSystem.h"
 #include "profile/ProfileScope.h"
@@ -183,13 +185,15 @@ public:
         CommandList&               destination,
         bool                       parallel_recording_enabled,
         const GpuProfilingOptions& gpu_profiling,
-        RenderGraphTransientAllocator* transient_allocator
+        RenderGraphTransientAllocator* transient_allocator,
+        RenderGraphRecordingProfile*   recording_profile
     ) :
         graph(graph),
         destination(destination),
         parallel_recording_enabled(parallel_recording_enabled),
         gpu_profiling(gpu_profiling),
-        transient_allocator(transient_allocator) {
+        transient_allocator(transient_allocator),
+        recording_profile(parallel_recording_enabled ? recording_profile : nullptr) {
     }
 
     [[nodiscard]] bool Execute() {
@@ -228,7 +232,9 @@ public:
         } catch (...) {
             return Fail("failed to prepare frontend recording");
         }
-        return AppendFrontendStreamsInCompiledOrder();
+        if (!AppendFrontendStreamsInCompiledOrder()) return false;
+        if (recording_profile) recording_profile->Observe(sampled_work, cpu_us);
+        return true;
     }
 
 private:
@@ -372,7 +378,8 @@ private:
                                             TaskGraph::GetInterface().GetWorkerThreadCount() :
                                             1;
             const auto ranges = Detail::PartitionRecordingRange(
-                graph.compiled_plan.frontend_record_units, dispatch, worker_count
+                graph.compiled_plan.frontend_record_units, dispatch, worker_count, {},
+                recording_profile ? recording_profile->TargetWork() : 8u
             );
             jobs.reserve(ranges.size());
             for (const auto range : ranges) {
@@ -487,13 +494,13 @@ private:
                     throw std::logic_error("record callback changed its translation class");
                 }
             }
-            if (parallel_recording_enabled) {
+            if (worker) {
                 // Only self-contained interior ranges can run ahead of the compiler's
                 // ordered handoff. Leave frame-level profiling at both ends to RHI.
                 const auto& range = job.range;
                 const bool interior = range.first_unit != 0 && range.first_unit + range.unit_count <
                     graph.compiled_plan.frontend_record_units.size();
-                commands.FinishTranslationRange(worker && interior);
+                commands.FinishTranslationRange(interior);
             }
             return {};
         } catch (const std::exception& exception) {
@@ -511,19 +518,37 @@ private:
         }
     }
 
+    // The producer writes its own sample before signalling the group join.
+    // Keep measuring even if the previous profile coalesced the group to one job.
+    std::string RecordTimedRange(FrontendRecordJob job, bool worker, double* elapsed) noexcept {
+        if (!elapsed) return RecordFrontendRange(std::move(job), worker);
+        const auto start = std::chrono::steady_clock::now();
+        auto error = RecordFrontendRange(std::move(job), worker);
+        *elapsed = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+        return error;
+    }
+
     [[nodiscard]] bool RecordFrontendDispatchGroup(const Detail::RecordingDispatch& dispatch) {
         Array<FrontendRecordJob> jobs{};
         if (!CreateFrontendRecordJobs(dispatch, jobs)) { return false; }
         const bool can_dispatch_parallel = dispatch.parallel && jobs.size() > 1;
+        const bool measure = recording_profile && dispatch.parallel;
+        if (measure) {
+            for (uint32 i = dispatch.first_unit; i < dispatch.first_unit + dispatch.unit_count; ++i)
+                sampled_work += graph.compiled_plan.frontend_record_units[i].recording_workload;
+        }
         // Serial regions share a private stream and need neither a task nor a completion mutex.
         if (!can_dispatch_parallel) {
             for (auto& job : jobs) {
-                auto error = RecordFrontendRange(std::move(job));
+                double elapsed{};
+                auto error = RecordTimedRange(std::move(job), false, measure ? &elapsed : nullptr);
+                cpu_us += elapsed;
                 if (!error.empty()) { return Fail(std::move(error)); }
             }
             return true;
         }
 
+        std::vector<double> elapsed(measure ? jobs.size() : 0);
         auto completion = std::make_shared<FrontendGroupCompletion>(jobs.size());
         GraphEventArray record_task_events{};
         record_task_events.reserve(jobs.size());
@@ -532,9 +557,10 @@ private:
         try {
             for (; dispatched_count < jobs.size(); ++dispatched_count) {
                 record_task_events.emplace_back(LambdaTask::Dispatch(
-                    [this, job = std::move(jobs[dispatched_count]), completion]() mutable {
+                    [this, job = std::move(jobs[dispatched_count]), completion,
+                     sample = measure ? &elapsed[dispatched_count] : nullptr]() mutable {
                         // Finish only after recording and job destruction stop touching this executor.
-                        auto error = RecordFrontendRange(std::move(job), true);
+                        auto error = RecordTimedRange(std::move(job), true, sample);
                         completion->Finish(std::move(error));
                     }
                 ));
@@ -560,6 +586,7 @@ private:
                 return Fail("failed to dispatch recording task");
             }
         }
+        for (double sample : elapsed) cpu_us += sample;
         static std::once_flag logged_parallel_merge;
         std::call_once(logged_parallel_merge, [&] {
             LOG_INFO(
@@ -596,6 +623,9 @@ private:
     bool                       parallel_recording_enabled = true;
     const GpuProfilingOptions& gpu_profiling;
     RenderGraphTransientAllocator* transient_allocator = nullptr;
+    RenderGraphRecordingProfile* recording_profile = nullptr;
+    uint64 sampled_work = 0;
+    double cpu_us = 0;
     Array<SharedPtr<CommandList>> frontend_streams{};
     RenderGraphLowering::LoweredPlan lowered{};
     std::vector<std::vector<BarrierCreateInfo>> before{}, after{};
@@ -605,14 +635,16 @@ bool RenderGraph::RecordAndMergeFrontendCommands(
     CommandList&               command_list,
     bool                       parallel_recording_enabled,
     const GpuProfilingOptions& gpu_profiling,
-    RenderGraphTransientAllocator* transient_allocator
+    RenderGraphTransientAllocator* transient_allocator,
+    RenderGraphRecordingProfile*   recording_profile
 ) {
     return FrontendRecordMergeExecutor(
         *this,
         command_list,
         parallel_recording_enabled,
         gpu_profiling,
-        transient_allocator
+        transient_allocator,
+        recording_profile
     ).Execute();
 }
 

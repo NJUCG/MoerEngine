@@ -1,5 +1,7 @@
 #include "rendergraph/RenderGraph.h"
 #include "rendergraph/RenderGraphLowering.h"
+#include "rendergraph/RenderGraphRecordingPlan.h"
+#include "rendergraph/RenderGraphRecordingProfile.h"
 #include "renderer/common/UiFrameGraphPass.h"
 #include "rhi/RHIGpuScope.h"
 #include "rhi/RHIDeviceImpl.h"
@@ -414,6 +416,28 @@ void TestMergedRecordingFailureLeavesDestinationUntouched(TestSuite& suite, bool
                 "a failed shared stream must not append its recorded prefix");
     for (auto& callback : submit.callbacks) { callback(); }
     suite.Check(preserved_callbacks == 1, test_name, "destination callback was lost or duplicated");
+}
+
+void TestRecordingProfile(TestSuite& suite) {
+    using namespace Moer::Render;
+    constexpr std::string_view name = "adaptive graphics recording";
+    RenderGraphRecordingProfile profile;
+    std::array<RenderGraph::CompiledFrontendRecordUnit, 32> units{};
+    const auto ranges = [&] {
+        return Moer::Render::Detail::PartitionRecordingRange(units, {0, 32, true}, 8, {}, profile.TargetWork());
+    };
+    suite.Check(ranges().size() == 4, name, "cold schedule must retain the static workload");
+    profile.Observe(32, 32);
+    suite.Check(ranges().size() == 2, name, "small jobs must coalesce gradually");
+    for (int i = 0; i < 16; ++i) profile.Observe(32, 32);
+    suite.Check(ranges().size() == 1, name, "cheap dispatch must converge to serial recording");
+    units[17].native_translate_class = ERHITranslateExecutionClass::SerialControl;
+    const auto isolated = ranges();
+    suite.Check(isolated.size() == 3 && isolated[1].first_unit == 17 && isolated[1].unit_count == 1,
+                name, "profiling must never coalesce through a control command");
+    units[17].native_translate_class = ERHITranslateExecutionClass::Parallel;
+    for (int i = 0; i < 32; ++i) profile.Observe(32, 3200);
+    suite.Check(ranges().size() == 8, name, "heavy dispatch must recover parallelism");
 }
 
 void TestFrontendCommandListMergeRebasesCachedArguments(TestSuite& suite) {
@@ -7109,6 +7133,7 @@ int main() {
     TestMergedRecordingSharesStagingStreamAndPreservesSubmitOrder(suite);
     TestMergedRecordingFailureLeavesDestinationUntouched(suite);
     TestMergedRecordingFailureLeavesDestinationUntouched(suite, true);
+    TestRecordingProfile(suite);
     TestFrontendCommandListMergeRebasesCachedArguments(suite);
 
     TestUiDrawablePresentationContracts(suite);
