@@ -594,6 +594,15 @@ void VulkanDevice::CreateMemoryAllocator() {
 
 namespace {
 
+ShaderBindingMode ReadShaderBindingMode() {
+    const auto* value = std::getenv("MOER_AUTO_BINDLESS");
+    if (!value || std::string_view(value) == "1")
+        return ShaderBindingMode::AutomaticBindless;
+    if (std::string_view(value) == "0")
+        return ShaderBindingMode::Ordinary;
+    throw std::invalid_argument("MOER_AUTO_BINDLESS must be 0 (ordinary) or 1 (bindless)");
+}
+
 // Override the device preference for backend validation and comparison on the same GPU.
 std::optional<VulkanDescriptorMode> ReadDescriptorModeOverride() {
     const char* mode = std::getenv("MOER_VULKAN_DESCRIPTORS");
@@ -605,8 +614,6 @@ std::optional<VulkanDescriptorMode> ReadDescriptorModeOverride() {
         return std::nullopt;
     if (requested == "sets")
         return VulkanDescriptorMode::Sets;
-    if (requested == "buffer")
-        return VulkanDescriptorMode::Buffer;
     if (requested == "heap")
         return VulkanDescriptorMode::Heap;
     throw std::runtime_error("Requested Vulkan descriptor backend is unavailable or invalid");
@@ -625,11 +632,8 @@ void VulkanDevice::CreateDescriptorHeap() {
     const auto& props = GetOptionalProperties();
     descriptor_caps   = {
         .heap   = ext.has_ext_descriptor_heap,
-        .buffer = ext.has_ext_descriptor_buffer,
         .push =
             HasDeviceExtension(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) && !ReadPushDescriptorDisableOverride(),
-        .buffer_push =
-            ext.has_descriptor_buffer_push && props.descriptor_buffer_properties.bufferlessPushDescriptors,
         .max_push_descriptors = props.push_descriptor_properties.maxPushDescriptors,
         .max_push_data        = static_cast<uint32>(props.descriptor_heap_properties.maxPushDataSize),
     };
@@ -653,14 +657,11 @@ void VulkanDevice::CreateDescriptorHeap() {
             fn.write_resources && fn.write_samplers && fn.bind_resources && fn.bind_samplers && fn.push_data;
     }
     descriptor_mode = ResolveVulkanDescriptorMode(descriptor_caps, ReadDescriptorModeOverride());
-    LOG_INFO(
-        "Vulkan descriptors: backend={}, push={}, buffer_push={}",
-        VulkanDescriptorModeName(descriptor_mode),
-        descriptor_caps.push,
-        descriptor_caps.buffer_push
-    );
-    global_descriptor_heap.emplace(*this);
-    LOG_INFO("VulkanRHI: Descriptor Heap initialized.");
+    shader_binding_mode = ReadShaderBindingMode();
+    LOG_INFO("Vulkan descriptors: backend={}, push={}, binding={}", VulkanDescriptorModeName(descriptor_mode),
+             descriptor_caps.push, shader_binding_mode == ShaderBindingMode::Ordinary ? "ordinary" : "bindless");
+    if (descriptor_mode == VulkanDescriptorMode::Heap)
+        global_descriptor_heap.emplace(*this);
 }
 
 void VulkanDevice::CreateInternalShaders() {

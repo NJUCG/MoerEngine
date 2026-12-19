@@ -210,11 +210,9 @@ BufferView VulkanTemporaryBufferAllocator::AllocateScratch(uint64 size) {
 }
 
 BufferView VulkanTemporaryBufferAllocator::AllocateShaderBuffer(uint64 size) {
-    TemporaryBufferPtr buffer{
-        CreateTemporaryBuffer(device, size, "VkBackend::ShaderBuffer", EVulkanInternalBufferUsage::ShaderBuffer)
-    };
-    temporary_buffers.push_back(std::move(buffer));
-    return {temporary_buffers.back().get(), 0, size, 1u};
+    BufferRef buffer{CreateTemporaryBuffer(device, size, "VkBackend::ShaderBuffer", EVulkanInternalBufferUsage::ShaderBuffer)};
+    shader_buffers.push_back(std::move(buffer));
+    return {shader_buffers.back().Get(), 0, size, 1u};
 }
 
 BufferView VulkanTemporaryBufferAllocator::AllocateUniformBuffer(uint64 size, uint32 alignment) {
@@ -232,6 +230,7 @@ void VulkanTemporaryBufferAllocator::Reset() {
     upload_allocator.Reset();
     readback_allocator.Reset();
     temporary_buffers.clear();
+    shader_buffers.clear();
 }
 
 } // namespace Moer::Render

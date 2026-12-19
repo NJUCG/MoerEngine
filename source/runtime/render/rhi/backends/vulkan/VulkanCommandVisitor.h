@@ -63,14 +63,14 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
         std::vector<uint64>   binds;
         auto                  add = [&](const PipelineHandle& pipeline, size_t count = 1) {
             const auto* state = static_cast<const VulkanPipelineState*>(pipeline.GetState());
-            if (!state->binding_template->index_blocks.empty()) {
+            if (!state->GetResourceIndices().empty()) {
                 if (!plan->automatic)
                     plan->automatic = std::make_shared<VulkanAutomaticDescriptors>(device);
                 for (size_t i = 0; reserved && i < count; ++i)
                     reserved = plan->automatic->Reserve(*state, lease);
             }
-            if (state->GetDescriptorMode() != VulkanDescriptorMode::Sets) {
-                const uint64 size = state->binding_template->resource_descriptor_allocation_size;
+            if (state->GetDescriptorMode() == VulkanDescriptorMode::Heap) {
+                const uint64 size = state->GetResourceDescriptorSize();
                 if (size != 0) {
                     binds.insert(binds.end(), count, size);
                 }
@@ -103,7 +103,11 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
             requests.push_back(std::move(binds));
         }
     }
-    // Ordinary binds still use the per-command reservation cursor.
+    // Sets still need automatic descriptor pages, but never reserve heap bytes.
+    if (requests.empty())
+        return device.IsFaulted() ? nullptr : plan;
+
+    // Heap UBO descriptors consume their per-command reservation during replay.
     for (const auto* command : commands) {
         plan->commands.emplace(command, VulkanDescriptorBufferAllocator::Recording{});
     }

@@ -5,15 +5,11 @@
 
 namespace Moer::Render {
 
-VkDescriptorSetLayout VulkanBindlessTables::CreateLayout(
-    VkDevice             device,
-    VulkanDescriptorMode mode,
-    VkDescriptorType     type,
-    uint32               count
-) {
+VkDescriptorSetLayout VulkanBindlessTables::CreateLayout(VkDevice device, VkDescriptorType type, uint32 count) {
     VkDescriptorSetLayoutBinding binding{0, type, count, VK_SHADER_STAGE_ALL};
-    VkDescriptorBindingFlags     flags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
-                                     VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
+    VkDescriptorBindingFlags flags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
+                                     VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT |
+                                     VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
     VkDescriptorSetLayoutBindingFlagsCreateInfo options{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
     options.bindingCount  = 1;
     options.pBindingFlags = &flags;
@@ -21,12 +17,7 @@ VkDescriptorSetLayout VulkanBindlessTables::CreateLayout(
     info.pNext        = &options;
     info.bindingCount = 1;
     info.pBindings    = &binding;
-    if (mode == VulkanDescriptorMode::Sets) {
-        flags |= VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
-        info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-    } else {
-        info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
-    }
+    info.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
     VkDescriptorSetLayout layout{};
     VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device, &info, nullptr, &layout));
     return layout;
@@ -39,18 +30,16 @@ VulkanBindlessTables::VulkanBindlessTables(VulkanDevice& device) :
         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, capacity},
         {VK_DESCRIPTOR_TYPE_SAMPLER, VulkanDevice::bindless_sampler_count},
     };
-    auto&      heap      = device.GetGlobalDescriptorHeap();
-    const auto mode      = device.GetDescriptorMode();
     const auto vk_device = device.GetDevice();
     try {
-        // A pipeline may fall back to conventional sets on a heap/buffer device.
+        // A pipeline may fall back to conventional sets on a Heap device.
         VkDescriptorPoolCreateInfo create{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         create.flags   = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         create.maxSets = create.poolSizeCount = std::size(sizes);
         create.pPoolSizes                     = sizes;
         VK_CHECK_RESULT(vkCreateDescriptorPool(vk_device, &create, nullptr, &pool));
-        if (mode != VulkanDescriptorMode::Sets)
-            lease = heap.CreateDescriptorBufferLease();
+        if (device.GetDescriptorMode() == VulkanDescriptorMode::Heap)
+            lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
 
         for (uint32 i = 0; i < tables.size(); ++i) {
             auto& table              = tables[i];
@@ -58,35 +47,26 @@ VulkanBindlessTables::VulkanBindlessTables(VulkanDevice& device) :
             if (type != VK_DESCRIPTOR_TYPE_SAMPLER)
                 table.free_slots.reserve(capacity);
 
-            table.layout = CreateLayout(vk_device, VulkanDescriptorMode::Sets, type, count);
+            table.layout = CreateLayout(vk_device, type, count);
             VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
             allocate.descriptorPool     = pool;
             allocate.descriptorSetCount = 1;
             allocate.pSetLayouts        = &table.layout;
             VK_CHECK_RESULT(vkAllocateDescriptorSets(vk_device, &allocate, &table.set));
 
-            if (!lease || (type == VK_DESCRIPTOR_TYPE_SAMPLER && mode == VulkanDescriptorMode::Heap))
+            if (!lease || type == VK_DESCRIPTOR_TYPE_SAMPLER)
                 continue;
-            uint64 size = uint64(count) * heap.GetDescriptorSize(type);
-            if (mode == VulkanDescriptorMode::Buffer) {
-                auto buffer_layout = CreateLayout(vk_device, mode, type, count);
-                vkGetDescriptorSetLayoutSizeEXT(vk_device, buffer_layout, &size);
-                vkGetDescriptorSetLayoutBindingOffsetEXT(vk_device, buffer_layout, 0, &table.binding_offset);
-                vkDestroyDescriptorSetLayout(vk_device, buffer_layout, nullptr);
-            }
+            auto&        heap = device.GetGlobalDescriptorHeap();
+            const uint64 size = uint64(count) * heap.GetDescriptorSize(type);
             const auto offset = heap.ReserveDescriptorRange(lease, size);
             if (!offset)
                 throw std::runtime_error("Unable to reserve Vulkan bindless tables");
             table.byte_offset = *offset;
         }
-        const auto&                                                             table = tables[samplers - buffers];
+        const auto& table = tables[samplers - buffers];
         std::array<VkDescriptorImageInfo, VulkanDevice::bindless_sampler_count> sampler_infos{};
         for (uint32 i = 0; i < device.ImmutableSamplerCount(); ++i) {
             sampler_infos[i].sampler = device.GetImmutableSamplers()[i];
-            if (mode == VulkanDescriptorMode::Buffer) {
-                const auto base = table.byte_offset + table.binding_offset;
-                heap.CopyDescriptorToBuffer({VK_DESCRIPTOR_TYPE_SAMPLER, i}, base + uint64(i) * heap.GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLER));
-            }
         }
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         write.dstSet          = table.set;
@@ -119,7 +99,7 @@ uint32 VulkanBindlessTables::Publish(uint32 set, VkWriteDescriptorSet write, Vul
         throw std::runtime_error("Vulkan bindless descriptor capacity exhausted");
     if (lease) {
         auto& heap = device.GetGlobalDescriptorHeap();
-        heap.CopyDescriptorToBuffer(descriptor, table.byte_offset + table.binding_offset + uint64(slot) * heap.GetDescriptorSize(write.descriptorType));
+        heap.CopyDescriptorToBuffer(descriptor, table.byte_offset + uint64(slot) * heap.GetDescriptorSize(write.descriptorType));
     }
     write.dstSet          = table.set;
     write.dstArrayElement = slot;

@@ -414,7 +414,6 @@ bool VulkanRaytracingScene::EnsureAccelerationStructureStorage() {
         );
         const VkAccelerationStructureCreateInfoKHR create_info{
             .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
-            .createFlags = VK_ACCELERATION_STRUCTURE_CREATE_DESCRIPTOR_BUFFER_CAPTURE_REPLAY_BIT_EXT,
             .buffer = replacement->underlying_buffer->GetHandle(),
             .size = replacement->underlying_buffer->GetByteSize(),
             .type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,

@@ -244,9 +244,9 @@ inline void CheckAutomaticBindlessReadback() {
             throw std::runtime_error("Automatic bindless readback did not complete");
         auto result = future->Get();
         if (result.status != ReadbackStatus::Ready || result.ReadValue<uint32>() != 57)
-            throw std::runtime_error("Ordinary and automatic bindless results must both equal 57");
+            throw std::runtime_error("Both binding mode requests must produce 57");
     }
-    std::cout << "[PASS] Ordinary and automatic texture, sampler, raw and structured buffer reads equal 57\n";
+    std::cout << "[PASS] Both pipeline requests read texture, sampler, raw and structured buffers correctly (57)\n";
 }
 
 inline void CheckIndexedUniform() {

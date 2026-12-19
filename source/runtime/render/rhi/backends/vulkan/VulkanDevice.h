@@ -97,6 +97,10 @@ public:
         );
     }
 
+    ShaderBindingMode ResolveShaderBindingMode(ShaderBindingMode) const override {
+        return shader_binding_mode;
+    }
+
     bool SupportsAutomaticBindless(IndexedResourceKind kind) const override;
     bool SupportsRaytracingAccelerationStructures() const override {
         return true;
@@ -347,6 +351,7 @@ private:
     // Shared resources and command queues.
     VmaAllocator allocator = VK_NULL_HANDLE;
     // Construct after the device and samplers; reset before destroying VMA.
+    ShaderBindingMode                                       shader_binding_mode = ShaderBindingMode::AutomaticBindless;
     VulkanDescriptorMode                                    descriptor_mode = VulkanDescriptorMode::Sets;
     VulkanDescriptorCapabilities                            descriptor_caps;
     VulkanDescriptorHeapFunctions                           descriptor_heap_functions;

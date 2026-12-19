@@ -77,10 +77,7 @@ struct RtaoDenoiserPassParam {
 
     float valid_normal_threshold;
     uint  is_motion_weighting_enable;
-    float2 geometry_padding;
-
     float3 camera_position;
-    uint camera_padding;
 };
 
 struct AoCompositeParam {
@@ -129,9 +126,9 @@ struct SmaaSharedPipelineParam {
 };
 
 struct FxaaPipelineParam {
-    uint   fxaa_mode;
     float2 resolution;
     float2 inv_resolution;
+    uint   fxaa_mode;
 };
 
 struct UpsamplePipelineParam {

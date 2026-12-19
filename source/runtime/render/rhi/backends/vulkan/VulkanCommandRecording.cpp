@@ -413,8 +413,9 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
 
     std::shared_ptr<const VulkanDescriptorRecordingPlan> descriptor_plan;
     try {
-        pending.descriptor_lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
-        descriptor_plan          = PrepareDescriptorRecordingPlan(device, pending.submit, pending.descriptor_lease);
+        if (device.GetDescriptorMode() == VulkanDescriptorMode::Heap)
+            pending.descriptor_lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
+        descriptor_plan = PrepareDescriptorRecordingPlan(device, pending.submit, pending.descriptor_lease);
     } catch (const std::bad_alloc&) {
         RejectRecording(
             pending,
@@ -543,7 +544,8 @@ double VulkanCommandRecorder::RecordPreparedCommands(
         if (end_result != VK_SUCCESS) {
             throw VulkanCommandRecordingFailure{"command-buffer-end-failed", end_result};
         }
-        device.GetGlobalDescriptorHeap().FlushDescriptorWrites(pending.descriptor_lease);
+        if (pending.descriptor_lease)
+            device.GetGlobalDescriptorHeap().FlushDescriptorWrites(pending.descriptor_lease);
     }
 
     if (has_cmd && complete_profiling_frame) {

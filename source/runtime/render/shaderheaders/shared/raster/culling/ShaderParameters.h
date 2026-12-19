@@ -40,7 +40,8 @@ struct CullParams {
     uint draw_count;
     uint flags;
     uint hiz_mip_count;
-    uint hiz_mip_handles[CULL_MAX_HIZ_MIPS];
+    uint  padding;
+    uint4 hiz_mip_handles[CULL_MAX_HIZ_MIPS / 4];
 };
 
 struct CullData {

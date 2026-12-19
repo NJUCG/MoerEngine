@@ -4,11 +4,11 @@
 
 #include "VulkanDescriptor.h"
 #include "VulkanPipeline.h"
-#include "VulkanTemporaryBufferAllocator.h"
 #include "shader/ShaderPipeline.h"
 
 #include <array>
 #include <map>
+#include <span>
 
 namespace Moer::Render {
 
@@ -19,15 +19,11 @@ VkBufferView CreateTexelView(VkDevice device, const BufferView& view, EPixelForm
 
 struct VulkanShaderArguments {
     const ArrayArguments&   original;
-    std::span<const uint32> constants = original.constants;
-    Array<TArg>             index_blocks;
+    BufferView              parameters{};
 
     using Table = VulkanDescriptorTable;
     ResourceTables<Table> tables{};
 
-    const TArg& operator[](uint32 index) const {
-        return index < first_index_block ? original[index] : index_blocks.at(index - first_index_block);
-    }
     Table& GetTable(uint32 set) {
         return tables.at(set - first_resource_table);
     }
@@ -44,7 +40,7 @@ public:
     ~VulkanAutomaticDescriptors();
 
     bool Reserve(const VulkanPipelineState& pipeline, const VulkanDescriptorBufferLease& lease);
-    void Bind(const VulkanPipelineState& pipeline, VulkanShaderArguments& arguments, VulkanTemporaryBufferAllocator& uploads);
+    void WriteIndices(const VulkanPipelineState& pipeline, VulkanShaderArguments& arguments, std::span<uint32> data);
 
 private:
     struct Table {
@@ -55,12 +51,12 @@ private:
     };
     Table& GetTable(VulkanDescriptorMode mode, uint32 set);
 
-    uint32 Insert(const VulkanDescriptorSetBinding& binding, Table& table, const IndexedShaderArgument& index, const TArg& argument);
+    uint32 Insert(VkDescriptorType type, Table& table, const IndexedShaderArgument& index, const TArg& argument);
 
     VulkanDevice& device;
     Array<DirectDescriptorRef> shared_descriptors;
 
-    ResourceTables<Table>          buffered;
+    ResourceTables<Table>          heap_tables;
     ResourceTables<Table>          sets;
     std::vector<VkDescriptorPool> pools;
     Array<VkBufferView>           texel_views;

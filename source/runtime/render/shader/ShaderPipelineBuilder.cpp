@@ -2,6 +2,7 @@
 #include "shader/ShaderResourceManager.h"
 
 #include "rhi/ShaderStageUtils.h"
+#include "rhi/ShaderResourceIndex.h"
 #include "rhi/RHIDeviceImpl.h"
 
 #include <algorithm>
@@ -105,6 +106,28 @@ Shader& ShaderManager::ResolvePipelineShader(
     ShaderAsset& asset = std::get<ShaderAsset>(source);
     const auto platform = GetDevice().GetShaderPlatform();
     ApplyShaderConstantLayoutDefines(asset, argument_metadata);
+    auto& env = asset.environment;
+    env.binding_mode = GetDevice().GetImpl()->ResolveShaderBindingMode(env.binding_mode);
+    if (platform == SP_VULKAN_SM6) {
+        env.SetDefine("MOER_PACKED_CONSTANT_BYTES", argument_metadata.GetConstantByteSize());
+        if (env.binding_mode == ShaderBindingMode::Ordinary)
+            return CompileShader(shader_type, std::move(asset));
+        const PackedParameterLayout layout(argument_metadata);
+        const auto arguments = argument_metadata.GetArguments();
+        for (size_t i = 0; i < arguments.size(); ++i) {
+            const auto& arg = arguments[i];
+            if (arg.cpp_info.type == SDA_Constant || arg.cpp_info.type == SDA_BindlessArray)
+                continue;
+            env.SetDefine("MOER_INDEX_OFFSET_" + std::string(arg.name), layout.offsets[i]);
+            env.SetDefine("MOER_INDEX_COUNT_" + std::string(arg.name), arg.cpp_info.array_size);
+        }
+        auto& shader = CompileShader(shader_type, std::move(asset));
+        for (const auto& index : shader.reflection.resource_indices) {
+            if (!GetDevice().GetImpl()->SupportsAutomaticBindless(index.kind))
+                throw std::runtime_error("Vulkan device lacks the bindless table required by " + index.name);
+        }
+        return shader;
+    }
     if (asset.environment.binding_mode == ShaderBindingMode::AutomaticBindless) {
         const auto* enabled = std::getenv("MOER_AUTO_BINDLESS");
         if ((!enabled || std::string_view(enabled) != "0") && platform != SP_METAL_MSL) {

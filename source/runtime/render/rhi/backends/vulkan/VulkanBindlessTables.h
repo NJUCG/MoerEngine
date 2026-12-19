@@ -1,10 +1,14 @@
 #pragma once
 
 #include "VulkanDescriptor.h"
-#include "VulkanDescriptorMode.h"
 #include "rhi/DirectBindless.h"
+#include "rhi/ShaderResourceIndex.h"
 
 namespace Moer::Render {
+
+constexpr bool IsBindlessSet(uint32 set) {
+    return set >= first_resource_table && set <= last_resource_table;
+}
 
 struct VulkanDescriptorTable {
     VkDescriptorSet set         = VK_NULL_HANDLE;
@@ -27,12 +31,11 @@ public:
         return tables.at(set - buffers);
     }
 
-    static VkDescriptorSetLayout CreateLayout(VkDevice device, VulkanDescriptorMode mode, VkDescriptorType type, uint32 count);
+    static VkDescriptorSetLayout CreateLayout(VkDevice device, VkDescriptorType type, uint32 count);
 
 private:
     struct Table : VulkanDescriptorTable {
         VkDescriptorSetLayout layout         = VK_NULL_HANDLE;
-        uint64                binding_offset = 0;
         Array<uint32>         free_slots;
         uint32                next = 1;
     };
@@ -48,5 +51,9 @@ private:
     VulkanDescriptorBufferLease lease;
     std::array<Table, 3>        tables;
 };
+
+constexpr bool IsPagedBindlessSet(uint32 set) {
+    return IsBindlessSet(set) && set > VulkanBindlessTables::samplers;
+}
 
 } // namespace Moer::Render

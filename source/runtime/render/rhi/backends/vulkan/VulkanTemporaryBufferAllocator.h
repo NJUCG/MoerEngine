@@ -89,6 +89,8 @@ private:
 
     // Independent buffers are released together when this recording retires.
     Array<TemporaryBufferPtr> temporary_buffers;
+    // Bindless descriptors retain shader views through the same intrusive count.
+    Array<BufferRef> shader_buffers;
 };
 
 } // namespace Moer::Render

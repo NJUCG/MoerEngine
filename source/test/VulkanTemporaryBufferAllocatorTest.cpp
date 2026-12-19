@@ -96,12 +96,17 @@ int main() {
         allocator.AllocateUploadBuffer(128 * 1024, 16);
         allocator.AllocateReadbackBuffer(128 * 1024, 16);
         allocator.AllocateScratch(1024);
-        allocator.AllocateShaderBuffer(1024);
+        const auto shader_view = allocator.AllocateShaderBuffer(1024);
         Check(live_buffers == 6, "independent buffers were released before recording retirement");
         fail_on_attempt = allocation_attempts + 1;
         CheckAllocationFailure([&] { allocator.AllocateScratch(1024); });
         Check(live_buffers == 6, "failed allocation changed existing ownership");
-        allocator.Reset();
+        {
+            // TLAS shuffle descriptors can outlive the allocator's recording reference.
+            BufferRef descriptor_owner(shader_view.buffer);
+            allocator.Reset();
+            Check(live_buffers == 3, "retirement destroyed a shader buffer still retained by a descriptor");
+        }
         Check(live_buffers == 2, "retirement did not release independent buffers");
 
         const auto block = allocator.AllocateUniformBuffer(48, 256);

@@ -2,7 +2,7 @@
 #include "VulkanDevice.h"
 #include "VulkanEnumTranslator.h"
 #include "VulkanMacroUtils.h"
-#include "misc/Alignment.h"
+#include <algorithm>
 
 namespace Moer::Render {
 
@@ -17,7 +17,7 @@ VulkanAutomaticDescriptors::~VulkanAutomaticDescriptors() {
 }
 
 VulkanAutomaticDescriptors::Table& VulkanAutomaticDescriptors::GetTable(VulkanDescriptorMode mode, uint32 set) {
-    return (mode == VulkanDescriptorMode::Sets ? sets : buffered).at(set - first_resource_table);
+    return (mode == VulkanDescriptorMode::Sets ? sets : heap_tables).at(set - first_resource_table);
 }
 
 bool VulkanAutomaticDescriptors::Reserve(
@@ -25,28 +25,28 @@ bool VulkanAutomaticDescriptors::Reserve(
     const VulkanDescriptorBufferLease& lease
 ) {
     const auto mode = pipeline.GetDescriptorMode();
-    for (const auto& [set, binding] : pipeline.binding_template->set_bindings) {
-        if (!binding.IsIndexed() || set <= VulkanBindlessTables::samplers)
+    for (const auto& [set, layout] : pipeline.GetSetLayouts()) {
+        if (!IsPagedBindlessSet(set))
             continue;
         auto& table = GetTable(mode, set);
         // Prepare and replay visit the commands in submission order. Count every
         // argument as a new slot. Reusing a view can only delay a page change.
-        if (binding.indexed_argument_count > descriptor_page_capacity)
+        if (layout.bindless_argument_count > descriptor_page_capacity)
             return false;
-        if (binding.indexed_argument_count <= table.remaining) {
-            table.remaining -= binding.indexed_argument_count;
+        if (layout.bindless_argument_count <= table.remaining) {
+            table.remaining -= layout.bindless_argument_count;
             continue;
         }
-        table.remaining = descriptor_page_capacity - binding.indexed_argument_count;
+        table.remaining = descriptor_page_capacity - layout.bindless_argument_count;
         auto& page = table.pages.emplace_back();
-        if (mode != VulkanDescriptorMode::Sets) {
-            const auto offset = device.GetGlobalDescriptorHeap().ReserveDescriptorRange(lease, binding.table_size);
+        if (mode == VulkanDescriptorMode::Heap) {
+            const auto offset = device.GetGlobalDescriptorHeap().ReserveDescriptorRange(lease, layout.table_page_bytes);
             if (!offset)
                 return false;
             page.byte_offset = *offset;
             continue;
         }
-        VkDescriptorPoolSize       size{binding.indexed_type, descriptor_page_capacity};
+        VkDescriptorPoolSize       size{layout.TableBinding().descriptorType, descriptor_page_capacity};
         VkDescriptorPoolCreateInfo create{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         create.flags         = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         create.maxSets       = 1;
@@ -55,11 +55,11 @@ bool VulkanAutomaticDescriptors::Reserve(
         auto& pool           = pools.emplace_back();
         if (vkCreateDescriptorPool(device.GetDevice(), &create, nullptr, &pool) != VK_SUCCESS)
             return false;
-        auto                        layout = pipeline.GetDescriptorSetLayout(set);
+        const auto                  native_layout = pipeline.GetDescriptorSetLayout(set);
         VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         allocate.descriptorPool     = pool;
         allocate.descriptorSetCount = 1;
-        allocate.pSetLayouts        = &layout;
+        allocate.pSetLayouts        = &native_layout;
         if (vkAllocateDescriptorSets(device.GetDevice(), &allocate, &page.set) != VK_SUCCESS)
             return false;
     }
@@ -67,12 +67,11 @@ bool VulkanAutomaticDescriptors::Reserve(
 }
 
 uint32 VulkanAutomaticDescriptors::Insert(
-    const VulkanDescriptorSetBinding& binding,
-    Table&                            table,
-    const IndexedShaderArgument&      index,
-    const TArg&                       argument
+    VkDescriptorType             type,
+    Table&                       table,
+    const IndexedShaderArgument& index,
+    const TArg&                  argument
 ) {
-    const auto type = binding.indexed_type;
     if (type == VK_DESCRIPTOR_TYPE_SAMPLER)
         return device.GetSamplerIndex(std::get<Sampler>(argument));
     const auto arg_type = ResourceInfo(index.kind).argument;
@@ -114,7 +113,7 @@ uint32 VulkanAutomaticDescriptors::Insert(
                     throw std::invalid_argument("Invalid automatic Vulkan descriptor");
             }
         }();
-        heap.CopyDescriptorToBuffer(descriptor, page.byte_offset + binding.table_binding_offset + uint64(slot) * heap.GetDescriptorSize(type));
+        heap.CopyDescriptorToBuffer(descriptor, page.byte_offset + uint64(slot) * heap.GetDescriptorSize(type));
         return slot;
     }
 
@@ -157,18 +156,17 @@ uint32 VulkanAutomaticDescriptors::Insert(
     return slot;
 }
 
-void VulkanAutomaticDescriptors::Bind(
-    const VulkanPipelineState&      pipeline,
-    VulkanShaderArguments&          arguments,
-    VulkanTemporaryBufferAllocator& uploads
+void VulkanAutomaticDescriptors::WriteIndices(
+    const VulkanPipelineState& pipeline,
+    VulkanShaderArguments&     arguments,
+    std::span<uint32>          data
 ) {
-    const auto  mode     = pipeline.GetDescriptorMode();
-    const auto& bindings = *pipeline.binding_template;
-    for (const auto& [set, binding] : bindings.set_bindings) {
-        if (!binding.IsIndexed() || set <= VulkanBindlessTables::samplers)
+    const auto mode = pipeline.GetDescriptorMode();
+    for (const auto& [set, layout] : pipeline.GetSetLayouts()) {
+        if (!IsPagedBindlessSet(set))
             continue;
         auto& table = GetTable(mode, set);
-        if (table.views.size() + binding.indexed_argument_count > descriptor_page_capacity) {
+        if (table.views.size() + layout.bindless_argument_count > descriptor_page_capacity) {
             ++table.current_page;
             table.views.clear();
         }
@@ -176,20 +174,25 @@ void VulkanAutomaticDescriptors::Bind(
             arguments.GetTable(set) = table.pages.at(table.current_page);
     }
 
-    for (const auto& block : bindings.index_blocks) {
-        Array<uint32> data;
-        for (const auto& index : block) {
-            const auto   set  = ResourceInfo(index.kind).set;
-            const uint32 word = index.byte_offset / sizeof(uint32);
-            if (data.size() <= word)
-                data.resize(word + 1);
-            data[word] = Insert(bindings.set_bindings.at(set), GetTable(mode, set), index, arguments.original.args.at(index.argument));
-        }
-        const auto bytes     = Moer::AlignUp<uint64>(data.size() * sizeof(uint32), 16);
-        const auto alignment = device.GetCoreProperties().core_1_0.limits.minUniformBufferOffsetAlignment;
-        auto       view      = uploads.AllocateUniformBuffer(bytes, static_cast<uint32>(alignment));
-        device.CopyData(view, data.data(), data.size() * sizeof(uint32));
-        arguments.index_blocks.emplace_back(view);
+    for (const auto& index : pipeline.GetResourceIndices()) {
+        const auto set = ResourceInfo(index.kind).set;
+        const auto type = pipeline.GetSetLayouts().at(set).TableBinding().descriptorType;
+        auto& table = GetTable(mode, set);
+        const auto& arg = arguments.original.args.at(index.argument);
+        auto* words = data.data() + index.byte_offset / sizeof(uint32);
+        const auto write_array = [&](const auto& views) {
+            if (views.empty() || views.size() > index.count)
+                throw std::invalid_argument("Invalid bindless resource array length");
+            for (size_t i = 0; i < views.size(); ++i)
+                words[i] = Insert(type, table, index, TArg{views[i]});
+            std::fill(words + views.size(), words + index.count, words[views.size() - 1]);
+        };
+        if (index.count == 1)
+            *words = Insert(type, table, index, arg);
+        else if (ResourceInfo(index.kind).argument == SDA_Buffer)
+            write_array(std::get<BufferViewArray>(arg));
+        else
+            write_array(std::get<TextureViewArray>(arg));
     }
 }
 

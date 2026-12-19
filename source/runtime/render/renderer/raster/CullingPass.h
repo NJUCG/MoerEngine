@@ -440,7 +440,7 @@ private:
         params.hiz_mip_count = hiz_mip_count;
 
         for (uint32 mip = 0; mip < hiz_mip_count; ++mip) {
-            params.hiz_mip_handles[mip] = context.textures.hiz_previous.mip_handles[mip];
+            params.hiz_mip_handles[mip / 4][mip % 4] = context.textures.hiz_previous.mip_handles[mip];
         }
 
         data.previous_view_proj = Transpose(context.hiz_data.previous_view_proj);

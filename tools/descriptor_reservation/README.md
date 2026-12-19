@@ -5,7 +5,7 @@
 ## 正确性
 
 ```powershell
-cmake --build build --config Debug --target MoerEditor TestVulkanDescriptorBufferAllocator TestVulkanDescriptorBackend TestRHIParallelRecordVulkan --parallel 12
+cmake --build build --config Debug --target MoerEditor TestVulkanDescriptorBufferAllocator TestVulkanDescriptorBackend TestVulkanDescriptorPolicy TestShaderConstants --parallel 12
 ctest --test-dir build -C Debug -R '^(VulkanDescriptorBufferAllocatorContract|VulkanDescriptorPolicyContract|ShaderConstantsContract)$' --output-on-failure
 python tools/descriptor_backends/run_matrix.py --validation-layer-dir build/descriptor-validation/layer --output build/descriptor-reservation-backends
 ```
@@ -14,22 +14,22 @@ python tools/descriptor_backends/run_matrix.py --validation-layer-dir build/desc
 
 容量对照使用同一个 64 KiB 池和 32 B 请求：旧路径首次请求保留整个 64 KiB，只容纳一个 lease；新路径按 256 B atom 隔离，可容纳 256 个 lease。这是小提交尾部浪费的受控对照，不代表一般场景获得 256 倍容量。
 
-GPU 压力与失败回退使用真实 shader 回读：
+Heap 容量压力测试使用真实 shader 回读。
 
 ```powershell
 $env:VK_LAYER_PATH = (Resolve-Path build/descriptor-validation/layer).Path
 $env:DISABLE_VULKAN_OBS_CAPTURE = '1'
-$env:MOER_VULKAN_DESCRIPTORS = 'buffer' # 同样执行 heap
+$env:MOER_VULKAN_DESCRIPTORS = 'heap'
 $env:MOER_VULKAN_PUSH_DESCRIPTORS = '0'
 Push-Location target/bin/Debug
 try {
-    ./TestVulkanDescriptorBackend.exe --parallel --reservation-pressure
-    ./TestVulkanDescriptorBackend.exe --parallel --inject-worker-failure
-    ./TestRHIParallelRecordVulkan.exe --parallel --inject-worker-failure
+    ./TestVulkanDescriptorBackend.exe --reservation-pressure
 } finally { Pop-Location }
 ```
 
-压力测试先用独立 lease 占满池，再提交包含“污染输入的 upload + bindless dispatch”的事务。检查完成回调一次、成功回调零次、signal fence 为 Rejected 而非 Failed；释放占位 lease 后的完整回读仍须看到未污染的输入。测试会产生预期的容量拒绝及依赖拒绝日志。Worker 注入测试须在日志中出现 `serial-fallback-worker-failure`，并通过完整回读，防止仅开启选项却未走并行路径。
+压力测试先用独立 lease 占满池，再提交包含“污染输入的 upload + bindless dispatch”的事务。检查完成回调一次、成功回调零次、signal fence 为 Rejected 而非 Failed；释放占位 lease 后的完整回读仍须看到未污染的输入。测试会产生预期的容量拒绝及依赖拒绝日志。
+
+## 历史验证记录（含已移除的 Buffer 后端）
 
 2026-10-24 本机 Debug、RTX 4080 SUPER、Khronos validation layer 下：
 

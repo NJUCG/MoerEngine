@@ -60,8 +60,6 @@ public:
     // optional extensions
     bool has_ext_descriptor_heap                         = false;
     bool has_khr_maintenance5                            = false;
-    bool has_descriptor_buffer_push                      = false;
-    bool has_ext_descriptor_buffer                       = false;
     bool has_khr_acceleration_structure                  = false;
     bool has_khr_ray_tracing_pipeline                    = false;
     bool has_khr_ray_query                               = false;
