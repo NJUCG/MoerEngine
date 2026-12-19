@@ -399,7 +399,7 @@ void VulkanCopyQueue::CommitRuntimeSubmitCompletion(
             recorded.timeline != 0,
             std::move(recorded.submit),
             std::move(recorded.command_contexts),
-            VulkanDescriptorBufferLease{},
+            Array<VulkanDescriptorBufferLease>{},
             Array<RHIResource*>{}
         );
         retirement_enqueued_serial    = retirement_serial;

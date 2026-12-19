@@ -35,6 +35,7 @@ public:
     using Program     = Array<Instruction>;
 
     static Program Compile(const CmdSubmit& submit);
+    static Program Compile(std::span<const UniquePtr<Command>> commands, const TCachedArgArray& cached_args);
     VulkanResourceStateValidator(VulkanDevice& device, EQueueType queue, const Program& program, const CmdSubmit* submit = nullptr, VulkanTimeline* timeline = nullptr, uint64 point = 0);
     ~VulkanResourceStateValidator();
     VulkanResourceStateValidator(const VulkanResourceStateValidator&)            = delete;

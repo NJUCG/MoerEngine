@@ -12565,6 +12565,24 @@ void RunOrderedCommandBufferBatch() {
     using namespace std::chrono_literals;
     NativeSubmissionCapture capture;
     ScopedNativeSubmissionObserver observer(capture);
+
+    // A later producer may fail after a worker finished its native recording.
+    // Dropping the private generation must resolve waiters without submission.
+    QueryFuture abandoned;
+    {
+        CommandList part(EQueueType::Graphics);
+        part.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+        const auto query = part.BeginTimestampQuery("AbandonedRange");
+        abandoned = query.GetFuture();
+        part.EndTimestampQuery(query);
+        part.FinishTranslationRange(true);
+        auto packet = part.Submit();
+        if (packet.translation_ranges.empty() || !packet.translation_ranges.front().recording)
+            throw std::runtime_error("missing native recording before cancellation");
+    }
+    if (!abandoned.WaitFor(5s) || abandoned.Status() != QueryStatus::Error || capture.Count() != 0)
+        throw std::runtime_error("abandoned native recording leaked a query or a submission");
+
     for (uint32 iteration = 0; iteration < 3; ++iteration) {
         CommandList merged(EQueueType::Graphics);
         merged.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
@@ -12575,10 +12593,14 @@ void RunOrderedCommandBufferBatch() {
             const auto query = part.BeginTimestampQuery("Batch");
             result = query.GetFuture();
             part.EndTimestampQuery(query);
-            part.FinishTranslationRange();
+            part.FinishTranslationRange(iteration != 0);
             merged.AppendRecorded(std::move(part));
         }
         auto packet = merged.Submit();
+        for (const auto& range : packet.translation_ranges) {
+            if (bool(range.recording) != (iteration != 0))
+                throw std::runtime_error("early command buffer not preserved by frontend merge");
+        }
         if (packet.segments.size() != 1 || packet.translation_ranges.size() != results.size() ||
             !merged.Submit().translation_ranges.empty()) {
             throw std::runtime_error("recording boundaries crossed submission generations");

@@ -955,7 +955,7 @@ public:
      * publishes it to RHI.
      */
     RENDER_API void AppendRecorded(CommandList&& source);
-    RENDER_API void FinishTranslationRange();
+    RENDER_API void FinishTranslationRange(bool translate_early = false);
 
     // CommandList must remain at a stable address for the lifetime of the
     // returned lease.

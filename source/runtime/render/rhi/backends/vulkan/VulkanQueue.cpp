@@ -234,7 +234,7 @@ void VulkanCommandQueue::RejectForRuntime(
             false,
             std::move(submit),
             VulkanRecordingContexts{},
-            VulkanDescriptorBufferLease{},
+            Array<VulkanDescriptorBufferLease>{},
             Array<RHIResource*>{}
         );
         retirement_enqueued_serial = retirement_serial;
@@ -350,7 +350,7 @@ void VulkanCommandQueue::CommitRuntimeSubmitCompletion(
             outcome.Succeeded(),
             std::move(recorded.submit),
             std::move(recorded.command_contexts),
-            std::move(recorded.descriptor_lease),
+            std::move(recorded.descriptor_leases),
             std::move(recorded.deferred_releases)
         );
         retirement_enqueued_serial    = retirement_serial;

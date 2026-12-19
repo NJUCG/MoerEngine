@@ -439,7 +439,7 @@ private:
         return true;
     }
 
-    [[nodiscard]] std::string RecordFrontendRange(FrontendRecordJob job) noexcept {
+    [[nodiscard]] std::string RecordFrontendRange(FrontendRecordJob job, bool worker = false) noexcept {
         std::string_view pass_name{};
         try {
             RHIThreadRoleScope record_owner(ERHIThreadRole::RecordWorker);
@@ -488,7 +488,12 @@ private:
                 }
             }
             if (parallel_recording_enabled) {
-                commands.FinishTranslationRange();
+                // Only self-contained interior ranges can run ahead of the compiler's
+                // ordered handoff. Leave frame-level profiling at both ends to RHI.
+                const auto& range = job.range;
+                const bool interior = range.first_unit != 0 && range.first_unit + range.unit_count <
+                    graph.compiled_plan.frontend_record_units.size();
+                commands.FinishTranslationRange(worker && interior);
             }
             return {};
         } catch (const std::exception& exception) {
@@ -529,7 +534,7 @@ private:
                 record_task_events.emplace_back(LambdaTask::Dispatch(
                     [this, job = std::move(jobs[dispatched_count]), completion]() mutable {
                         // Finish only after recording and job destruction stop touching this executor.
-                        auto error = RecordFrontendRange(std::move(job));
+                        auto error = RecordFrontendRange(std::move(job), true);
                         completion->Finish(std::move(error));
                     }
                 ));

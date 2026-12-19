@@ -408,7 +408,7 @@ void AppendExplicitBarriers(VulkanResourceStateValidator::Program& program, cons
 
 template<typename Record>
 void CollectCommandAccesses(
-    const CmdSubmit&                            submit,
+    const TCachedArgArray&                      cached_args,
     const Command&                              command,
     const ResourceAccessScopeCmd*               scope,
     const Array<const ResourceAccessScopeCmd*>& parents,
@@ -461,7 +461,7 @@ void CollectCommandAccesses(
         }
         case Command::EType::ShaderDispatch: {
             const auto& dispatch_cmd = static_cast<const DispatchCmd&>(command);
-            CollectPipelineAccesses(dispatch_cmd.Args(submit.cached_args), dispatch_cmd.Pipeline(), scope, parents, record);
+            CollectPipelineAccesses(dispatch_cmd.Args(cached_args), dispatch_cmd.Pipeline(), scope, parents, record);
             const auto parameter = dispatch_cmd.Param();
             if (const auto* indirect = std::get_if<DispatchIndirectParam>(&parameter)) {
                 record({indirect->indirect, BarrierState::Buffer(ERHIPipelineStageFlags::PS_DRAW_INDIRECT, ERHIAccessFlags::INDIRECT_COMMAND_READ)});
@@ -480,7 +480,7 @@ void CollectCommandAccesses(
                 if (const auto* args = std::get_if<ArrayArguments>(&element.args)) {
                     CollectPipelineAccesses(*args, element.handle, scope, parents, record);
                 } else {
-                    CollectPipelineAccesses(submit.cached_args.at(std::get<ArrayArgReference>(element.args).handle), element.handle, scope, parents, record);
+                    CollectPipelineAccesses(cached_args.at(std::get<ArrayArgReference>(element.args).handle), element.handle, scope, parents, record);
                 }
             }
             CollectDrawAccesses(multi_draw_cmd, scope != nullptr, record);
@@ -524,15 +524,21 @@ void CollectCommandAccesses(
 } // namespace
 
 VulkanResourceStateValidator::Program VulkanResourceStateValidator::Compile(const CmdSubmit& submit) {
+    return Compile(submit.cmds, submit.cached_args);
+}
+
+VulkanResourceStateValidator::Program VulkanResourceStateValidator::Compile(
+    std::span<const UniquePtr<Command>> commands, const TCachedArgArray& cached_args
+) {
     Program                              program;
     const ResourceAccessScopeCmd*        scope = nullptr;
     Array<const ResourceAccessScopeCmd*> parents;
-    for (const auto& owner : submit.cmds) {
+    for (const auto& owner : commands) {
         if (!owner) {
             throw std::logic_error("resource-state validation encountered a null command");
         }
         const auto& current = *owner;
-        if (!current.CachedArgumentReferencesAreValid(submit.cached_args.size())) {
+        if (!current.CachedArgumentReferencesAreValid(cached_args.size())) {
             throw std::logic_error("resource-state validation encountered an invalid cached argument reference");
         }
         const auto record = [&](const RHIResourceAccess& access, bool storage_binding = false) {
@@ -566,7 +572,7 @@ VulkanResourceStateValidator::Program VulkanResourceStateValidator::Compile(cons
                 AppendExplicitBarriers(program, static_cast<const BarrierCmd&>(current));
                 break;
             default:
-                CollectCommandAccesses(submit, current, scope, parents, record);
+                CollectCommandAccesses(cached_args, current, scope, parents, record);
                 break;
         }
     }

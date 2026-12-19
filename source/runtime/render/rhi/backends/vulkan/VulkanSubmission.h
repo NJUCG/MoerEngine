@@ -56,7 +56,7 @@ struct VulkanPendingSubmission {
     bool                                has_native_commands{false};
     Array<VkSemaphoreSubmitInfo>        native_waits;
     Array<VkSemaphoreSubmitInfo>        native_signals;
-    VulkanDescriptorBufferLease         descriptor_lease;
+    Array<VulkanDescriptorBufferLease>  descriptor_leases;
     Array<RHIResource*>                 deferred_releases;
     VulkanResourceStateValidator::Program resource_state_program;
     RHITransferableOwnershipGate::Lease execution_lease{};
@@ -78,7 +78,7 @@ struct VulkanSubmissionCompletion {
         bool                              _owns_queue_timeline,
         CmdSubmit&&                       _submit,
         VulkanRecordingContexts&&          _command_contexts,
-        VulkanDescriptorBufferLease&&     _descriptor_lease,
+        Array<VulkanDescriptorBufferLease>&& _descriptor_leases,
         Array<RHIResource*>&&             _deferred_releases
     ) noexcept :
         timeline(_timeline),
@@ -89,7 +89,7 @@ struct VulkanSubmissionCompletion {
         owns_queue_timeline(_owns_queue_timeline),
         submit(std::move(_submit)),
         command_contexts(std::move(_command_contexts)),
-        descriptor_lease(std::move(_descriptor_lease)),
+        descriptor_leases(std::move(_descriptor_leases)),
         deferred_releases(std::move(_deferred_releases)) {}
 
     void Complete(VulkanDevice& device, VulkanTimeline& timeline);
@@ -102,7 +102,7 @@ struct VulkanSubmissionCompletion {
     bool                            owns_queue_timeline{false};
     CmdSubmit                       submit;
     VulkanRecordingContexts         command_contexts;
-    VulkanDescriptorBufferLease     descriptor_lease;
+    Array<VulkanDescriptorBufferLease> descriptor_leases;
     Array<RHIResource*>             deferred_releases;
     bool                            gpu_success{false};
     bool                            release_safe{false};

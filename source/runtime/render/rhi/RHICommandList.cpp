@@ -467,7 +467,7 @@ CmdSubmit CommandList::Submit() {
     return std::move(submit);
 }
 
-void CommandList::FinishTranslationRange() {
+void CommandList::FinishTranslationRange(bool translate_early) {
     if (commands.empty() || !translation_ranges.empty() || !scope_stack.empty() ||
         current_barriers || HasOpenQueries() || queue_type != EQueueType::Graphics ||
         resource_state_ownership != ERHIResourceStateOwnership::Compiled ||
@@ -475,6 +475,11 @@ void CommandList::FinishTranslationRange() {
         return;
     }
     translation_ranges.push_back({0, commands.size()});
+    if (translate_early && RenderDevice::IsInitialized()) {
+        RHIThreadRoleScope translate(ERHIThreadRole::Translate);
+        translation_ranges.back().recording =
+            RenderDevice::Get().GetImpl()->TryTranslateGraphicsRange(commands, cached_args);
+    }
 }
 
 void CommandList::AppendRecorded(CommandList&& _source) {

@@ -74,6 +74,9 @@ public:
     CopyQueue& GetCopyQueue() override;
 
     VulkanCommandRecorder& GetCommandRecorder(EQueueType type);
+    std::unique_ptr<RHIRecordedCommands> TryTranslateGraphicsRange(
+        std::span<const UniquePtr<Command>> commands, const TCachedArgArray& arguments
+    ) override;
 
     RHIQueueTopology GetQueueTopology() const override;
     void WaitIdle() override;

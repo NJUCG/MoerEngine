@@ -135,7 +135,7 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& device, VulkanTimeline& 
             if (!command_context->CompleteSuccessCallbacks()) recycle_context = false;
         }
     }
-    if (descriptor_lease) {
+    for (auto& descriptor_lease : descriptor_leases) {
         // A failed wait does not prove that GPU reads stopped. Unrecycled
         // descriptor ranges remain unavailable until heap teardown.
         if (!gpu_submitted || gpu_success) {

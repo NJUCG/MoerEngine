@@ -48,10 +48,16 @@ struct RHICommandLifetime {
     Array<std::shared_ptr<const void>>                    owners;
 };
 
-// Half-open recording boundary within one queue submission and completion.
+// Owns a private, unsubmitted native recording. Discarding the stream must
+// release its storage without publishing any GPU work or completion results.
+struct RHIRecordedCommands {
+    virtual ~RHIRecordedCommands() = default;
+};
+
 struct RHITranslationRange {
-    size_t begin;
-    size_t end;
+    size_t                               begin;
+    size_t                               end;
+    std::unique_ptr<RHIRecordedCommands> recording{};
 };
 
 struct CmdSubmit {

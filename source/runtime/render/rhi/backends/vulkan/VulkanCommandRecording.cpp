@@ -456,11 +456,52 @@ void RecordIndependentRanges(size_t begin, size_t end, const Record& record) {
 
 } // namespace
 
+// An unpublished range has no queue timeline or externally visible side effects.
+// If another producer fails, regular CommandList destruction abandons this CB.
+struct VulkanRecordedCommands final : RHIRecordedCommands {
+    explicit VulkanRecordedCommands(VulkanDevice& owner) : device(owner) {}
+    ~VulkanRecordedCommands() override {
+        context.reset();
+        if (lease) device.GetGlobalDescriptorHeap().RecycleDescriptorBufferLease(std::move(lease));
+    }
+    VulkanDevice&                     device;
+    UniquePtr<VulkanCommandContext>    context;
+    VulkanDescriptorBufferLease       lease;
+};
+
+std::unique_ptr<RHIRecordedCommands> VulkanDevice::TryTranslateGraphicsRange(
+    std::span<const UniquePtr<Command>> commands, const TCachedArgArray& arguments
+) {
+    if (IsFaulted() || commands.empty() || !CanRecordIndependently(commands, true)) return {};
+    MOER_PROFILE_SCOPE("Vulkan.TranslateReadyRange");
+    // Local validation protects argument lookup. The final submission still
+    // validates the concatenated resource program and commits it only on success.
+    (void)VulkanResourceStateValidator::Compile(commands, arguments);
+    const auto queries = ValidateRecordingRequest(*this, commands, EQueueType::Graphics);
+    auto result = std::make_unique<VulkanRecordedCommands>(*this);
+    if (GetDescriptorMode() == VulkanDescriptorMode::Heap)
+        result->lease = GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
+    auto descriptors = PrepareDescriptorRecordingPlan(*this, commands, result->lease);
+    if (!descriptors) return {}; // Normal submission preflight handles capacity failure.
+
+    result->context = GetCommandRecorder(EQueueType::Graphics).AcquireContext();
+    auto& context = *result->context;
+    context.EnsureQueryCapacity(queries.timestamps, queries.occlusions);
+    auto& native = context.GetCommandList();
+    native.SetDescriptorRecordingPlan(std::move(descriptors));
+    if (native.Begin() != VK_SUCCESS) throw std::runtime_error("early command buffer begin failed");
+    VulkanCommandVisitor visitor(*this, context, native, arguments);
+    RecordCompiledCommands(*this, context, commands, visitor, EQueueType::Graphics);
+    if (native.End() != VK_SUCCESS) throw std::runtime_error("early command buffer end failed");
+    return result;
+}
+
 struct VulkanCommandRecorder::RecordingRange {
     std::span<const UniquePtr<Command>>                commands;
     QueryRequirements                                 queries{};
     std::shared_ptr<const VulkanDescriptorRecordingPlan> descriptors;
     bool                                                parallel{false};
+    VulkanRecordedCommands*                             prepared{nullptr};
 };
 
 void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
@@ -484,12 +525,22 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
         };
         size_t cursor = 0;
         if (queue_type == EQueueType::Graphics) {
-            for (const auto& range : pending.submit.translation_ranges) {
+            for (auto& range : pending.submit.translation_ranges) {
                 if (range.begin < cursor || range.begin >= range.end || range.end > commands.size())
                     throw std::logic_error("invalid RDG translation range");
                 // Prefix, control passes and UI can surround the parallel ranges.
                 if (cursor < range.begin) append(cursor, range.begin);
                 append(range.begin, range.end, true);
+                // A standalone first/last range may need the queue-wide profiler
+                // prologue or epilogue after its final position becomes known.
+                if ((range.begin == 0 && pending.submit.BeginsProfilingFrame()) ||
+                    (range.end == commands.size() && pending.submit.EndsProfilingFrame())) {
+                    range.recording.reset();
+                }
+                if (range.recording) {
+                    ranges.back().prepared = static_cast<VulkanRecordedCommands*>(range.recording.get());
+                    ranges.back().parallel = false;
+                }
                 cursor = range.end;
             }
         }
@@ -510,12 +561,21 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
         return;
     }
 
+    bool descriptors_ready = true;
     try {
-        if (device.GetDescriptorMode() == VulkanDescriptorMode::Heap)
-            pending.descriptor_lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
+        VulkanDescriptorBufferLease lease;
+        pending.descriptor_leases.reserve(ranges.size());
         for (auto& range : ranges) {
-            range.descriptors = PrepareDescriptorRecordingPlan(device, range.commands, pending.descriptor_lease);
-            if (!range.descriptors) break;
+            if (range.prepared) continue;
+            if (!lease && device.GetDescriptorMode() == VulkanDescriptorMode::Heap) {
+                lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
+                pending.descriptor_leases.push_back(lease);
+            }
+            range.descriptors = PrepareDescriptorRecordingPlan(device, range.commands, lease);
+            if (!range.descriptors) {
+                descriptors_ready = false;
+                break;
+            }
         }
     } catch (const std::bad_alloc&) {
         RejectRecording(
@@ -525,7 +585,7 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
         );
         return;
     }
-    if (!ranges.back().descriptors) {
+    if (!descriptors_ready) {
         RejectRecording(
             pending,
             device.IsFaulted() ? VulkanOperationResult{EVulkanOperationStatus::Faulted, device.GetFirstFaultResult()} :
@@ -535,10 +595,16 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
         return;
     }
 
-    // Prepare all ranges before any native recording consumes command payloads.
+    // Only side-effect-free commands may have been recorded by RDG workers.
     try {
         pending.command_contexts.reserve(ranges.size());
         for (const auto& range : ranges) {
+            if (range.prepared) {
+                auto& early = *range.prepared;
+                if (early.lease) pending.descriptor_leases.push_back(std::move(early.lease));
+                pending.command_contexts.emplace_back(std::move(early.context));
+                continue;
+            }
             pending.command_contexts.emplace_back(AcquireContext());
             PrepareQueryPools(*pending.command_contexts.back(), range.queries, queue_type, pending.timeline);
         }
@@ -599,6 +665,7 @@ double VulkanCommandRecorder::RecordPreparedCommands(
     Timer timer;
     const auto record = [&](size_t index) {
         const auto& range = ranges[index];
+        if (range.prepared) return;
         auto& context = *pending.command_contexts[index];
         auto& command_list = context.GetCommandList();
         VulkanCommandVisitor visitor(
@@ -657,8 +724,17 @@ double VulkanCommandRecorder::RecordPreparedCommands(
         RecordIndependentRanges(begin, end, record);
         begin = end;
     }
-    if (pending.descriptor_lease)
-        device.GetGlobalDescriptorHeap().FlushDescriptorWrites(pending.descriptor_lease);
+    for (const auto& lease : pending.descriptor_leases)
+        device.GetGlobalDescriptorHeap().FlushDescriptorWrites(lease);
+    const auto ready = std::count_if(ranges.begin(), ranges.end(), [](const auto& range) {
+        return range.prepared != nullptr;
+    });
+    if (ready) {
+        static std::once_flag logged;
+        std::call_once(logged, [=] {
+            LOG_INFO("[Vulkan][RecordingRanges] adopted {} buffers from frontend workers", ready);
+        });
+    }
 
     if (complete_profiling_frame) {
         timer.Stop();
