@@ -244,13 +244,13 @@ struct VulkanCommandPreparation {
 void RecordCompiledCommands(
     VulkanDevice&         device,
     VulkanCommandContext& context,
-    CmdSubmit&            submit,
+    std::span<const UniquePtr<Command>> commands,
     VulkanCommandVisitor& visitor,
     EQueueType            queue,
     bool                  suppress_timestamp_queries = false
 ) {
     VulkanCommandPreparation preparation{device, context.GetTemporaryBufferAllocator(), queue};
-    for (const auto& command : submit.cmds) {
+    for (const auto& command : commands) {
         if (suppress_timestamp_queries && command->Type() == Command::EType::Query) {
             continue;
         }
@@ -309,7 +309,7 @@ void VulkanCommandRecorder::RecordCopyCommands(
     VulkanCommandVisitor  visitor(device, context, native, submit.cached_args);
     VK_CHECK_RESULT(native.Begin());
     native.BeginLabel("Copy", {0.0f, 1.0f, 1.0f, 1.0f});
-    RecordCompiledCommands(device, context, submit, visitor, EQueueType::Copy, suppress_timestamp_queries);
+    RecordCompiledCommands(device, context, submit.cmds, visitor, EQueueType::Copy, suppress_timestamp_queries);
     native.EndLabel();
     VK_CHECK_RESULT(native.End());
 }
@@ -326,10 +326,10 @@ struct QueryRequirements {
     uint32 occlusions{0};
 };
 
-QueryRequirements ValidateRecordingRequest(VulkanDevice& device, const CmdSubmit& submit, EQueueType queue) {
+QueryRequirements ValidateRecordingRequest(VulkanDevice& device, std::span<const UniquePtr<Command>> commands, EQueueType queue) {
     size_t timestamps = 0;
     size_t occlusions = 0;
-    for (const auto& command : submit.cmds) {
+    for (const auto& command : commands) {
         if (!command || command->Type() != Command::EType::Query) {
             continue;
         }
@@ -350,11 +350,7 @@ QueryRequirements ValidateRecordingRequest(VulkanDevice& device, const CmdSubmit
     if (timestamps > std::numeric_limits<uint32>::max() || occlusions > std::numeric_limits<uint32>::max()) {
         throw VulkanCommandRecordingFailure{"query capacity exceeds uint32", VK_ERROR_OUT_OF_POOL_MEMORY};
     }
-    if (!submit.cmds.empty() && submit.resource_state_ownership != ERHIResourceStateOwnership::Compiled) {
-        throw VulkanCommandRecordingFailure{
-            "submission did not provide a compiled resource plan", VK_ERROR_FEATURE_NOT_PRESENT
-        };
-    }
+
     return {static_cast<uint32>(timestamps), static_cast<uint32>(occlusions)};
 }
 
@@ -384,6 +380,12 @@ void PrepareQueryPools(
 
 } // namespace
 
+struct VulkanCommandRecorder::RecordingRange {
+    std::span<const UniquePtr<Command>>                commands;
+    QueryRequirements                                 queries{};
+    std::shared_ptr<const VulkanDescriptorRecordingPlan> descriptors;
+};
+
 void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
     assert(GetCurrentRHIThreadRole() == ERHIThreadRole::Translate);
     if (device.IsFaulted()) {
@@ -391,10 +393,26 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
         return;
     }
 
-    QueryRequirements queries;
+    Array<RecordingRange> ranges;
     try {
         pending.resource_state_program = VulkanResourceStateValidator::Compile(pending.submit);
-        queries                     = ValidateRecordingRequest(device, pending.submit, queue_type);
+        const std::span<const UniquePtr<Command>> commands(pending.submit.cmds);
+        const auto append = [&](size_t begin, size_t end) {
+            const auto part = commands.subspan(begin, end - begin);
+            ranges.push_back({part, ValidateRecordingRequest(device, part, queue_type), {}});
+        };
+        size_t cursor = 0;
+        if (queue_type == EQueueType::Graphics) {
+            for (const auto& range : pending.submit.translation_ranges) {
+                if (range.begin < cursor || range.begin >= range.end || range.end > commands.size())
+                    throw std::logic_error("invalid RDG translation range");
+                // Prefix, control passes and UI can surround the parallel ranges.
+                if (cursor < range.begin) append(cursor, range.begin);
+                append(range.begin, range.end);
+                cursor = range.end;
+            }
+        }
+        if (cursor < commands.size() || ranges.empty()) append(cursor, commands.size());
         if (!SupportsCompiledCommands(pending.submit, queue_type)) {
             throw VulkanCommandRecordingFailure{
                 "compiled submission contains an unsupported command or inferred barrier", VK_ERROR_FEATURE_NOT_PRESENT
@@ -411,11 +429,13 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
         return;
     }
 
-    std::shared_ptr<const VulkanDescriptorRecordingPlan> descriptor_plan;
     try {
         if (device.GetDescriptorMode() == VulkanDescriptorMode::Heap)
             pending.descriptor_lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
-        descriptor_plan = PrepareDescriptorRecordingPlan(device, pending.submit, pending.descriptor_lease);
+        for (auto& range : ranges) {
+            range.descriptors = PrepareDescriptorRecordingPlan(device, range.commands, pending.descriptor_lease);
+            if (!range.descriptors) break;
+        }
     } catch (const std::bad_alloc&) {
         RejectRecording(
             pending,
@@ -424,7 +444,7 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
         );
         return;
     }
-    if (!descriptor_plan) {
+    if (!ranges.back().descriptors) {
         RejectRecording(
             pending,
             device.IsFaulted() ? VulkanOperationResult{EVulkanOperationStatus::Faulted, device.GetFirstFaultResult()} :
@@ -434,11 +454,13 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
         return;
     }
 
-    // Retain the context before any recording or query-pool side effects.
-    pending.command_context       = AcquireContext();
-    VulkanCommandContext& context = *pending.command_context;
+    // Prepare all ranges before any native recording consumes command payloads.
     try {
-        PrepareQueryPools(context, queries, queue_type, pending.timeline);
+        pending.command_contexts.reserve(ranges.size());
+        for (const auto& range : ranges) {
+            pending.command_contexts.emplace_back(AcquireContext());
+            PrepareQueryPools(*pending.command_contexts.back(), range.queries, queue_type, pending.timeline);
+        }
     } catch (const VulkanCommandRecordingFailure& failure) {
         RejectRecording(pending, {EVulkanOperationStatus::Rejected, failure.result}, failure.reason);
         return;
@@ -470,7 +492,7 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
     };
     double elapsed_ms = 0.0;
     try {
-        elapsed_ms = RecordPreparedCommands(pending, descriptor_plan);
+        elapsed_ms = RecordPreparedCommands(pending, ranges);
     } catch (const VulkanCommandRecordingFailure& failure) {
         fail_recording(failure.reason, failure.result);
         return;
@@ -488,27 +510,25 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
 }
 
 double VulkanCommandRecorder::RecordPreparedCommands(
-    VulkanPendingSubmission&                                    pending,
-    const std::shared_ptr<const VulkanDescriptorRecordingPlan>& descriptor_plan
+    VulkanPendingSubmission& pending, Array<RecordingRange>& ranges
 ) {
-    const CmdSubmit&      submit                   = pending.submit;
-    VulkanCommandContext& context                  = *pending.command_context;
-    VulkanCommandList&    command_list             = context.GetCommandList();
-    const bool            has_cmd                  = !submit.cmds.empty();
-    const bool            begins_profiling_frame   = submit.BeginsProfilingFrame();
-    const bool            ends_profiling_frame     = submit.EndsProfilingFrame();
-    const bool            complete_profiling_frame = submit.ProfilingPhase() == ERHIProfilingPhase::Complete;
-    Timer                 timer;
-    VulkanCommandVisitor  visitor(
-        device, context, command_list, submit.cached_args, &profiler->storage, submit.EmitsProfilingQueries()
-    );
-    if (has_cmd) {
-        command_list.SetDescriptorRecordingPlan(descriptor_plan);
+    const CmdSubmit& submit = pending.submit;
+    if (submit.cmds.empty()) return 0.0;
+    const bool complete_profiling_frame = submit.ProfilingPhase() == ERHIProfilingPhase::Complete;
+    Timer timer;
+    const auto record = [&](size_t index) {
+        const auto& range = ranges[index];
+        auto& context = *pending.command_contexts[index];
+        auto& command_list = context.GetCommandList();
+        VulkanCommandVisitor visitor(
+            device, context, command_list, submit.cached_args, &profiler->storage, submit.EmitsProfilingQueries()
+        );
+        command_list.SetDescriptorRecordingPlan(range.descriptors);
         const VkResult begin_result = command_list.Begin();
         if (begin_result != VK_SUCCESS) {
             throw VulkanCommandRecordingFailure{"command-buffer-begin-failed", begin_result};
         }
-        if (begins_profiling_frame) {
+        if (index == 0 && submit.BeginsProfilingFrame()) {
             profiler->storage.CollectProfiling(command_list.GetHandle());
 
             {
@@ -532,11 +552,8 @@ double VulkanCommandRecorder::RecordPreparedCommands(
         const float4           queue_label_color =
             !submit.debug_label.empty() ? submit.debug_label_color : float4{1.0f, 0.0f, 0.0f, 1.0f};
         command_list.BeginLabel(queue_label, queue_label_color);
-    }
-
-    RecordCompiledCommands(device, context, pending.submit, visitor, queue_type);
-    if (has_cmd) {
-        if (ends_profiling_frame) {
+        RecordCompiledCommands(device, context, range.commands, visitor, queue_type);
+        if (index + 1 == ranges.size() && submit.EndsProfilingFrame()) {
             profiler->storage.EndProfilerSession(command_list, "Graphics Exec");
         }
         command_list.EndLabel();
@@ -544,11 +561,12 @@ double VulkanCommandRecorder::RecordPreparedCommands(
         if (end_result != VK_SUCCESS) {
             throw VulkanCommandRecordingFailure{"command-buffer-end-failed", end_result};
         }
-        if (pending.descriptor_lease)
-            device.GetGlobalDescriptorHeap().FlushDescriptorWrites(pending.descriptor_lease);
-    }
+    };
+    for (size_t index = 0; index < ranges.size(); ++index) record(index);
+    if (pending.descriptor_lease)
+        device.GetGlobalDescriptorHeap().FlushDescriptorWrites(pending.descriptor_lease);
 
-    if (has_cmd && complete_profiling_frame) {
+    if (complete_profiling_frame) {
         timer.Stop();
         return timer.ElapsedMilliseconds();
     }

@@ -392,8 +392,8 @@ VulkanSubmissionResult VulkanCommandQueue::PresentSwapchain(
                 source_contract.valid ? "source range has no accepted external transfer-read state" : source_contract.reason
             );
         } else {
-            recorded.command_context   = vk_device.GetCommandRecorder(queue.GetType()).AcquireContext();
-            auto&      command_context = *recorded.command_context;
+            recorded.command_contexts.emplace_back(vk_device.GetCommandRecorder(queue.GetType()).AcquireContext());
+            auto&      command_context = *recorded.command_contexts.front();
             const auto acquire         = swapchain->AcquireNextImage(
                 command_context.GetImageReadySemaphore(), kPresentAcquireTimeoutNanoseconds
             );

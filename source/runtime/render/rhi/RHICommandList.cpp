@@ -175,6 +175,7 @@ CommandList& CommandList::operator=(CommandList&& other) {
 
     lifetime                    = std::move(other.lifetime);
     commands                    = std::move(other.commands);
+    translation_ranges          = std::move(other.translation_ranges);
     current_barriers            = other.current_barriers;
     callbacks                   = std::move(other.callbacks);
     success_callbacks           = std::move(other.success_callbacks);
@@ -227,6 +228,7 @@ CommandList& CommandList::operator=(CommandList&& other) {
     other.signal_events.clear();
     other.signal_rejection_keepalives.clear();
     other.commands.clear();
+    other.translation_ranges.clear();
     other.callbacks.clear();
     other.success_callbacks.clear();
     other.cached_args.clear();
@@ -408,7 +410,8 @@ CmdSubmit CommandList::Submit() {
     submit.signal_events = std::move(signal_events);
     submit.signal_rejection_keepalives =
         std::move(signal_rejection_keepalives);
-    submit.segments      = std::move(submit_segments);
+    submit.segments           = std::move(submit_segments);
+    submit.translation_ranges = std::move(translation_ranges);
     submit.translate_execution_class = translate_execution_class;
     submit.resource_state_ownership   = resource_state_ownership;
     Array<GpuCompletionToken>
@@ -441,6 +444,7 @@ CmdSubmit CommandList::Submit() {
         submit.query_publish_batch = deferred_cancellation_batch;
     }
     commands.clear();
+    translation_ranges.clear();
     callbacks.clear();
     success_callbacks.clear();
     gpu_completion_tokens.clear();
@@ -461,6 +465,16 @@ CmdSubmit CommandList::Submit() {
     translate_execution_class = ERHITranslateExecutionClass::Parallel;
     resource_state_ownership  = ERHIResourceStateOwnership::BackendTracked;
     return std::move(submit);
+}
+
+void CommandList::FinishTranslationRange() {
+    if (commands.empty() || !translation_ranges.empty() || !scope_stack.empty() ||
+        current_barriers || HasOpenQueries() || queue_type != EQueueType::Graphics ||
+        resource_state_ownership != ERHIResourceStateOwnership::Compiled ||
+        translate_execution_class != ERHITranslateExecutionClass::Parallel) {
+        return;
+    }
+    translation_ranges.push_back({0, commands.size()});
 }
 
 void CommandList::AppendRecorded(CommandList&& _source) {
@@ -576,7 +590,11 @@ void CommandList::AppendRecorded(CommandList&& _source) {
             destination.reserve(std::max(required, capacity + growth));
         }
     };
+    // Nested scopes and queries must begin and end in the same native buffer.
+    if (!scope_stack.empty() || HasOpenQueries() || managed_recording_lease_count != 0)
+        source.translation_ranges.clear();
     reserve_append(commands, source.cmds);
+    reserve_append(translation_ranges, source.translation_ranges);
     reserve_append(callbacks, source.callbacks);
     reserve_append(success_callbacks, source.success_callbacks);
     reserve_append(gpu_completion_tokens, source.gpu_completion_tokens);
@@ -615,6 +633,11 @@ void CommandList::AppendRecorded(CommandList&& _source) {
         );
         input.clear();
     };
+    for (auto& range : source.translation_ranges) {
+        range.begin += commands.size();
+        range.end += commands.size();
+    }
+    append_moved(translation_ranges, source.translation_ranges);
     append_moved(commands, source.cmds);
     append_moved(callbacks, source.callbacks);
     append_moved(success_callbacks, source.success_callbacks);
@@ -747,6 +770,7 @@ CmdSubmit CommandList::PrepareRecordingRejectionDrain(
     // local. Mutating the moved-from containers below cannot destroy old
     // payload.
     commands.clear();
+    translation_ranges.clear();
     callbacks.clear();
     success_callbacks.clear();
     gpu_completion_tokens.clear();

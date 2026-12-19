@@ -57,11 +57,12 @@ VkResult VulkanSubmissionCompletion::ResolveGpuCompletion(VulkanDevice& device, 
             gpu_success  = true;
             release_safe = true;
             result       = VK_SUCCESS;
-            if (command_context) {
+            for (const auto& command_context : command_contexts) {
                 result = command_context->PrepareQueriesAfterGpuCompletion(context);
                 if (result != VK_SUCCESS) {
                     gpu_success  = false;
                     release_safe = false;
+                    break;
                 }
             }
             if (gpu_success && device.IsFaulted()) {
@@ -111,7 +112,7 @@ void VulkanSubmissionCompletion::PublishResults(VulkanDevice& device, VkResult r
     const std::string_view  query_failure_reason = gpu_success ?
                                                        "Vulkan query did not resolve after GPU completion" :
                                                        "Vulkan submission did not reach successful GPU completion";
-    if (command_context) {
+    for (const auto& command_context : command_contexts) {
         command_context->PublishQueriesAfterGpuCompletion(query_batch, gpu_success, query_failure_reason);
     }
     submit.PublishPendingQueryErrors(query_failure_reason, query_batch);
@@ -129,8 +130,10 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& device, VulkanTimeline& 
     const GpuCompletionPublishBatch gpu_completion_batch = submit.gpu_completion_publish_batch;
 
     bool recycle_context = gpu_success && !device.IsFaulted();
-    if (recycle_context && command_context) {
-        recycle_context = command_context->CompleteSuccessCallbacks();
+    if (recycle_context) {
+        for (const auto& command_context : command_contexts) {
+            if (!command_context->CompleteSuccessCallbacks()) recycle_context = false;
+        }
     }
     if (descriptor_lease) {
         // A failed wait does not prove that GPU reads stopped. Unrecycled
@@ -151,10 +154,14 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& device, VulkanTimeline& 
 
     submit.NotifyPendingGpuCompletions(gpu_completion_batch);
     submit.NotifyPendingQueries(query_batch);
-    if (command_context) {
+    for (const auto& command_context : command_contexts) {
         command_context->NotifyQueriesAfterGpuCompletion(query_batch);
     }
-    device.GetCommandRecorder(context.queue_type).RecycleContext(std::move(command_context), gpu_submitted, recycle_context);
+    for (auto& command_context : command_contexts) {
+        device.GetCommandRecorder(context.queue_type).RecycleContext(
+            std::move(command_context), gpu_submitted, recycle_context
+        );
+    }
     InvokeCallbacksNoexcept(callbacks, "[VulkanQueue] runtime completion");
     if (gpu_success) {
         InvokeCallbacksNoexcept(success_callbacks, "[VulkanQueue] runtime success completion");

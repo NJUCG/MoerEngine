@@ -35,6 +35,7 @@ struct VulkanSubmissionResult {
 };
 
 class VulkanTimeline;
+using VulkanRecordingContexts = Array<UniquePtr<VulkanCommandContext>>;
 
 // Owns work, recording outputs and leases until the submission decision.
 // Transfers cleanup and notification duties to VulkanSubmissionCompletion.
@@ -51,7 +52,7 @@ struct VulkanPendingSubmission {
     CmdSubmit                           submit;
     VulkanOperationContext              context;
     uint64                              timeline{0};
-    UniquePtr<VulkanCommandContext>     command_context;
+    VulkanRecordingContexts             command_contexts;
     bool                                has_native_commands{false};
     Array<VkSemaphoreSubmitInfo>        native_waits;
     Array<VkSemaphoreSubmitInfo>        native_signals;
@@ -76,7 +77,7 @@ struct VulkanSubmissionCompletion {
         bool                              _gpu_submitted,
         bool                              _owns_queue_timeline,
         CmdSubmit&&                       _submit,
-        UniquePtr<VulkanCommandContext>&& _command_context,
+        VulkanRecordingContexts&&          _command_contexts,
         VulkanDescriptorBufferLease&&     _descriptor_lease,
         Array<RHIResource*>&&             _deferred_releases
     ) noexcept :
@@ -87,7 +88,7 @@ struct VulkanSubmissionCompletion {
         gpu_submitted(_gpu_submitted),
         owns_queue_timeline(_owns_queue_timeline),
         submit(std::move(_submit)),
-        command_context(std::move(_command_context)),
+        command_contexts(std::move(_command_contexts)),
         descriptor_lease(std::move(_descriptor_lease)),
         deferred_releases(std::move(_deferred_releases)) {}
 
@@ -100,7 +101,7 @@ struct VulkanSubmissionCompletion {
     bool                            gpu_submitted{false};
     bool                            owns_queue_timeline{false};
     CmdSubmit                       submit;
-    UniquePtr<VulkanCommandContext> command_context;
+    VulkanRecordingContexts         command_contexts;
     VulkanDescriptorBufferLease     descriptor_lease;
     Array<RHIResource*>             deferred_releases;
     bool                            gpu_success{false};

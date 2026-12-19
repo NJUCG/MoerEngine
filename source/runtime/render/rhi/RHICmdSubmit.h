@@ -48,12 +48,19 @@ struct RHICommandLifetime {
     Array<std::shared_ptr<const void>>                    owners;
 };
 
+// Half-open recording boundary within one queue submission and completion.
+struct RHITranslationRange {
+    size_t begin;
+    size_t end;
+};
+
 struct CmdSubmit {
     // Recorded commands, resource lifetime, cached arguments, and split segments.
     std::shared_ptr<const RHICommandLifetime> lifetime;
     Array<UniquePtr<Command>>                 cmds;
     TCachedArgArray                           cached_args;
     Array<RHISubmitSegment>                   segments;
+    Array<RHITranslationRange>                translation_ranges;
 
     // Completion callbacks, GPU completion tokens, and query tokens.
     Array<std::function<void(void)>> callbacks;

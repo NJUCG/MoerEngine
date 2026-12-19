@@ -62,7 +62,7 @@ void PublishUnsubmittedSubmissionErrors(
 
 QueryPublishBatch PublishUnsubmittedQueryErrors(
     CmdSubmit&            submit,
-    VulkanCommandContext* command_context,
+    const VulkanRecordingContexts& command_contexts,
     std::string_view      reason
 ) noexcept;
 

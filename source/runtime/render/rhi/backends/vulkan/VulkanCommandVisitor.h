@@ -52,13 +52,13 @@ inline void ValidateTextureTransferDataSize(const VulkanTexture& texture, uint3 
 
 inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRecordingPlan(
     VulkanDevice&                      device,
-    const CmdSubmit&                   submit,
+    std::span<const UniquePtr<Command>> stream,
     const VulkanDescriptorBufferLease& lease
 ) {
     auto                               plan = std::make_shared<VulkanDescriptorRecordingPlan>();
     std::vector<std::vector<uint64>>   requests;
     std::vector<const Command*>        commands;
-    for (const auto& command : submit.cmds) {
+    for (const auto& command : stream) {
         bool reserved = true;
         std::vector<uint64>   binds;
         auto                  add = [&](const PipelineHandle& pipeline, size_t count = 1) {

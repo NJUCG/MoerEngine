@@ -487,6 +487,9 @@ private:
                     throw std::logic_error("record callback changed its translation class");
                 }
             }
+            if (parallel_recording_enabled) {
+                commands.FinishTranslationRange();
+            }
             return {};
         } catch (const std::exception& exception) {
             try {

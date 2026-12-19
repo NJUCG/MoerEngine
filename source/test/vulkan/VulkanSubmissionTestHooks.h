@@ -189,6 +189,7 @@ struct VulkanNativeSubmissionEvent {
     ERHIThreadRole          thread_role{ERHIThreadRole::Unknown};
     VulkanOperationResult   outcome{};
     bool                    empty_submit{false};
+    uint32                  command_buffer_count{0};
 };
 
 using VulkanNativeSubmissionCallback =

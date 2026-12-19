@@ -12561,6 +12561,40 @@ void RunOcclusionQueryCompletionOwnership() {
     );
 }
 
+void RunOrderedCommandBufferBatch() {
+    using namespace std::chrono_literals;
+    NativeSubmissionCapture capture;
+    ScopedNativeSubmissionObserver observer(capture);
+    for (uint32 iteration = 0; iteration < 3; ++iteration) {
+        CommandList merged(EQueueType::Graphics);
+        merged.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+        std::array<QueryFuture, 3> results{};
+        for (auto& result : results) {
+            CommandList part(EQueueType::Graphics);
+            part.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+            const auto query = part.BeginTimestampQuery("Batch");
+            result = query.GetFuture();
+            part.EndTimestampQuery(query);
+            part.FinishTranslationRange();
+            merged.AppendRecorded(std::move(part));
+        }
+        auto packet = merged.Submit();
+        if (packet.segments.size() != 1 || packet.translation_ranges.size() != results.size() ||
+            !merged.Submit().translation_ranges.empty()) {
+            throw std::runtime_error("recording boundaries crossed submission generations");
+        }
+        RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
+        for (const auto& result : results) {
+            if (!result.WaitFor(5s) || result.Status() != QueryStatus::Ready)
+                throw std::runtime_error("recording batch lost query completion");
+        }
+        if (capture.Count() != iteration + 1 || capture.Event(iteration).command_buffer_count != results.size())
+            throw std::runtime_error("expected one native submission with three command buffers");
+    }
+    LOG_INFO("[TESTCASE][PASS] name=OrderedCommandBufferBatch buffers=3 submits=1 iterations=3");
+}
+
 void RunTimestampQueryIndependentCompletion(bool cross_queue) {
     using namespace std::chrono_literals;
     auto&                              device     = RenderDevice::Get();
@@ -15361,6 +15395,7 @@ int main(int argc, const char** argv) {
             return 0;
         }
 
+        RunOrderedCommandBufferBatch();
         RunOrderedReadback(parallel);
         RunActiveRdgExplicitBarrierReadback(parallel);
         RunActiveRdgAsyncQueueDag(parallel);

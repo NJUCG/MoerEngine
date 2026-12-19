@@ -140,8 +140,8 @@ void VulkanCommandRecorder::RecordCopy(VulkanPendingSubmission& pending) noexcep
         const bool suppress_timestamp_queries =
             timestamp_query_slot_count != 0 && timestamp_reset_mode == EVulkanTimestampQueryResetMode::Unsupported;
 
-        pending.command_context              = AcquireContext();
-        VulkanCommandContext& command_context = *pending.command_context;
+        pending.command_contexts.emplace_back(AcquireContext());
+        VulkanCommandContext& command_context = *pending.command_contexts.front();
         try {
             if (timestamp_query_slot_count != 0) {
                 command_context.ConfigureTimestampCapabilityForRecording(

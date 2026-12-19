@@ -25,7 +25,7 @@ void NotifyVulkanNativeSubmission(
     EQueueType                   _queue,
     VkQueue                      _native_queue,
     const VulkanOperationResult& _outcome,
-    bool                         _empty_submit
+    uint32                       _command_buffer_count
 ) noexcept;
 
 void NotifyVulkanDeviceIdleWait(const VulkanOperationContext& _context) noexcept;

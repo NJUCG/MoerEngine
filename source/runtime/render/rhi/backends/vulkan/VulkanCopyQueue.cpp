@@ -280,8 +280,8 @@ VulkanSubmissionResult VulkanCopyQueue::SubmitRecordedForRuntime(VulkanPendingSu
                         );
                     }
 
-                    assert(recorded.command_context && "Copy Translate must retain its command context");
-                    auto& vk_command_context = *recorded.command_context;
+                    assert(recorded.command_contexts.size() == 1 && "Copy Translate must retain its command context");
+                    auto& vk_command_context = *recorded.command_contexts.front();
                     recorded.submission_outcome =
                         queue.Submit(vk_command_context.GetCommandList(), recorded.context);
                     if (recorded.submission_outcome->Succeeded()) {
@@ -398,7 +398,7 @@ void VulkanCopyQueue::CommitRuntimeSubmitCompletion(
             outcome.Succeeded(),
             recorded.timeline != 0,
             std::move(recorded.submit),
-            std::move(recorded.command_context),
+            std::move(recorded.command_contexts),
             VulkanDescriptorBufferLease{},
             Array<RHIResource*>{}
         );

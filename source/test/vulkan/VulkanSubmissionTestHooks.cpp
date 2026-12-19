@@ -185,7 +185,7 @@ void NotifyVulkanNativeSubmission(
     EQueueType                   _queue,
     VkQueue                      _native_queue,
     const VulkanOperationResult& _outcome,
-    bool                         _empty_submit
+    uint32                       _command_buffer_count
 ) noexcept {
     const VulkanNativeSubmissionObserver* observer =
         g_native_submission_observer.load(std::memory_order_acquire);
@@ -200,7 +200,8 @@ void NotifyVulkanNativeSubmission(
             .thread_id           = Platform::GetCurrentThreadID(),
             .thread_role         = GetCurrentRHIThreadRole(),
             .outcome             = _outcome,
-            .empty_submit        = _empty_submit,
+            .empty_submit         = _command_buffer_count == 0,
+            .command_buffer_count = _command_buffer_count,
         }
     );
 }

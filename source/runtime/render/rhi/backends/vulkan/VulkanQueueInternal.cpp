@@ -113,7 +113,7 @@ void PublishUnsubmittedSubmissionErrors(
     const auto completion_batch = packet.submit.gpu_completion_publish_batch.Valid() ?
         packet.submit.gpu_completion_publish_batch : GpuCompletionBackendAccess::BeginPublishBatch();
     packet.submit.PublishPendingGpuCompletionErrors(reason, completion_batch);
-    PublishUnsubmittedQueryErrors(packet.submit, packet.command_context.get(), reason);
+    PublishUnsubmittedQueryErrors(packet.submit, packet.command_contexts, reason);
     TerminalizeUnsubmittedSignal(device, queue_timeline, packet.timeline, outcome);
     auto signals = std::move(packet.submit.signal_events);
     auto keepalives = std::move(packet.submit.signal_rejection_keepalives);
@@ -125,13 +125,13 @@ void PublishUnsubmittedSubmissionErrors(
 
 QueryPublishBatch PublishUnsubmittedQueryErrors(
     CmdSubmit&            submit,
-    VulkanCommandContext* command_context,
+    const VulkanRecordingContexts& command_contexts,
     std::string_view      reason
 ) noexcept {
     const QueryPublishBatch query_batch =
         submit.query_publish_batch.Valid() ? submit.query_publish_batch : QueryBackendAccess::BeginPublishBatch();
 
-    if (command_context != nullptr) {
+    for (const auto& command_context : command_contexts) {
         command_context->PublishQueriesAfterGpuCompletion(query_batch, false, reason);
     }
     // The submit-token pass is also the malformed/native-record fallback in

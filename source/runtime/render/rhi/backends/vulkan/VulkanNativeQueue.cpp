@@ -55,7 +55,7 @@ VulkanOperationResult VulkanNativeQueue::SubmitEmpty(
     const VulkanOperationResult outcome =
         device.SubmitOnQueue(queue, submit_info, fence, context);
 #if MOER_VULKAN_TEST_SUPPORT
-    NotifyVulkanNativeSubmission(type, queue, outcome, true);
+    NotifyVulkanNativeSubmission(type, queue, outcome, 0);
 #endif
     wait_infos.clear();
     signal_infos.clear();
@@ -126,7 +126,7 @@ VulkanOperationResult VulkanNativeQueue::Submit(
     const VulkanOperationResult outcome =
         device.SubmitOnQueue(queue, submit_info, fence, context);
 #if MOER_VULKAN_TEST_SUPPORT
-    NotifyVulkanNativeSubmission(type, queue, outcome, false);
+    NotifyVulkanNativeSubmission(type, queue, outcome, submit_info.commandBufferInfoCount);
 #endif
     wait_infos.clear();
     signal_infos.clear();

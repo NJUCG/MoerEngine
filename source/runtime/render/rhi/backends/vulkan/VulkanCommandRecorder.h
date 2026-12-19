@@ -38,10 +38,8 @@ private:
     static bool SupportsCompiledCommands(const CmdSubmit& submit, EQueueType queue_type);
     void        RecordCopyCommands(VulkanCommandContext& context, CmdSubmit& submit, bool suppress_timestamp_queries);
     void        RecordCommands(VulkanPendingSubmission& pending);
-    double      RecordPreparedCommands(
-             VulkanPendingSubmission&                                    pending,
-             const std::shared_ptr<const VulkanDescriptorRecordingPlan>& descriptor_plan
-         );
+    struct RecordingRange;
+    double RecordPreparedCommands(VulkanPendingSubmission& pending, Array<RecordingRange>& ranges);
     void RejectRecording(
         VulkanPendingSubmission&     pending,
         const VulkanOperationResult& outcome,

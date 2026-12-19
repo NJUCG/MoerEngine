@@ -213,7 +213,7 @@ void VulkanCommandQueue::RejectForRuntime(
                                                                submit.gpu_completion_publish_batch :
                                                                GpuCompletionBackendAccess::BeginPublishBatch();
         submit.PublishPendingGpuCompletionErrors(rejection_reason, completion_batch);
-        PublishUnsubmittedQueryErrors(submit, nullptr, rejection_reason);
+        PublishUnsubmittedQueryErrors(submit, {}, rejection_reason);
         Array<SignalEvent> rejected_signals           = std::move(submit.signal_events);
         Array<FenceRef>    rejected_signal_keepalives = std::move(submit.signal_rejection_keepalives);
         submit.signal_events.clear();
@@ -233,7 +233,7 @@ void VulkanCommandQueue::RejectForRuntime(
             false,
             false,
             std::move(submit),
-            UniquePtr<VulkanCommandContext>{},
+            VulkanRecordingContexts{},
             VulkanDescriptorBufferLease{},
             Array<RHIResource*>{}
         );
@@ -305,9 +305,17 @@ VulkanCommandQueue::SubmitRecorded(VulkanPendingSubmission& pending, const std::
     for (const VkSemaphoreSubmitInfo& signal : pending.native_signals) {
         queue.Signal(signal.semaphore, signal.stageMask);
     }
-    const VulkanOperationResult outcome = pending.has_native_commands ?
-                                              queue.Submit(pending.command_context->GetCommandList(), pending.context) :
-                                              queue.SubmitEmpty(pending.context);
+    const auto submit_commands = [&]() {
+        if (!pending.has_native_commands) return queue.SubmitEmpty(pending.context);
+        if (pending.command_contexts.size() == 1)
+            return queue.Submit(pending.command_contexts.front()->GetCommandList(), pending.context);
+
+        Array<VulkanCommandList*> lists;
+        lists.reserve(pending.command_contexts.size());
+        for (const auto& owner : pending.command_contexts) lists.push_back(&owner->GetCommandList());
+        return queue.Submit(std::span<VulkanCommandList* const>(lists.data(), lists.size()), pending.context);
+    };
+    const VulkanOperationResult outcome = submit_commands();
     // Once accepted, later bookkeeping failure must still retire this packet
     // as GPU-submitted. Save the decision before publishing observable state.
     pending.submission_outcome = outcome;
@@ -341,7 +349,7 @@ void VulkanCommandQueue::CommitRuntimeSubmitCompletion(
             outcome.Succeeded(),
             outcome.Succeeded(),
             std::move(recorded.submit),
-            std::move(recorded.command_context),
+            std::move(recorded.command_contexts),
             std::move(recorded.descriptor_lease),
             std::move(recorded.deferred_releases)
         );
