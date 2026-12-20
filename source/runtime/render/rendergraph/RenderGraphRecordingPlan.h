@@ -2,19 +2,76 @@
 
 #include "misc/Types.h"
 #include "rendergraph/RenderGraph.h"
+#include "rendergraph/RenderGraphRecordingProfile.h"
+#include "rhi/RHICommand.h"
 #include "taskgraph/TaskGraph.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <span>
 #include <vector>
 
-namespace Moer::Render::Detail {
+namespace Moer::Render {
 
+namespace Detail {
 struct RecordingRange {
     uint32 first_unit = 0;
     uint32 unit_count = 0;
 };
+} // namespace Detail
+
+// Render-thread history stays outside the workers. Producers only receive
+// disjoint slots in this frame's execution order, fixed before dispatch.
+struct RenderGraph::RecordingTimings {
+    void Prepare(const RenderGraph& graph, RenderGraphRecordingProfile* history) {
+        if (!history) return;
+        profile = history;
+        const auto& units = graph.compiled_plan.frontend_record_units;
+        estimates.reserve(units.size());
+        samples.resize(units.size());
+        for (const auto& unit : units) {
+            estimates.push_back(profile->EstimateUs(graph.passes[unit.pass.pass_id].name, unit.recording_workload));
+        }
+    }
+
+    std::span<RHIPassRecordingSample> ForRange(Detail::RecordingRange range) {
+        if (!profile) return {};
+        return std::span(samples).subspan(range.first_unit, range.unit_count);
+    }
+
+    void Commit(const RenderGraph& graph) noexcept {
+        if (!profile) return;
+        for (const auto& unit : graph.compiled_plan.frontend_record_units) {
+            const auto& sample = samples[unit.source_index];
+            profile->Observe(graph.passes[unit.pass.pass_id].name, sample.frontend_us + sample.translation_us);
+        }
+        profile->FinishFrame();
+    }
+
+    struct PassTimer {
+        using Clock = std::chrono::steady_clock;
+        RHIPassRecordingSample* sample;
+        const CommandList&      commands;
+        Clock::time_point       start = sample ? Clock::now() : Clock::time_point{};
+
+        ~PassTimer() {
+            if (!sample) return;
+            sample->command_end = commands.GetRecordedCommandCount();
+            sample->frontend_us = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+        }
+    };
+
+    std::vector<double> estimates;
+
+private:
+    RenderGraphRecordingProfile* profile = nullptr;
+    std::vector<RHIPassRecordingSample> samples;
+};
+
+} // namespace Moer::Render
+
+namespace Moer::Render::Detail {
 
 struct RecordingDispatch {
     uint32   first_unit = 0;

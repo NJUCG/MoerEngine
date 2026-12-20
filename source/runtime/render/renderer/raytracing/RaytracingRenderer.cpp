@@ -1,6 +1,7 @@
 #include "RaytracingRenderer.h"
 #include "misc/Types.h"
 #include "renderer/common/GraphResourceBoundary.h"
+#include "rendergraph/RenderGraphRecordingProfile.h"
 
 // Runtime
 #include "PixelFormat.h"
@@ -213,6 +214,7 @@ struct RaytracingRenderer::RuntimeState {
 
     bool                         render_graph_debug_dump                = false;
     bool                         render_graph_parallel_recording        = false;
+    RenderGraphRecordingProfile  recording_profile;
     bool                         render_graph_recording_failure_latched = false;
     uint8                        gbuffer_initialized_history_mask       = 0;
     std::array<const Buffer*, 3> lighting_working_set{};
@@ -1252,7 +1254,8 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                         state.render_graph_parallel_recording,
                         {},
                         RenderGraph::ActiveRecordingOptions{.enabled = true, .state_ownership = ERHIResourceStateOwnership::Compiled},
-                        gpu_profiling
+                        gpu_profiling,
+                        &state.recording_profile
                     )) {
                     split_graph_profiling_frame = graph_recording_profiling_started;
                     // The compiled graph always contains setup, lighting, TAA, tone mapping and UI.

@@ -5633,10 +5633,13 @@ void TestConfiguredRecordingSourceReceivesAllPasses(TestSuite& suite) {
         "one metadata callback must see every pass in its shared source, including an interior target");
 }
 
-void TestWeightedParallelRecordingSharesStreams(TestSuite& suite, bool merge) {
+void TestWeightedParallelRecordingSharesStreams(TestSuite& suite, bool merge, bool use_history) {
     using namespace std::chrono_literals;
     using namespace Moer::Render;
-    const std::string test_name = std::string("weighted parallel recording: ") + (merge ? "merged" : "active");
+    const std::string test_name = std::string(use_history ? "measured" : "declared") +
+                                  " parallel recording " + (merge ? "merged" : "active");
+    RenderGraphRecordingProfile history;
+    auto* profile = use_history ? &history : nullptr;
     RenderGraph graph(test_name);
     constexpr std::array<Moer::uint32, 5> workloads{1, 1, 6, 1, 7};
     std::array<CommandList*, 5> streams{};
@@ -5645,8 +5648,13 @@ void TestWeightedParallelRecordingSharesStreams(TestSuite& suite, bool merge) {
     bool second_group_finished = false, timed_out = false;
     std::vector<int> completed_groups, callback_order;
     for (size_t i = 0; i < workloads.size(); ++i) {
-        graph.AddRecordPass(std::string("Pass") + std::to_string(i),
-            [workload = workloads[i]](RenderGraph::PassBuilder& pass) {
+        const auto name = std::string("Pass") + std::to_string(i);
+        if (profile) {
+            profile->EstimateUs(name, 1);
+            profile->Observe(name, 25.0 * workloads[i]);
+        }
+        graph.AddRecordPass(name,
+            [workload = use_history ? 1u : workloads[i]](RenderGraph::PassBuilder& pass) {
                 pass.SideEffect().RecordWorkload(workload);
             },
             [&, i](CommandList& commands) {
@@ -5667,10 +5675,10 @@ void TestWeightedParallelRecordingSharesStreams(TestSuite& suite, bool merge) {
     Moer::Array<RHIRecordingSource> published;
     suite.Check(graph.Compile(), test_name, graph.GetCompileError());
     Moer::TaskSystem::Init();
-    const bool recorded = merge ? graph.RecordAndMergeFrontendCommands(destination, true) :
+    const bool recorded = merge ? graph.RecordAndMergeFrontendCommands(destination, true, {}, nullptr, profile) :
         graph.ExecuteFrontendRecordingPlan({}, true, [&](Moer::Array<RHIRecordingSource>&& sources) {
             for (auto& source : sources) { published.emplace_back(std::move(source)); }
-        });
+        }, {}, {}, profile);
     Moer::TaskSystem::ShutDown();
     suite.Check(recorded, test_name, graph.GetCompileError());
     suite.Check(streams[0] && streams[0] == streams[1] && streams[1] == streams[2] &&
@@ -7219,7 +7227,8 @@ int main() {
     TestSharedRecordingRespectsSourceBoundaries(suite);
     TestConfiguredRecordingSourceReceivesAllPasses(suite);
     for (bool merge : {false, true}) {
-        TestWeightedParallelRecordingSharesStreams(suite, merge);
+        TestWeightedParallelRecordingSharesStreams(suite, merge, false);
+        TestWeightedParallelRecordingSharesStreams(suite, merge, true);
         TestSharedStreamGpuProfilingKeepsPassScopes(suite, merge);
     }
 

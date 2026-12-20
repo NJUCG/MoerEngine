@@ -3,8 +3,6 @@
 #include "rendergraph/RenderGraphInternal.h"
 #include "rendergraph/RenderGraphLowering.h"
 #include "rendergraph/RenderGraphRecordingPlan.h"
-#include "rendergraph/RenderGraphRecordingProfile.h"
-#include <chrono>
 
 #include "log/LogSystem.h"
 #include "profile/ProfileScope.h"
@@ -218,16 +216,7 @@ public:
             const auto dispatches = Detail::BuildRecordingDispatches(
                 graph.compiled_plan, parallel_recording_enabled
             );
-            if (recording_profile) {
-                const auto& units = graph.compiled_plan.frontend_record_units;
-                estimates.reserve(units.size());
-                samples.resize(units.size());
-                for (const auto& unit : units) {
-                    estimates.push_back(recording_profile->EstimateUs(
-                        graph.passes[unit.pass.pass_id].name, unit.recording_workload
-                    ));
-                }
-            }
+            timings.Prepare(graph, recording_profile);
             // Respect CPU recording boundaries; commit only after every range succeeds.
             for (const auto& dispatch : dispatches) {
                 if (!RecordFrontendDispatchGroup(dispatch)) {
@@ -243,15 +232,7 @@ public:
             return Fail("failed to prepare frontend recording");
         }
         if (!AppendFrontendStreamsInCompiledOrder()) return false;
-        if (recording_profile) {
-            for (const auto& unit : graph.compiled_plan.frontend_record_units) {
-                const auto& sample = samples[unit.source_index];
-                recording_profile->Observe(
-                    graph.passes[unit.pass.pass_id].name, sample.frontend_us + sample.translation_us
-                );
-            }
-            recording_profile->FinishFrame();
-        }
+        timings.Commit(graph);
         return true;
     }
 
@@ -396,7 +377,7 @@ private:
                                             TaskGraph::GetInterface().GetWorkerThreadCount() :
                                             1;
             const auto ranges = Detail::PartitionRecordingRange(
-                graph.compiled_plan.frontend_record_units, dispatch, worker_count, {}, estimates
+                graph.compiled_plan.frontend_record_units, dispatch, worker_count, {}, timings.estimates
             );
             jobs.reserve(ranges.size());
             for (const auto range : ranges) {
@@ -468,13 +449,13 @@ private:
         try {
             RHIThreadRoleScope record_owner(ERHIThreadRole::RecordWorker);
             CommandList& commands = *job.frontend_command_list;
+            const auto samples = timings.ForRange(job.range);
             for (uint32 offset = 0; offset < job.range.unit_count; ++offset) {
                 const auto handle =
                     graph.compiled_plan.frontend_record_units[job.range.first_unit + offset].pass;
                 pass_name = graph.passes[handle.pass_id].name;
                 ProfileDump::ScopedCpuProfile profile_scope("RenderGraph.Record", pass_name);
-                using Clock = std::chrono::steady_clock;
-                const auto start = recording_profile ? Clock::now() : Clock::time_point{};
+                RecordingTimings::PassTimer timer{samples.empty() ? nullptr : &samples[offset], commands};
                 const uint64 seal_generation = commands.GetSealGeneration();
                 const auto record_body = [&] {
                     if (job.state_ownership == ERHIResourceStateOwnership::Compiled &&
@@ -512,22 +493,8 @@ private:
                 if (commands.GetTranslateExecutionClass() != job.native_translate_class) {
                     throw std::logic_error("record callback changed its translation class");
                 }
-                // Each producer writes a disjoint span, even when the dispatch
-                // has coalesced to a single job running on the caller.
-                if (recording_profile) {
-                    auto& sample = samples[job.range.first_unit + offset];
-                    sample.command_end = commands.GetRecordedCommandCount();
-                    sample.frontend_us =
-                        std::chrono::duration<double, std::micro>(Clock::now() - start).count();
-                }
             }
-            if (worker) {
-                std::span<RHIPassRecordingSample> timings;
-                if (recording_profile) {
-                    timings = std::span(samples).subspan(job.range.first_unit, job.range.unit_count);
-                }
-                commands.FinishTranslationRange(translation_batch.get(), timings);
-            }
+            if (worker) commands.FinishTranslationRange(translation_batch.get(), samples);
             return {};
         } catch (const std::exception& exception) {
             try {
@@ -631,8 +598,7 @@ private:
     const GpuProfilingOptions& gpu_profiling;
     RenderGraphTransientAllocator* transient_allocator = nullptr;
     RenderGraphRecordingProfile* recording_profile = nullptr;
-    std::vector<double> estimates;
-    std::vector<RHIPassRecordingSample> samples;
+    RecordingTimings timings;
     std::shared_ptr<RHITranslationBatch> translation_batch;
     Array<SharedPtr<CommandList>> frontend_streams{};
     RenderGraphLowering::LoweredPlan lowered{};

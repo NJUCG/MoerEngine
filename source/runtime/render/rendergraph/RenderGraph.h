@@ -405,7 +405,8 @@ public:
         bool                                parallel_recording_enabled = true,
         const FrontendSourcePublisher&      publish_frontend_sources   = {},
         const ActiveRecordingOptions&       active_recording           = DefaultActiveRecordingOptions(),
-        const GpuProfilingOptions&          gpu_profiling              = DefaultGpuProfilingOptions()
+        const GpuProfilingOptions&          gpu_profiling              = DefaultGpuProfilingOptions(),
+        RenderGraphRecordingProfile*         recording_profile          = nullptr
     );
 
     /**
@@ -530,6 +531,7 @@ private:
     };
 
     struct SetupBatchState;
+    struct RecordingTimings;
     class FrontendRecordMergeExecutor;
 
     // Internal declaration and boundary helpers.
