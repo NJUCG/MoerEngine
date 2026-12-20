@@ -1315,6 +1315,8 @@ void TestRecordReferenceRetainsCompletionLifetime(TestSuite& suite) {
     );
     if (executed) {
         CmdSubmit submit = sources.front().command_list->FinishRecording();
+        suite.Check(submit.lifetime && submit.lifetime->resources.size() == 1, test,
+                    "barriers, declared access and opaque references must share one RHI owner");
         InvokeCallbacks(submit.callbacks);
         suite.Check(
             pool.AvailableBufferCount() == 0,

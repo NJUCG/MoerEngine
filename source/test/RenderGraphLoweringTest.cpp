@@ -114,8 +114,8 @@ template<typename Enum>
     return (static_cast<Moer::uint32>(value) & static_cast<Moer::uint32>(flag)) != 0;
 }
 
-void TestKeepaliveCombinesCellsAndReferences(TestSuite& suite) {
-    constexpr std::string_view name = "keepalive combines cells and identity references";
+void TestSharedBackingForCellsAndReferences(TestSuite& suite) {
+    constexpr std::string_view name = "plan owns shared backing for accesses and opaque references";
     RenderGraphLowering::LoweredPlan lowered;
     std::string dump;
     {
@@ -155,14 +155,14 @@ void TestKeepaliveCombinesCellsAndReferences(TestSuite& suite) {
     }
     suite.Check(lowered.passes.size() == 2, name, "both passes must survive graph destruction");
     if (lowered.passes.size() != 2) { return; }
-    for (size_t pass = 0; pass < lowered.passes.size(); ++pass) {
-        const auto& bindings = lowered.passes[pass].keepalive;
-        suite.Check(bindings.size() == 3 - pass, name, "retain each physical resource exactly once");
-        for (size_t index = 0; index < bindings.size(); ++index) {
-            suite.Check(bindings[index].resource.resource_id == index + pass && bindings[index].buffer,
-                        name, "bindings must stay owned and ordered, including reference-only resources");
-        }
+    suite.Check(lowered.bindings.size() == 3, name, "one backing slot per logical resource");
+    for (size_t index = 0; index < lowered.bindings.size(); ++index) {
+        const auto& binding = lowered.bindings[index];
+        suite.Check(binding.resource.resource_id == index && binding.buffer,
+                    name, "borrowed views must retain their backing after graph destruction");
     }
+    suite.Check(lowered.passes[0].references.size() == 3 && lowered.passes[1].references.empty(),
+                name, "only opaque references require separate recording metadata");
     suite.Check(lowered.Dump() == dump, name, "lowered output must outlive graph and scratch storage");
 }
 
@@ -409,13 +409,11 @@ void TestTextureFanInAndDeterminism(TestSuite& suite) {
         "fan-in source stages and accesses must be ORed across the authoritative frontier"
     );
     suite.Check(
-        first.Keepalive(writer).size() == 1 &&
-            first.Keepalive(graphics_reader).size() == 1 &&
-            first.Keepalive(compute_reader).size() == 1 &&
-            first.Keepalive(uav_writer).size() == 1 &&
-            first.Keepalive(compute_reader).front().texture.Get() == texture.Get(),
+        first.bindings.size() == 1 && first.bindings.front().texture.Get() == texture.Get() &&
+            first.FindPass(writer) && first.FindPass(graphics_reader) &&
+            first.FindPass(compute_reader) && first.FindPass(uav_writer),
         test_name,
-        "every GPU pass must retain its physical resource"
+        "the four passes must share one backing texture"
     );
     suite.Check(
         first.After(uav_writer).size() == 1 &&
@@ -871,8 +869,9 @@ void TestSameStateReadNeedsNoBarrier(TestSuite& suite) {
     suite.Check(lowered.Before(second_read).empty(), test_name,
                 "read-after-read must not emit a synthetic dependency");
     suite.Check(
-        lowered.Keepalive(second_read).size() == 1 &&
-            lowered.Keepalive(second_read).front().buffer.Get() == buffer.Get(),
+        lowered.FindPass(second_read) && lowered.FindPass(second_read)->accesses.size() == 1 &&
+            std::get<Moer::Render::BufferView>(lowered.FindPass(second_read)->accesses[0].resource)
+                .GetBuffer() == buffer.Get(),
         test_name,
         "barrier-free pass must retain its buffer even without a compiler barrier"
     );
@@ -1856,7 +1855,7 @@ void TestFailClosedContracts(TestSuite& suite) {
 
 int main() {
     TestSuite suite;
-    TestKeepaliveCombinesCellsAndReferences(suite);
+    TestSharedBackingForCellsAndReferences(suite);
     TestReverseDependencyUsesCompiledOrder(suite);
     TestTextureFanInAndDeterminism(suite);
     TestShaderResourceAndSampledLayoutsRemainDistinct(suite);

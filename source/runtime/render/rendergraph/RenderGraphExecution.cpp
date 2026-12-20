@@ -40,14 +40,10 @@ struct MaterializedPassState {
     std::vector<RHIResourceAccess>                    accesses{};
     std::vector<BarrierCreateInfo>                    before{};
     std::vector<BarrierCreateInfo>                    after{};
-    std::vector<RenderGraphLowering::PhysicalBinding> keepalive{};
+    std::vector<RHIResource*>                        references{};
     Array<RHIRecordingFencePoint>                     wait_fences{};
     Array<RHIRecordingFencePoint>                     signal_fences{};
     uint64                                            async_queue_scope{0};
-
-    [[nodiscard]] bool RequiresCompletionLifetime() const {
-        return !before.empty() || !after.empty() || !keepalive.empty();
-    }
 };
 
 } // namespace
@@ -233,14 +229,14 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 return false;
             }
         }
-        for (const auto& pass_instructions : lowered_plan.passes) {
+        for (auto& pass_instructions : lowered_plan.passes) {
             if (!IsValidPass(pass_instructions.pass)) {
                 compile_error = "RenderGraph active lowering references an invalid pass";
                 return false;
             }
             auto& materialized = active_pass_states[pass_instructions.pass.pass_id];
-            materialized.keepalive = pass_instructions.keepalive;
-            materialized.accesses  = pass_instructions.accesses;
+            materialized.references = std::move(pass_instructions.references);
+            materialized.accesses   = std::move(pass_instructions.accesses);
             for (const auto& instruction : pass_instructions.before) {
                 if (!append_instruction(instruction, materialized.before, "before-pass")) {
                     return false;
@@ -284,34 +280,20 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 "failed to create active multi-queue synchronization";
             return false;
         }
-
-        for (uint32 pass_index = 0; pass_index < passes.size(); ++pass_index) {
-            const auto& state = active_pass_states[pass_index];
-            if (!state.RequiresCompletionLifetime()) {
-                continue;
-            }
-            if (state.keepalive.empty()) {
-                compile_error =
-                    "RenderGraph active lowering produced physical commands without keepalive "
-                    "ownership for pass '" +
-                    passes[pass_index].name + "'";
-                return false;
-            }
-        }
     }
 
     struct RecordingPass {
         PassHandle          pass{};
         std::string         pass_name{};
-        RecordCallback      record{};
         RHIPassRecordingSample* sample = nullptr;
         std::vector<RHIResourceAccess>                    accesses{};
         std::vector<BarrierCreateInfo>                    before{};
         std::vector<BarrierCreateInfo>                    after{};
-        std::vector<RenderGraphLowering::PhysicalBinding> keepalive{};
+        std::vector<RHIResource*>                        references{};
     };
     struct RecordingJob {
         Array<RecordingPass> passes{};
+        std::shared_ptr<Array<RecordCallback>> callbacks{};
         SharedPtr<CommandList> command_list{};
         RHIRecordingGateRef completion{};
         RHIQueueBinding     gpu_profile_queue_binding{};
@@ -325,10 +307,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
     struct RecordingError {
         std::mutex  mutex{};
         std::string message{};
-    };
-    struct RecordingLifetime {
-        std::vector<RenderGraphLowering::PhysicalBinding> keepalive{};
-        Array<RecordCallback>                            records{};
     };
     struct PendingGateGuard {
         const Array<RHIRecordingGateRef>* gates{nullptr};
@@ -443,23 +421,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             error->message = std::move(message);
         }
     };
-    auto attach_recording_lifetime = [](RecordingJob& job) {
-        auto lifetime = std::make_shared<RecordingLifetime>();
-        size_t resource_count = 0;
-        for (const auto& pass : job.passes) {
-            resource_count += pass.keepalive.size();
-        }
-        lifetime->keepalive.reserve(resource_count);
-        lifetime->records.reserve(job.passes.size());
-        for (auto& pass : job.passes) {
-            for (auto& resource : pass.keepalive) {
-                lifetime->keepalive.emplace_back(std::move(resource));
-            }
-            lifetime->records.emplace_back(std::move(pass.record));
-        }
-        job.command_list->KeepAlive(std::move(lifetime));
-    };
-
     const auto& units = compiled_plan.frontend_record_units;
     std::vector<uint8> split_before(units.size(), 0);
     for (size_t index = 0; index < units.size(); ++index) {
@@ -525,6 +486,8 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 job.translate_execution_class
             );
             job.passes.reserve(range.unit_count);
+            job.callbacks = std::make_shared<Array<RecordCallback>>();
+            job.callbacks->reserve(range.unit_count);
             Array<ExecutedPassInfo> source_passes;
             if (configure_recording_source) { source_passes.reserve(range.unit_count); }
             for (uint32 offset = 0; offset < range.unit_count; ++offset) {
@@ -537,16 +500,16 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 RecordingPass recording_pass{
                     .pass = member_unit.pass,
                     .pass_name = member.name,
-                    .record = member.record,
                     .sample = samples.empty() ? nullptr : &samples[offset],
                 };
                 if (active_recording.enabled) {
                     auto& pass_state = active_pass_states[member_unit.pass.pass_id];
                     recording_pass.before = std::move(pass_state.before);
                     recording_pass.after = std::move(pass_state.after);
-                    recording_pass.keepalive = std::move(pass_state.keepalive);
+                    recording_pass.references = std::move(pass_state.references);
                     recording_pass.accesses  = std::move(pass_state.accesses);
                 }
+                job.callbacks->emplace_back(std::move(member.record));
                 job.passes.emplace_back(std::move(recording_pass));
                 if (configure_recording_source) {
                     source_passes.emplace_back(MakeExecutedPassInfo(member_unit.pass));
@@ -685,19 +648,11 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
 
         const auto error = std::make_shared<RecordingError>();
         auto run_job =
-            [error, store_error, attach_recording_lifetime,
-         owns_explicit_state = active_recording.enabled](RecordingJob job) mutable {
+            [error, store_error,
+             owns_explicit_state = active_recording.enabled](RecordingJob job) mutable {
             RHIThreadRoleScope record_owner(ERHIThreadRole::RecordWorker);
             ProducerGateGuard producer_gate_guard{.gate = job.completion};
             std::string_view pass_name = job.passes.front().pass_name;
-            bool lifetime_attached = false;
-            auto attach_lifetime = [&] {
-                if (lifetime_attached) {
-                    return;
-                }
-                attach_recording_lifetime(job);
-                lifetime_attached = true;
-            };
             auto fail_job =
                 [&](std::string_view detail, bool has_detail) noexcept {
                     try {
@@ -710,24 +665,17 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                         store_error(error, std::move(message));
                     } catch (...) {
                     }
-                    try {
-                        attach_lifetime();
-                    } catch (...) {
-                        try {
-                            store_error(
-                                error,
-                                "record pass '" + std::string(pass_name) +
-                                    "' failed while retaining its recording "
-                                    "lifetime"
-                            );
-                        } catch (...) {
-                        }
-                    }
                     job.completion->Fail();
                     producer_gate_guard.Disarm();
                 };
             try {
-                for (auto& pass : job.passes) {
+                // A callback may own bytes borrowed by an upload or a completion callback.
+                // Attach it before recording, including on the failure path.
+                job.command_list->KeepAlive(job.callbacks);
+                for (size_t index = 0; index < job.passes.size(); ++index) {
+                    auto& pass = job.passes[index];
+                    auto& record = (*job.callbacks)[index];
+                    for (auto* resource : pass.references) { job.command_list->RetainResource(resource); }
                     pass_name = pass.pass_name;
                     ProfileDump::ScopedCpuProfile profile_scope("RenderGraph.Record", pass.pass_name);
                     RecordingTimings::PassTimer timer{pass.sample, *job.command_list};
@@ -743,9 +691,9 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                             GpuMarkerPalette::Pass(),
                             job.gpu_profile_bound ? EGpuMarkerMode::Timestamp : EGpuMarkerMode::Label
                         );
-                        pass.record(*job.command_list);
+                        record(*job.command_list);
                     } else {
-                        pass.record(*job.command_list);
+                        record(*job.command_list);
                     }
                     if (job.command_list->GetSealGeneration() != seal_generation) {
                         throw std::logic_error("record callback sealed its managed CommandList");
@@ -758,7 +706,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     }
                     if (!pass.after.empty()) { job.command_list->Barriers(pass.after); }
                 }
-                attach_lifetime();
                 if (!job.completion->Signal()) {
                     throw std::logic_error(
                         "recording completion gate was completed before its producer"

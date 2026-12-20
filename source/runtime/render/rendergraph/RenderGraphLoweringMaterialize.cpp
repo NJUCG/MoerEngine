@@ -187,6 +187,7 @@ void RenderGraphLowering::LoweredPlan::Clear() {
     prologue.clear();
     passes.clear();
     queue_syncs.clear();
+    bindings.clear();
 }
 
 const RenderGraphLowering::PassInstructions*
@@ -212,14 +213,6 @@ RenderGraphLowering::LoweredPlan::After(RenderGraph::PassHandle pass) const {
     return instructions == nullptr ? std::span<const LoweredInstruction>{} :
                                      std::span<const LoweredInstruction>{instructions->after};
 }
-
-std::span<const RenderGraphLowering::PhysicalBinding>
-RenderGraphLowering::LoweredPlan::Keepalive(RenderGraph::PassHandle pass) const {
-    const auto* instructions = FindPass(pass);
-    return instructions == nullptr ? std::span<const PhysicalBinding>{} :
-                                     std::span<const PhysicalBinding>{instructions->keepalive};
-}
-
 
 std::string RenderGraphLowering::LoweredPlan::Dump() const {
     std::ostringstream stream;
@@ -247,11 +240,9 @@ std::string RenderGraphLowering::LoweredPlan::Dump() const {
         stream << "\n";
     }
     for (const auto& pass : passes) {
-        stream << "pass=" << pass.pass.pass_id << " keepalive=[";
-        AppendJoined(stream, pass.keepalive, ",", [](std::ostream& out, const PhysicalBinding& binding) {
-            out << binding.resource.resource_id;
-        });
-        stream << "] before=" << pass.before.size() << " after=" << pass.after.size() << "\n";
+        stream << "pass=" << pass.pass.pass_id << " accesses=" << pass.accesses.size()
+               << " references=" << pass.references.size() << " before=" << pass.before.size()
+               << " after=" << pass.after.size() << "\n";
         for (const auto& instruction : pass.before) {
             stream << "  before ";
             AppendInstruction(stream, instruction);

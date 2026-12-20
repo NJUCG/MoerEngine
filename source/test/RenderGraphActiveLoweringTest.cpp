@@ -1499,14 +1499,12 @@ void TestActiveRecordingLifetimeOutlivesUserCallbacks(TestSuite& suite, bool mer
         );
 
         suite.Check(graph.Compile(), test_name, graph.GetCompileError());
+        const int copies_before_recording = copies;
         if (merge) {
             RHIRecordingSource source;
             source.command_list = Moer::MakeShared<CommandList>(EQueueType::Graphics);
-            const int copies_before_recording = copies;
-            suite.Check(graph.RecordAndMergeFrontendCommands(*source.command_list, false),
+                suite.Check(graph.RecordAndMergeFrontendCommands(*source.command_list, false),
                         test_name, graph.GetCompileError());
-            suite.Check(copies == copies_before_recording, test_name,
-                        "one-shot recording should transfer callback captures without copying them");
             published.push_back(std::move(source));
         } else {
             suite.Check(
@@ -1522,6 +1520,8 @@ void TestActiveRecordingLifetimeOutlivesUserCallbacks(TestSuite& suite, bool mer
                 graph.GetCompileError()
             );
         }
+        suite.Check(copies == copies_before_recording, test_name,
+                    "one-shot recording should transfer callback captures without copying them");
     }
 
     suite.Check(

@@ -114,12 +114,16 @@ public:
     struct PassInstructions {
         RenderGraph::PassHandle              pass{};
         std::vector<RHIResourceAccess>       accesses{};
-        std::vector<PhysicalBinding>         keepalive{};
+        // Only opaque references are invisible to the barrier and access commands.
+        std::vector<RHIResource*>           references{};
         std::vector<LoweredInstruction>      before{};
         std::vector<LoweredInstruction>      after{};
     };
 
     struct RENDER_API LoweredPlan {
+        // One backing table keeps borrowed access views valid even for a standalone plan.
+        // The command list takes its own deduplicated references during recording.
+        std::vector<PhysicalBinding> bindings{};
         /**
          * Import-boundary instructions remain separate. A materializer attaches
          * each instruction to its dst_pass before recording that pass.
@@ -138,8 +142,6 @@ public:
         Before(RenderGraph::PassHandle pass) const;
         [[nodiscard]] std::span<const LoweredInstruction>
         After(RenderGraph::PassHandle pass) const;
-        [[nodiscard]] std::span<const PhysicalBinding>
-        Keepalive(RenderGraph::PassHandle pass) const;
 
         /** Pointer-free deterministic diagnostic representation. */
         [[nodiscard]] std::string Dump() const;

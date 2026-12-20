@@ -59,15 +59,12 @@ private:
     std::string             error{};
 };
 
-struct FrontendRecordingLifetime {
-    std::vector<RenderGraph::RecordCallback> callbacks{};
-    std::vector<RenderGraphLowering::PhysicalBinding> keepalive{};
-};
+using FrontendRecordCallbacks = std::vector<RenderGraph::RecordCallback>;
 
 struct FrontendRecordJob {
     Detail::RecordingRange      range{};
     SharedPtr<CommandList>      frontend_command_list{};
-    std::shared_ptr<FrontendRecordingLifetime> lifetime{};
+    std::shared_ptr<FrontendRecordCallbacks> callbacks{};
     bool                        gpu_profile_requested = false;
     bool                        gpu_profile_bound     = false;
     ERHITranslateExecutionClass native_translate_class{
@@ -275,8 +272,7 @@ private:
         if (has_allocation_backed_transient) {
             auto& allocator = transient_allocator ? *transient_allocator : RenderGraphTransientAllocator::Global();
             if (!allocator.Prepare(graph, graph.compile_error)) { return false; }
-            // Keep bindings through all worker joins. Lowered per-pass owners
-            // then follow the private streams into the destination's lifetime.
+            // Graph bindings survive all worker joins. Each stream retains the resources it uses.
             prepared_allocator = &allocator;
         }
         if (!RenderGraphLowering::Lower(graph, lowered, graph.compile_error)) { return false; }
@@ -375,23 +371,13 @@ private:
                 auto command_list = MakeShared<CommandList>(EQueueType::Graphics);
                 command_list->SetTranslateExecutionClass(first_unit.native_translate_class);
 
-                auto lifetime = std::make_shared<FrontendRecordingLifetime>();
-                lifetime->callbacks.reserve(range.unit_count);
-                size_t capacity = 0;
-                for (uint32 offset = 0; offset < range.unit_count; ++offset) {
-                    capacity += lowered.passes[range.first_unit + offset].keepalive.size();
-                }
-                lifetime->keepalive.reserve(capacity);
+                auto callbacks = std::make_shared<FrontendRecordCallbacks>();
+                callbacks->reserve(range.unit_count);
                 for (uint32 offset = 0; offset < range.unit_count; ++offset) {
                     const auto pass_handle =
                         graph.compiled_plan.frontend_record_units[range.first_unit + offset].pass;
                     // Execute is one-shot. The stream lifetime now owns the callback and its captures.
-                    lifetime->callbacks.push_back(std::move(graph.passes[pass_handle.pass_id].record));
-                    const auto& pass = lowered.passes[range.first_unit + offset];
-                    assert(pass.pass == pass_handle); // Lower validates this execution order.
-                    lifetime->keepalive.insert(
-                        lifetime->keepalive.end(), pass.keepalive.begin(), pass.keepalive.end()
-                    );
+                    callbacks->push_back(std::move(graph.passes[pass_handle.pass_id].record));
                 }
                 bool gpu_profile_bound = false;
                 if (gpu_profiling.try_bind_source) {
@@ -405,14 +391,14 @@ private:
                     if (bind_outcome == GpuProfileBindOutcome::Failed) { return false; }
                     gpu_profile_bound = bind_outcome == GpuProfileBindOutcome::Bound;
                 }
-                // Bind profiling while empty, then retain the complete range before recording it.
-                command_list->KeepAlive(lifetime);
+                // Upload spans and completion callbacks may borrow the recording captures.
+                command_list->KeepAlive(callbacks);
 
                 frontend_streams.emplace_back(command_list);
                 jobs.emplace_back(FrontendRecordJob{
                     .range = range,
                     .frontend_command_list = std::move(command_list),
-                    .lifetime = std::move(lifetime),
+                    .callbacks = std::move(callbacks),
                     .gpu_profile_requested = static_cast<bool>(gpu_profiling.try_bind_source),
                     .gpu_profile_bound = gpu_profile_bound,
                     .native_translate_class = first_unit.native_translate_class,
@@ -443,8 +429,11 @@ private:
                         if (!before[handle.pass_id].empty()) {
                         commands.Barriers(before[handle.pass_id]);
                     }
-                    commands.BeginResourceAccesses(lowered.passes[job.range.first_unit + offset].accesses, pass_name);
-                    job.lifetime->callbacks[offset](commands);
+                        const auto& pass = lowered.passes[job.range.first_unit + offset];
+                        assert(pass.pass == handle);
+                        for (auto* resource : pass.references) { commands.RetainResource(resource); }
+                        commands.BeginResourceAccesses(pass.accesses, pass_name);
+                        (*job.callbacks)[offset](commands);
                     commands.EndResourceAccesses();
                         if (!after[handle.pass_id].empty()) {
                         commands.Barriers(after[handle.pass_id]);
