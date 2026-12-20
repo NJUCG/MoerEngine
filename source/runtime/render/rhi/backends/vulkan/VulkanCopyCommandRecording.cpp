@@ -140,15 +140,15 @@ void VulkanCommandRecorder::RecordCopy(VulkanPendingSubmission& pending) noexcep
         const bool suppress_timestamp_queries =
             timestamp_query_slot_count != 0 && timestamp_reset_mode == EVulkanTimestampQueryResetMode::Unsupported;
 
-        pending.command_context              = AcquireContext();
-        VulkanCommandContext& command_context = *pending.command_context;
+        auto& context = *pending.recordings.contexts.emplace_back(AcquireContext());
+        auto& list = pending.recordings.Append(context);
         try {
             if (timestamp_query_slot_count != 0) {
-                command_context.ConfigureTimestampCapabilityForRecording(
+                list.Queries().ConfigureTimestampCapabilityForRecording(
                     effective_timestamp_valid_bits, timestamp_reset_mode
                 );
             }
-            command_context.EnsureQueryCapacity(suppress_timestamp_queries ? 0 : timestamp_query_slot_count, 0);
+            list.Queries().EnsureQueryCapacity(suppress_timestamp_queries ? 0 : timestamp_query_slot_count, 0);
         } catch (const std::exception& error) {
             try {
                 LOG_ERROR(
@@ -178,7 +178,7 @@ void VulkanCommandRecorder::RecordCopy(VulkanPendingSubmission& pending) noexcep
             );
             return;
         }
-        RecordCopyCommands(command_context, pending.submit, suppress_timestamp_queries);
+        RecordCopyCommands(context, list, pending.submit, suppress_timestamp_queries);
         pending.has_native_commands = true;
         return;
     } catch (const VulkanCallError& error) {

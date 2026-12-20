@@ -8,6 +8,7 @@
 #include "misc/Types.h"
 #include "rhi/RHI.h"
 #include "rhi/RHICommand.h"
+#include "rhi/RHIGpuScope.h"
 #include "rhi/backends/vulkan/VulkanDescriptor.h"
 #include "rhi/backends/vulkan/VulkanDescriptorMode.h"
 #include "rhi/backends/vulkan/VulkanDevice.h"
@@ -126,7 +127,11 @@ void CheckIndexedTlasReadback() {
     const auto write = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE);
     const auto read = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ);
     const auto submit = [](CommandList& list) {
-        RHIExecutor::Get().Submit(EQueueType::Graphics, list.Submit(), ERHIExecSubmitFlags::FlushGPU);
+        list.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+        auto packet = list.Submit();
+        if (packet.translation_ranges.size() != 1 || !packet.translation_ranges.front().recording)
+            throw std::runtime_error("BLAS/TLAS range did not translate on its producer");
+        RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     };
     const std::array<float3, 3> points{float3{-1, -1, 1}, float3{1, -1, 1}, float3{0, 1, 1}};
@@ -146,18 +151,22 @@ void CheckIndexedTlasReadback() {
     scene->AdvanceFrame();
     instance.transform.r2.w = 20;
     scene->MarkModified(instance.array_idx);
+    GpuScopeStream stream(GpuScopeStreamConfig{});
+    auto frame = stream.BeginFrame(1);
     CommandList update;
     update.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    update.SetGpuScopeRecorder(frame.CreateRecorder(device.GetQueueTopology().graphics, 0));
     update.UpdateRaytracingScene(scene);
     update.Barriers({BarrierCreateInfo::Transition(scene->GetTlas()->GetUnderlyingBuffer()->GetView(), built, trace)});
-    const auto run = [&](RaytracingTlasRef current, RaytracingTlasRef previous) {
-        update.Compute(pipeline, output, current, previous).Dispatch(1);
+    const auto run = [&](RaytracingTlasRef current, RaytracingTlasRef previous, const char* label) {
+        update.Compute(pipeline, output, current, previous).Dispatch(1, label, ProfileSection(label));
         update.Barriers({BarrierCreateInfo::Transition(output->GetView(), write, read)});
         return update.Readback(output->GetView());
     };
-    auto history = run(scene->GetTlas(), scene->GetPrevTlas());
+    auto history = run(scene->GetTlas(), scene->GetPrevTlas(), "History");
     update.Barriers({BarrierCreateInfo::Transition(output->GetView(), read, write)});
-    auto reversed = run(scene->GetPrevTlas(), scene->GetTlas());
+    auto reversed = run(scene->GetPrevTlas(), scene->GetTlas(), "Reversed");
+    if (!stream.SealFrame(frame)) throw std::runtime_error("failed to seal named dispatch frame");
     submit(update);
     const auto value = [](ReadbackFuture& future) {
         if (!future.Valid() || !future.WaitFor(std::chrono::seconds(10)))
@@ -166,7 +175,11 @@ void CheckIndexedTlasReadback() {
     };
     if (value(history) != 2 || value(reversed) != 1)
         throw std::runtime_error("Current and previous Vulkan TLAS hit masks differ from 2 and 1");
-    std::cout << "[PASS] Vulkan TLAS history hit masks are 2 and 1\n";
+    ResolvedGpuScopeFrame resolved;
+    if (!stream.TryPopFrame(resolved) || !resolved.valid || resolved.queue_roots[0].size() != 2 ||
+        resolved.queue_roots[0][0].name != "History" || resolved.queue_roots[0][1].name != "Reversed")
+        throw std::runtime_error("named dispatches lost their private GPU queries");
+    std::cout << "[PASS] Vulkan TLAS history hit masks are 2 and 1 with both GPU timings\n";
 }
 
 void CheckExplicitBindingsRejected(ShaderManager& shaders) {

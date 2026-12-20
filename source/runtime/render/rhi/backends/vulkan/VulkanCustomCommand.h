@@ -29,6 +29,12 @@ public:
     // declarations; it never causes inferred barriers or preferred-state restoration.
     virtual bool PreservesCompiledResourceStates() const { return false; }
 
+    // Parallel also allows recording before submission acceptance. Execute
+    // must only encode private commands and tolerate discard or re-recording.
+    virtual ERHITranslateExecutionClass TranslationClass() const noexcept {
+        return ERHITranslateExecutionClass::SerialControl;
+    }
+
     void IterateArgs(const std::function<void(const TArg&, ERHIAccessFlags)>& visit) const final {
         for (const auto& usage : GetResourceUsages()) {
             visit(usage.resource, usage.info.GetAccess());

@@ -19,6 +19,8 @@
 
 namespace Moer::Render {
 
+class RenderGraphRecordingProfile;
+
 /**
  * Typed RDG frontend with an opt-in command-recording schedule.
  *
@@ -403,7 +405,8 @@ public:
         bool                                parallel_recording_enabled = true,
         const FrontendSourcePublisher&      publish_frontend_sources   = {},
         const ActiveRecordingOptions&       active_recording           = DefaultActiveRecordingOptions(),
-        const GpuProfilingOptions&          gpu_profiling              = DefaultGpuProfilingOptions()
+        const GpuProfilingOptions&          gpu_profiling              = DefaultGpuProfilingOptions(),
+        RenderGraphRecordingProfile*         recording_profile          = nullptr
     );
 
     /**
@@ -424,7 +427,8 @@ public:
         CommandList&                   command_list,
         bool                           parallel_recording_enabled = true,
         const GpuProfilingOptions&     gpu_profiling              = DefaultGpuProfilingOptions(),
-        RenderGraphTransientAllocator* transient_allocator        = nullptr
+        RenderGraphTransientAllocator* transient_allocator        = nullptr,
+        RenderGraphRecordingProfile*   recording_profile           = nullptr
     );
 
     [[nodiscard]] bool IsCompiled() const {
@@ -527,6 +531,7 @@ private:
     };
 
     struct SetupBatchState;
+    struct RecordingTimings;
     class FrontendRecordMergeExecutor;
 
     // Internal declaration and boundary helpers.

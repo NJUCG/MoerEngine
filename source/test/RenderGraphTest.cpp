@@ -1,5 +1,7 @@
 #include "rendergraph/RenderGraph.h"
 #include "rendergraph/RenderGraphLowering.h"
+#include "rendergraph/RenderGraphRecordingPlan.h"
+#include "rendergraph/RenderGraphRecordingProfile.h"
 #include "renderer/common/UiFrameGraphPass.h"
 #include "rhi/RHIGpuScope.h"
 #include "rhi/RHIDeviceImpl.h"
@@ -414,6 +416,44 @@ void TestMergedRecordingFailureLeavesDestinationUntouched(TestSuite& suite, bool
                 "a failed shared stream must not append its recorded prefix");
     for (auto& callback : submit.callbacks) { callback(); }
     suite.Check(preserved_callbacks == 1, test_name, "destination callback was lost or duplicated");
+}
+
+void TestRecordingProfile(TestSuite& suite) {
+    using namespace Moer::Render;
+    constexpr std::string_view name = "adaptive graphics recording";
+    RenderGraphRecordingProfile profile;
+    std::array<RenderGraph::CompiledFrontendRecordUnit, 32> units{};
+    std::array<std::string, 32> names{};
+    for (size_t i = 0; i < names.size(); ++i) names[i] = std::to_string(i);
+    const auto ranges = [&] {
+        std::array<double, 32> estimates{};
+        for (size_t i = 0; i < names.size(); ++i)
+            estimates[i] = profile.EstimateUs(names[i], units[i].recording_workload);
+        return Moer::Render::Detail::PartitionRecordingRange(units, {0, 32, true}, 8, {}, estimates);
+    };
+    suite.Check(ranges().size() == 4, name, "cold schedule must retain the static workload");
+    for (const auto& pass : names) profile.Observe(pass, pass == "12" ? 420.0 : 1.0);
+    profile.FinishFrame();
+    const auto heavy = ranges();
+    suite.Check(heavy.size() == 3 && heavy[1].first_unit == 12 && heavy[1].unit_count == 1,
+                name, "a heavy pass must be isolated even when all declared weights match");
+    std::swap(names[12], names[25]);
+    const auto reordered = ranges();
+    suite.Check(reordered.size() == 3 && reordered[1].first_unit == 25 && reordered[1].unit_count == 1,
+                name, "cost must follow the pass name across changes to graph order");
+    profile.Observe("12", 20.0);
+    suite.Check(profile.EstimateUs("12", 1) == 370.0 && profile.EstimateUs("new", 3) == 75.0,
+                name, "history smoothing or new pass fallback is incorrect");
+    for (int i = 0; i < 32; ++i) profile.Observe("12", 1.0);
+    suite.Check(ranges().size() == 1, name, "cheap dispatch must converge to serial recording");
+    units[17].native_translate_class = ERHITranslateExecutionClass::SerialControl;
+    const auto isolated = ranges();
+    suite.Check(isolated.size() == 3 && isolated[1].first_unit == 17 && isolated[1].unit_count == 1,
+                name, "profiling must never coalesce through a control command");
+    units[17].native_translate_class = ERHITranslateExecutionClass::Parallel;
+    for (int i = 0; i < 32; ++i)
+        for (const auto& pass : names) profile.Observe(pass, 100.0);
+    suite.Check(ranges().size() == 8, name, "heavy dispatch must recover parallelism");
 }
 
 void TestFrontendCommandListMergeRebasesCachedArguments(TestSuite& suite) {
@@ -5593,10 +5633,13 @@ void TestConfiguredRecordingSourceReceivesAllPasses(TestSuite& suite) {
         "one metadata callback must see every pass in its shared source, including an interior target");
 }
 
-void TestWeightedParallelRecordingSharesStreams(TestSuite& suite, bool merge) {
+void TestWeightedParallelRecordingSharesStreams(TestSuite& suite, bool merge, bool use_history) {
     using namespace std::chrono_literals;
     using namespace Moer::Render;
-    const std::string test_name = std::string("weighted parallel recording: ") + (merge ? "merged" : "active");
+    const std::string test_name = std::string(use_history ? "measured" : "declared") +
+                                  " parallel recording " + (merge ? "merged" : "active");
+    RenderGraphRecordingProfile history;
+    auto* profile = use_history ? &history : nullptr;
     RenderGraph graph(test_name);
     constexpr std::array<Moer::uint32, 5> workloads{1, 1, 6, 1, 7};
     std::array<CommandList*, 5> streams{};
@@ -5605,8 +5648,13 @@ void TestWeightedParallelRecordingSharesStreams(TestSuite& suite, bool merge) {
     bool second_group_finished = false, timed_out = false;
     std::vector<int> completed_groups, callback_order;
     for (size_t i = 0; i < workloads.size(); ++i) {
-        graph.AddRecordPass(std::string("Pass") + std::to_string(i),
-            [workload = workloads[i]](RenderGraph::PassBuilder& pass) {
+        const auto name = std::string("Pass") + std::to_string(i);
+        if (profile) {
+            profile->EstimateUs(name, 1);
+            profile->Observe(name, 25.0 * workloads[i]);
+        }
+        graph.AddRecordPass(name,
+            [workload = use_history ? 1u : workloads[i]](RenderGraph::PassBuilder& pass) {
                 pass.SideEffect().RecordWorkload(workload);
             },
             [&, i](CommandList& commands) {
@@ -5627,10 +5675,10 @@ void TestWeightedParallelRecordingSharesStreams(TestSuite& suite, bool merge) {
     Moer::Array<RHIRecordingSource> published;
     suite.Check(graph.Compile(), test_name, graph.GetCompileError());
     Moer::TaskSystem::Init();
-    const bool recorded = merge ? graph.RecordAndMergeFrontendCommands(destination, true) :
+    const bool recorded = merge ? graph.RecordAndMergeFrontendCommands(destination, true, {}, nullptr, profile) :
         graph.ExecuteFrontendRecordingPlan({}, true, [&](Moer::Array<RHIRecordingSource>&& sources) {
             for (auto& source : sources) { published.emplace_back(std::move(source)); }
-        });
+        }, {}, {}, profile);
     Moer::TaskSystem::ShutDown();
     suite.Check(recorded, test_name, graph.GetCompileError());
     suite.Check(streams[0] && streams[0] == streams[1] && streams[1] == streams[2] &&
@@ -7109,6 +7157,7 @@ int main() {
     TestMergedRecordingSharesStagingStreamAndPreservesSubmitOrder(suite);
     TestMergedRecordingFailureLeavesDestinationUntouched(suite);
     TestMergedRecordingFailureLeavesDestinationUntouched(suite, true);
+    TestRecordingProfile(suite);
     TestFrontendCommandListMergeRebasesCachedArguments(suite);
 
     TestUiDrawablePresentationContracts(suite);
@@ -7178,7 +7227,8 @@ int main() {
     TestSharedRecordingRespectsSourceBoundaries(suite);
     TestConfiguredRecordingSourceReceivesAllPasses(suite);
     for (bool merge : {false, true}) {
-        TestWeightedParallelRecordingSharesStreams(suite, merge);
+        TestWeightedParallelRecordingSharesStreams(suite, merge, false);
+        TestWeightedParallelRecordingSharesStreams(suite, merge, true);
         TestSharedStreamGpuProfilingKeepsPassScopes(suite, merge);
     }
 

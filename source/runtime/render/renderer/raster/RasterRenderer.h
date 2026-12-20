@@ -4,6 +4,7 @@
 #include "RasterFramePacket.h"
 #include "misc/Types.h"
 #include "renderer/Renderer.h"
+#include "rendergraph/RenderGraphRecordingProfile.h"
 #include "rhi/RHIResource.h"
 
 #include <optional>
@@ -127,6 +128,7 @@ private:
 
     bool                            render_graph_debug_dump = false;
     bool                            parallel_recording_enabled = false;
+    RenderGraphRecordingProfile      recording_profile;
     std::unordered_set<std::string> logged_render_graph_dumps;
 };
 

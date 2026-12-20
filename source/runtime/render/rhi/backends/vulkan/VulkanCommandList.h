@@ -1,12 +1,14 @@
 #pragma once
 
 #include "VulkanCommon.h"
+#include "VulkanCommandQueries.h"
 #include "VulkanDescriptorRecordingPlan.h"
 #include "misc/STL.h"
 #include "misc/Traits.h"
 #include "rhi/RHIResource.h"
 
 #include "misc/Types.h"
+#include <functional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -59,6 +61,21 @@ public:
 
     VkCommandBuffer GetHandle() const {
         return command_buffer;
+    }
+
+    VkCommandPool GetPoolHandle() const { return command_pool.GetHandle(); }
+
+    // These outputs follow command-buffer order, independent of which pool
+    // happened to service the recording task.
+    VulkanCommandQueries& Queries() { return queries; }
+    void AddOnComplete(std::function<void()>&& callback) {
+        on_complete.push_back(std::move(callback));
+    }
+    bool CompleteSuccessCallbacks() noexcept;
+    void OnPoolReset() {
+        SetDescriptorRecordingPlan({});
+        queries.ClearRecords();
+        on_complete.clear();
     }
 
     // Recording lifecycle.
@@ -212,6 +229,8 @@ public:
 private:
     VkCommandBuffer                                      command_buffer{VK_NULL_HANDLE};
     VulkanCommandPool&                                   command_pool;
+    VulkanCommandQueries                                 queries;
+    Array<std::function<void()>>                         on_complete;
     std::shared_ptr<const VulkanDescriptorRecordingPlan> descriptor_recording_plan;
     VulkanDescriptorBufferAllocator::Cursor              descriptor_cursor;
     // Same lifetime as this command buffer. Reset only when Begin is legal again.

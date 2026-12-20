@@ -183,13 +183,15 @@ public:
         CommandList&               destination,
         bool                       parallel_recording_enabled,
         const GpuProfilingOptions& gpu_profiling,
-        RenderGraphTransientAllocator* transient_allocator
+        RenderGraphTransientAllocator* transient_allocator,
+        RenderGraphRecordingProfile*   recording_profile
     ) :
         graph(graph),
         destination(destination),
         parallel_recording_enabled(parallel_recording_enabled),
         gpu_profiling(gpu_profiling),
-        transient_allocator(transient_allocator) {
+        transient_allocator(transient_allocator),
+        recording_profile(parallel_recording_enabled ? recording_profile : nullptr) {
     }
 
     [[nodiscard]] bool Execute() {
@@ -214,6 +216,7 @@ public:
             const auto dispatches = Detail::BuildRecordingDispatches(
                 graph.compiled_plan, parallel_recording_enabled
             );
+            timings.Prepare(graph, recording_profile);
             // Respect CPU recording boundaries; commit only after every range succeeds.
             for (const auto& dispatch : dispatches) {
                 if (!RecordFrontendDispatchGroup(dispatch)) {
@@ -228,7 +231,9 @@ public:
         } catch (...) {
             return Fail("failed to prepare frontend recording");
         }
-        return AppendFrontendStreamsInCompiledOrder();
+        if (!AppendFrontendStreamsInCompiledOrder()) return false;
+        timings.Commit(graph);
+        return true;
     }
 
 private:
@@ -372,7 +377,7 @@ private:
                                             TaskGraph::GetInterface().GetWorkerThreadCount() :
                                             1;
             const auto ranges = Detail::PartitionRecordingRange(
-                graph.compiled_plan.frontend_record_units, dispatch, worker_count
+                graph.compiled_plan.frontend_record_units, dispatch, worker_count, {}, timings.estimates
             );
             jobs.reserve(ranges.size());
             for (const auto range : ranges) {
@@ -439,16 +444,18 @@ private:
         return true;
     }
 
-    [[nodiscard]] std::string RecordFrontendRange(FrontendRecordJob job) noexcept {
+    [[nodiscard]] std::string RecordFrontendRange(FrontendRecordJob job, bool worker = false) noexcept {
         std::string_view pass_name{};
         try {
             RHIThreadRoleScope record_owner(ERHIThreadRole::RecordWorker);
             CommandList& commands = *job.frontend_command_list;
+            const auto samples = timings.ForRange(job.range);
             for (uint32 offset = 0; offset < job.range.unit_count; ++offset) {
                 const auto handle =
                     graph.compiled_plan.frontend_record_units[job.range.first_unit + offset].pass;
                 pass_name = graph.passes[handle.pass_id].name;
                 ProfileDump::ScopedCpuProfile profile_scope("RenderGraph.Record", pass_name);
+                RecordingTimings::PassTimer timer{samples.empty() ? nullptr : &samples[offset], commands};
                 const uint64 seal_generation = commands.GetSealGeneration();
                 const auto record_body = [&] {
                     if (job.state_ownership == ERHIResourceStateOwnership::Compiled &&
@@ -487,6 +494,7 @@ private:
                     throw std::logic_error("record callback changed its translation class");
                 }
             }
+            if (worker) commands.FinishTranslationRange(translation_batch.get(), samples);
             return {};
         } catch (const std::exception& exception) {
             try {
@@ -516,6 +524,7 @@ private:
             return true;
         }
 
+        if (!translation_batch) translation_batch = CommandList::CreateTranslationBatch();
         auto completion = std::make_shared<FrontendGroupCompletion>(jobs.size());
         GraphEventArray record_task_events{};
         record_task_events.reserve(jobs.size());
@@ -526,7 +535,7 @@ private:
                 record_task_events.emplace_back(LambdaTask::Dispatch(
                     [this, job = std::move(jobs[dispatched_count]), completion]() mutable {
                         // Finish only after recording and job destruction stop touching this executor.
-                        auto error = RecordFrontendRange(std::move(job));
+                        auto error = RecordFrontendRange(std::move(job), true);
                         completion->Finish(std::move(error));
                     }
                 ));
@@ -588,6 +597,9 @@ private:
     bool                       parallel_recording_enabled = true;
     const GpuProfilingOptions& gpu_profiling;
     RenderGraphTransientAllocator* transient_allocator = nullptr;
+    RenderGraphRecordingProfile* recording_profile = nullptr;
+    RecordingTimings timings;
+    std::shared_ptr<RHITranslationBatch> translation_batch;
     Array<SharedPtr<CommandList>> frontend_streams{};
     RenderGraphLowering::LoweredPlan lowered{};
     std::vector<std::vector<BarrierCreateInfo>> before{}, after{};
@@ -597,14 +609,16 @@ bool RenderGraph::RecordAndMergeFrontendCommands(
     CommandList&               command_list,
     bool                       parallel_recording_enabled,
     const GpuProfilingOptions& gpu_profiling,
-    RenderGraphTransientAllocator* transient_allocator
+    RenderGraphTransientAllocator* transient_allocator,
+    RenderGraphRecordingProfile*   recording_profile
 ) {
     return FrontendRecordMergeExecutor(
         *this,
         command_list,
         parallel_recording_enabled,
         gpu_profiling,
-        transient_allocator
+        transient_allocator,
+        recording_profile
     ).Execute();
 }
 

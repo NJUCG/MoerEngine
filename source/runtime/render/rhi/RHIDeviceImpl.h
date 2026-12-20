@@ -41,6 +41,9 @@ public:
     virtual ~Impl() = default;
     virtual void PostInit() {}
 
+    // Optional optimization for immutable graphics commands at the end of an RDG job.
+    virtual std::shared_ptr<RHITranslationBatch> CreateGraphicsTranslationBatch() { return {}; }
+
 public:
     virtual FenceRef  CreateFence() = 0;
     virtual BufferRef CreateBuffer(

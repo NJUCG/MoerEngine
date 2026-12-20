@@ -36,6 +36,19 @@ struct VulkanSubmissionResult {
 
 class VulkanTimeline;
 
+// Contexts own storage once per submission. The independent list order drives
+// both vkQueueSubmit and all per-buffer query and readback completion phases.
+struct VulkanRecordingBatch {
+    Array<UniquePtr<VulkanCommandContext>> contexts;
+    Array<VulkanCommandList*>              lists;
+
+    VulkanCommandList& Append(VulkanCommandContext& context) {
+        auto& list = context.AcquireCommandList();
+        lists.push_back(&list);
+        return list;
+    }
+};
+
 // Owns work, recording outputs and leases until the submission decision.
 // Transfers cleanup and notification duties to VulkanSubmissionCompletion.
 struct VulkanPendingSubmission {
@@ -51,11 +64,11 @@ struct VulkanPendingSubmission {
     CmdSubmit                           submit;
     VulkanOperationContext              context;
     uint64                              timeline{0};
-    UniquePtr<VulkanCommandContext>     command_context;
+    VulkanRecordingBatch                recordings;
     bool                                has_native_commands{false};
     Array<VkSemaphoreSubmitInfo>        native_waits;
     Array<VkSemaphoreSubmitInfo>        native_signals;
-    VulkanDescriptorBufferLease         descriptor_lease;
+    Array<VulkanDescriptorBufferLease>  descriptor_leases;
     Array<RHIResource*>                 deferred_releases;
     VulkanResourceStateValidator::Program resource_state_program;
     RHITransferableOwnershipGate::Lease execution_lease{};
@@ -76,8 +89,8 @@ struct VulkanSubmissionCompletion {
         bool                              _gpu_submitted,
         bool                              _owns_queue_timeline,
         CmdSubmit&&                       _submit,
-        UniquePtr<VulkanCommandContext>&& _command_context,
-        VulkanDescriptorBufferLease&&     _descriptor_lease,
+        VulkanRecordingBatch&&             _recordings,
+        Array<VulkanDescriptorBufferLease>&& _descriptor_leases,
         Array<RHIResource*>&&             _deferred_releases
     ) noexcept :
         timeline(_timeline),
@@ -87,8 +100,8 @@ struct VulkanSubmissionCompletion {
         gpu_submitted(_gpu_submitted),
         owns_queue_timeline(_owns_queue_timeline),
         submit(std::move(_submit)),
-        command_context(std::move(_command_context)),
-        descriptor_lease(std::move(_descriptor_lease)),
+        recordings(std::move(_recordings)),
+        descriptor_leases(std::move(_descriptor_leases)),
         deferred_releases(std::move(_deferred_releases)) {}
 
     void Complete(VulkanDevice& device, VulkanTimeline& timeline);
@@ -100,8 +113,8 @@ struct VulkanSubmissionCompletion {
     bool                            gpu_submitted{false};
     bool                            owns_queue_timeline{false};
     CmdSubmit                       submit;
-    UniquePtr<VulkanCommandContext> command_context;
-    VulkanDescriptorBufferLease     descriptor_lease;
+    VulkanRecordingBatch            recordings;
+    Array<VulkanDescriptorBufferLease> descriptor_leases;
     Array<RHIResource*>             deferred_releases;
     bool                            gpu_success{false};
     bool                            release_safe{false};

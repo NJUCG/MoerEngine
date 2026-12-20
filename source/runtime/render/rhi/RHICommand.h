@@ -955,6 +955,11 @@ public:
      * publishes it to RHI.
      */
     RENDER_API void AppendRecorded(CommandList&& source);
+    static RENDER_API std::shared_ptr<RHITranslationBatch> CreateTranslationBatch();
+    size_t GetRecordedCommandCount() const noexcept { return commands.size(); }
+    RENDER_API void FinishTranslationRange(
+        RHITranslationBatch* batch = nullptr, std::span<RHIPassRecordingSample> samples = {}
+    );
 
     // CommandList must remain at a stable address for the lifetime of the
     // returned lease.
@@ -1107,6 +1112,7 @@ private:
     // Recorded command stream, resource lifetime, and cached arguments for the current generation.
     std::shared_ptr<RHICommandLifetime> lifetime;
     Array<UniquePtr<Command>>           commands;
+    Array<RHITranslationRange>          translation_ranges;
     Command*                            current_barriers{nullptr};
     TCachedArgArray                     cached_args;
 

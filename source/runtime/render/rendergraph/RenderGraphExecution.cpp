@@ -64,7 +64,8 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
     bool                                parallel_recording_enabled,
     const FrontendSourcePublisher&       publish_frontend_sources,
     const ActiveRecordingOptions&       active_recording,
-    const GpuProfilingOptions&          gpu_profiling
+    const GpuProfilingOptions&          gpu_profiling,
+    RenderGraphRecordingProfile*        recording_profile
 ) {
     if (!compiled) {
         compile_error =
@@ -304,6 +305,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         PassHandle          pass{};
         std::string         pass_name{};
         RecordCallback      record{};
+        RHIPassRecordingSample* sample = nullptr;
         std::vector<RHIResourceAccess>                    accesses{};
         std::vector<BarrierCreateInfo>                    before{};
         std::vector<BarrierCreateInfo>                    after{};
@@ -475,13 +477,17 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         }
     }
     const auto dispatches = Detail::BuildRecordingDispatches(compiled_plan, parallel_recording_enabled);
+    RecordingTimings timings;
+    timings.Prepare(*this, parallel_recording_enabled ? recording_profile : nullptr);
     const uint32 worker_count = TaskGraph::IsInitialized() ?
                                     TaskGraph::GetInterface().GetWorkerThreadCount() :
                                     1;
     // Keep CPU dispatch boundaries, but allocate one exclusively owned stream
     // per serial region or weighted parallel range, not one per pass.
     for (const auto& dispatch_group : dispatches) {
-        const auto ranges = Detail::PartitionRecordingRange(units, dispatch_group, worker_count, split_before);
+        const auto ranges = Detail::PartitionRecordingRange(
+            units, dispatch_group, worker_count, split_before, timings.estimates
+        );
 
         Array<RecordingJob>        jobs{};
         Array<RHIRecordingSource>  frontend_sources{};
@@ -491,6 +497,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         producer_gates.reserve(ranges.size());
 
         for (const auto& range : ranges) {
+            const auto samples = timings.ForRange(range);
             const auto& unit = units[range.first_unit];
             const auto  handle = unit.pass;
             auto&       pass   = passes[handle.pass_id];
@@ -532,6 +539,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     .pass = member_unit.pass,
                     .pass_name = member.name,
                     .record = member.record,
+                    .sample = samples.empty() ? nullptr : &samples[offset],
                 };
                 if (active_recording.enabled) {
                     auto& pass_state = active_pass_states[member_unit.pass.pass_id];
@@ -730,6 +738,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 for (auto& pass : job.passes) {
                     pass_name = pass.pass_name;
                     ProfileDump::ScopedCpuProfile profile_scope("RenderGraph.Record", pass.pass_name);
+                    RecordingTimings::PassTimer timer{pass.sample, *job.command_list};
                     if (!pass.before.empty()) { job.command_list->Barriers(pass.before); }
                     if (owns_explicit_state) {
                         job.command_list->BeginResourceAccesses(pass.accesses, pass.pass_name);
@@ -951,6 +960,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             "active recording transaction gate completed before graph commit";
         return false;
     }
+    timings.Commit(*this);
     return true;
 }
 
