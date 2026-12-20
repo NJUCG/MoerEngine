@@ -65,13 +65,12 @@ public:
     static void         StartUp(uint32 submission_batch_window);
 
     void Submit(
-        EQueueType          queue,
         CmdSubmit&&         submit,
         ERHIExecSubmitFlags flags   = ERHIExecSubmitFlags::FlushGPU,
         RHIPresentRequest*  present = nullptr
     );
     void Submit(
-        Array<RHISubmissionRequest>&& submits,
+        Array<CmdSubmit>&& submits,
         ERHIExecSubmitFlags           flags   = ERHIExecSubmitFlags::FlushGPU,
         RHIPresentRequest*            present = nullptr
     );
@@ -132,7 +131,7 @@ private:
     std::shared_ptr<RHIBackendExecutor> GetOrCreateBackendExecutorLocked();
     RHISubmissionBatch                  TakePendingSubmissionBatchLocked();
 
-    void AppendPendingRequestsLocked(Array<RHISubmissionRequest>& submits, RHIPresentRequest* present);
+    void AppendPendingRequestsLocked(Array<CmdSubmit>& submits, RHIPresentRequest* present);
 
     // A value makes this caller responsible for finishing that shutdown
     // generation. No value means shutdown is already complete or this call
@@ -146,7 +145,7 @@ private:
 
     // Run on the Executor worker after preceding work has been processed.
     void ProcessSubmissionRequests(
-        Array<RHISubmissionRequest>&& submits,
+        Array<CmdSubmit>&& submits,
         ERHIExecSubmitFlags           flags,
         RHIPresentRequest*            present
     );
@@ -157,7 +156,7 @@ private:
     std::condition_variable             lifecycle_cv;
     std::mutex                          dispatch_mutex;
     std::shared_ptr<RHIBackendExecutor> backend_executor{};
-    Array<RHISubmissionRequest>         pending_submits{};
+    Array<CmdSubmit>         pending_submits{};
     std::optional<RHIPresentRequest>    pending_present{};
     uint64                              next_batch_sequence{1};
     size_t                              active_sync_calls{0};

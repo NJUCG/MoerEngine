@@ -383,21 +383,6 @@ CmdSubmit CommandList::FinishRecording() {
             scope_stack.pop();
         }
     }
-    const bool has_submit_side_effects =
-        !callbacks.empty() || !success_callbacks.empty() ||
-        !gpu_completion_tokens.empty() || !signal_events.empty();
-    Array<RHISubmitSegment> submit_segments{};
-    if (!commands.empty() || has_submit_side_effects) {
-        // Allocate the segment before transferring signal/callback ownership.
-        // If allocation fails, the CommandList remains intact and can still
-        // be retried or terminally drained by the recording owner.
-        submit_segments.emplace_back(RHISubmitSegment{
-            .queue = queue_type,
-            .begin = 0,
-            .end   = commands.size(),
-        });
-    }
-
     CmdSubmit submit(
         std::move(commands),
         std::move(callbacks),
@@ -410,7 +395,7 @@ CmdSubmit CommandList::FinishRecording() {
     submit.signal_events = std::move(signal_events);
     submit.signal_rejection_keepalives =
         std::move(signal_rejection_keepalives);
-    submit.segments           = std::move(submit_segments);
+    submit.queue              = queue_type;
     submit.translation_ranges = std::move(translation_ranges);
     submit.translate_execution_class = translate_execution_class;
     submit.resource_state_ownership   = resource_state_ownership;
@@ -661,10 +646,6 @@ void CommandList::AppendRecorded(CommandList&& _source) {
     timestamp_scope_names.swap(merged_timestamp_names);
     translate_execution_class = merged_translate_class;
 
-    // The destination FinishRecording() creates one segment spanning the concatenated
-    // stream. Per-source frontend segments must not survive as native submit
-    // boundaries.
-    source.segments.clear();
 }
 
 Array<std::function<void()>> CommandList::DrainOrdinaryCallbacksForRejection() {

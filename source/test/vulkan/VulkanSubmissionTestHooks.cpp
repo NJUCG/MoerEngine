@@ -307,12 +307,8 @@ void NotifyVulkanSubmissionBoundary(
 void NotifyVulkanSourceSubmitted(
     uint64     _batch_sequence,
     uint32     _source_index,
-    uint32     _original_source_index,
-    uint32     _source_segment_index,
-    uint32     _source_segment_count,
     EQueueType _queue,
-    uint64     _async_queue_scope,
-    bool       _cross_native_predecessor_wait
+    uint64     _async_queue_scope
 ) noexcept {
     assert(
         GetCurrentRHIThreadRole() == ERHIThreadRole::Submission &&
@@ -328,12 +324,8 @@ void NotifyVulkanSourceSubmitted(
         VulkanSourceSubmissionEvent{
             .batch_sequence    = _batch_sequence,
             .source_index      = _source_index,
-            .original_source_index         = _original_source_index,
-            .source_segment_index          = _source_segment_index,
-            .source_segment_count          = _source_segment_count,
             .queue             = _queue,
             .async_queue_scope = _async_queue_scope,
-            .cross_native_predecessor_wait = _cross_native_predecessor_wait,
         }
     );
 }
@@ -341,9 +333,6 @@ void NotifyVulkanSourceSubmitted(
 void NotifyVulkanSourceTranslation(
     uint64                        _batch_sequence,
     uint32                        _source_index,
-    uint32                        _original_source_index,
-    uint32                        _source_segment_index,
-    uint32                        _source_segment_count,
     EQueueType                    _queue,
     uint32                        _native_queue_id,
     uint64                        _async_queue_scope,
@@ -365,9 +354,6 @@ void NotifyVulkanSourceTranslation(
         VulkanSourceTranslationEvent{
             .batch_sequence       = _batch_sequence,
             .source_index         = _source_index,
-            .original_source_index = _original_source_index,
-            .source_segment_index = _source_segment_index,
-            .source_segment_count = _source_segment_count,
             .queue                 = _queue,
             .native_queue_id       = _native_queue_id,
             .async_queue_scope     = _async_queue_scope,

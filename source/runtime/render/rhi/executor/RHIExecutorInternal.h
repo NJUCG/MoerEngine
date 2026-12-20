@@ -34,7 +34,7 @@ void ReportExecutorFailure(
 std::shared_ptr<RHIBackendExecutor> CreateBackendExecutor(uint32 submission_batch_window);
 
 void FinalizeRejectedSubmissions(
-    Array<RHISubmissionRequest>&& submits,
+    Array<CmdSubmit>&& submits,
     std::string_view              reason,
     RHIPresentRequest*            present = nullptr
 ) noexcept;
@@ -46,7 +46,7 @@ void FinalizeRejectedCommandListGroup(
     Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
     Array<PreparedCommandListRejection>&               prepared,
     const Array<size_t>&                               materialized_source_indices,
-    Array<RHISubmissionRequest>&&                      submits,
+    Array<CmdSubmit>&&                      submits,
     RHIPresentRequest*                                 present,
     std::string_view                                   reason
 ) noexcept;
@@ -66,7 +66,7 @@ void FinalizeFailedRecordingSources(
     Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
     Array<PreparedCommandListRejection>&               prepared,
     Array<ERecordingRejectionState>&                   rejection_states,
-    Array<RHISubmissionRequest>                        materialized_submits              = {},
+    Array<CmdSubmit>                        materialized_submits              = {},
     std::span<const size_t>                            metadata_signal_transfer_prefixes = {}
 ) noexcept;
 

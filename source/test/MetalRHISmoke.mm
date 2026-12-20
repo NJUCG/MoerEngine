@@ -123,7 +123,7 @@ void CheckMultipleConstants() {
     for (uint32 bias : {5u, 17u}) {
         CommandList commands(EQueueType::Graphics);
         commands.Compute(compute, 2.0f, output, data, tint, matrix, bias).Dispatch(1);
-        RHIExecutor::Get().Submit(EQueueType::Graphics, commands.FinishRecording());
+        RHIExecutor::Get().Submit(commands.FinishRecording());
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         id<MTLBuffer> native = (__bridge id<MTLBuffer>)GetMetalNativeBuffer(output.Get());
         const float expected[] = {float(5 + bias), 0.25f, 0.75f, 5.0f};
@@ -149,7 +149,7 @@ void CheckMultipleConstants() {
         Rect2D(0, 0, 8, 8), std::move(meshes),
         ColorAttachment{.target = texture.Get(), .action = AC_CLEAR_STORE,
                         .clear_color = {0, 0, 0, 1}});
-    RHIExecutor::Get().Submit(EQueueType::Graphics, draw.FinishRecording());
+    RHIExecutor::Get().Submit(draw.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     id<MTLTexture> native = (__bridge id<MTLTexture>)GetMetalNativeTexture(texture.Get());
     id<MTLBuffer> readback = [native.device newBufferWithLength:256 * 8
@@ -245,7 +245,7 @@ void CheckRasterTextureFormats() {
     );
     CommandList clear(EQueueType::Graphics);
     clear.ClearResource(packed->GetView(), Moer::float4{1.0f, 0.0f, 0.0f, 1.0f});
-    RHIExecutor::Get().Submit(EQueueType::Graphics, clear.FinishRecording());
+    RHIExecutor::Get().Submit(clear.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     id<MTLTexture> native = (__bridge id<MTLTexture>)GetMetalNativeTexture(packed.Get());
     id<MTLCommandQueue> queue = [native.device newCommandQueue];
@@ -344,7 +344,7 @@ void CheckGraphicsDraw() {
         ColorAttachment{.target = texture.Get(), .action = AC_CLEAR_STORE,
                         .clear_color = {0, 0, 0, 1}}
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, draw.FinishRecording());
+    RHIExecutor::Get().Submit(draw.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     id<MTLTexture> native = (__bridge id<MTLTexture>)GetMetalNativeTexture(texture.Get());
@@ -447,7 +447,7 @@ void CheckTessellationDraw() {
         ColorAttachment{.target = texture.Get(), .action = AC_CLEAR_STORE,
                         .clear_color = {0, 0, 0, 1}}
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, draw.FinishRecording());
+    RHIExecutor::Get().Submit(draw.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     id<MTLTexture> native = (__bridge id<MTLTexture>)GetMetalNativeTexture(texture.Get());
     id<MTLBuffer> readback = [native.device
@@ -523,7 +523,7 @@ void CheckGraphicsMRT() {
         Rect2D(0, 0, 8, 8), std::move(meshes),
         ColorAttachment(targets[0]), ColorAttachment(targets[1]), ColorAttachment(targets[2])
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, draw.FinishRecording());
+    RHIExecutor::Get().Submit(draw.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     const uint8 expected[3][4] = {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}};
     for (uint32 index = 0; index < 3; ++index) {
@@ -629,7 +629,7 @@ void CheckGraphicsBindlessArguments() {
             reinterpret_cast<const Moer::byte*>(red_pixel), sizeof(red_pixel)),
         color->GetView()
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     TextureRef target = RenderDevice::Get().CreateTexture(
         Extent2D(8, 8), PF_R8G8B8A8_UNORM,
@@ -665,7 +665,7 @@ void CheckGraphicsBindlessArguments() {
     CommandList::DrawDispatcher(raster, draw, std::move(after_args)).Draw(
         Rect2D(0, 0, 8, 8), std::move(after_meshes), ColorAttachment(after_release)
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, draw.FinishRecording());
+    RHIExecutor::Get().Submit(draw.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     id<MTLTexture> texture = (__bridge id<MTLTexture>)GetMetalNativeTexture(target.Get());
     id<MTLBuffer> readback = [texture.device
@@ -774,7 +774,7 @@ void CheckIndexedGraphicsDraw(bool indirect) {
         std::span<const Moer::byte>(reinterpret_cast<const Moer::byte*>(indices), sizeof(indices)),
         index_buffer->GetView(0, sizeof(indices))
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     TextureRef texture = RenderDevice::Get().CreateTexture(
@@ -803,7 +803,7 @@ void CheckIndexedGraphicsDraw(bool indirect) {
                 reinterpret_cast<const Moer::byte*>(arguments), sizeof(arguments)),
             argument_buffer->GetView()
         );
-        RHIExecutor::Get().Submit(EQueueType::Graphics, arguments_upload.FinishRecording());
+        RHIExecutor::Get().Submit(arguments_upload.FinishRecording());
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         mesh.DrawIndirect(argument_buffer->GetView(), count_buffer->GetView(), 1,
                           sizeof(arguments));
@@ -819,7 +819,7 @@ void CheckIndexedGraphicsDraw(bool indirect) {
         ColorAttachment{.target = texture.Get(), .action = AC_CLEAR_STORE,
                         .clear_color = {0, 0, 0, 1}}
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, draw.FinishRecording());
+    RHIExecutor::Get().Submit(draw.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     id<MTLTexture> native = (__bridge id<MTLTexture>)GetMetalNativeTexture(texture.Get());
@@ -910,7 +910,7 @@ void CheckDepthGraphicsDraw(EPixelFormat depth_format, bool depth_only_first = f
             );
         }
     }
-    RHIExecutor::Get().Submit(EQueueType::Graphics, draw.FinishRecording());
+    RHIExecutor::Get().Submit(draw.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     id<MTLTexture> native = (__bridge id<MTLTexture>)GetMetalNativeTexture(color.Get());
@@ -1026,7 +1026,8 @@ void CheckRHIComputeDispatch() {
     commands.emplace_back(Moer::MakeUnique<DispatchCmd>(
         std::move(args), pipeline, Moer::uint3{1, 1, 1}, ProfileSection("Other")));
     CmdSubmit submit(std::move(commands), {}, {}, {});
-    RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(submit));
+    submit.queue = EQueueType::Graphics;
+    RHIExecutor::Get().Submit(std::move(submit));
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     const uint32 expected[] = {8, 9, 10, 11};
     if (std::memcmp(native.contents, expected, sizeof(expected)) != 0) {
@@ -1078,7 +1079,7 @@ void CheckRHIComputeTextureViews() {
             reinterpret_cast<const Moer::byte*>(values), sizeof(values)),
         src->GetView()
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     ArrayArguments args(2, 0, false);
     args.args[0] = src->GetView();
@@ -1087,7 +1088,8 @@ void CheckRHIComputeTextureViews() {
     commands.emplace_back(Moer::MakeUnique<DispatchCmd>(
         std::move(args), pipeline, Moer::uint3{1, 1, 1}, ProfileSection("Other")));
     CmdSubmit submit(std::move(commands), {}, {}, {});
-    RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(submit));
+    submit.queue = EQueueType::Graphics;
+    RHIExecutor::Get().Submit(std::move(submit));
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     id<MTLTexture> native = (__bridge id<MTLTexture>)GetMetalNativeTexture(dst.Get());
     id<MTLBuffer> readback = [native.device
@@ -1161,7 +1163,7 @@ void CheckRHIComputeTexelBuffers() {
             reinterpret_cast<const Moer::byte*>(&input), sizeof(input)),
         histogram->GetView(0, sizeof(input))
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     ArrayArguments args(2, 0, false);
     args.args[0] = histogram->GetView();
@@ -1169,8 +1171,9 @@ void CheckRHIComputeTexelBuffers() {
     Moer::Array<Moer::UniquePtr<Command>> commands;
     commands.emplace_back(Moer::MakeUnique<DispatchCmd>(
         std::move(args), pipeline, Moer::uint3{1, 1, 1}, ProfileSection("Other")));
-    RHIExecutor::Get().Submit(EQueueType::Graphics,
-                              CmdSubmit(std::move(commands), {}, {}, {}));
+    CmdSubmit submit(std::move(commands), {}, {}, {});
+    submit.queue = EQueueType::Graphics;
+    RHIExecutor::Get().Submit(std::move(submit));
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     id<MTLBuffer> native = (__bridge id<MTLBuffer>)GetMetalNativeBuffer(exposure.Get());
     if (*static_cast<const uint32*>(native.contents) != 42) {
@@ -1250,13 +1253,13 @@ void CheckRHIComputeBindlessTexture() {
         std::span<const Moer::byte>(reinterpret_cast<const Moer::byte*>(pixel), sizeof(pixel)),
         color->GetView()
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     BindlessArrayRef array = RenderDevice::Get().CreateBindlessArray(8);
     const uint32     handle = array->AllocateSampledTexture(color->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
     CommandList update(EQueueType::Graphics);
     update.UpdateBindlessArray(array);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, update.FinishRecording());
+    RHIExecutor::Get().Submit(update.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     ArrayArguments args(3, 1, true);
     args.args[0] = output->GetView();
@@ -1265,8 +1268,9 @@ void CheckRHIComputeBindlessTexture() {
     Moer::Array<Moer::UniquePtr<Command>> commands;
     commands.emplace_back(Moer::MakeUnique<DispatchCmd>(
         std::move(args), pipeline, Moer::uint3{1, 1, 1}, ProfileSection("Other")));
-    RHIExecutor::Get().Submit(EQueueType::Graphics,
-                              CmdSubmit(std::move(commands), {}, {}, {}));
+    CmdSubmit submit(std::move(commands), {}, {}, {});
+    submit.queue = EQueueType::Graphics;
+    RHIExecutor::Get().Submit(std::move(submit));
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     auto* native = (__bridge id<MTLBuffer>)GetMetalNativeBuffer(output.Get());
     const float* result = static_cast<const float*>(native.contents);
@@ -1306,7 +1310,7 @@ void CheckGraphicsUploads() {
         std::span<const Moer::byte>(reinterpret_cast<const Moer::byte*>(values.data()), values.size()),
         buffer->GetView(8, values.size())
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     id<MTLTexture> native_texture = (__bridge id<MTLTexture>)GetMetalNativeTexture(texture.Get());
@@ -1365,7 +1369,7 @@ void CheckMipTexture() {
         std::span<const Moer::byte>(reinterpret_cast<const Moer::byte*>(pixels.data()), pixels.size()),
         texture->GetView(mip)
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     id<MTLBuffer> readback = [native.device
@@ -1421,7 +1425,7 @@ void CheckLayeredTextures() {
             std::span<const Moer::byte>(reinterpret_cast<const Moer::byte*>(pixels.data()), pixels.size()),
             item.texture->GetView(1).Slice(item.layer)
         );
-        RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording());
+        RHIExecutor::Get().Submit(upload.FinishRecording());
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
         id<MTLBuffer> readback = [native.device
@@ -1455,7 +1459,7 @@ void CheckLayeredTextures() {
     const uint32     array_layer = bindless->AllocateSampledTexture(cases[0].texture->GetView(1).Slice(2), sampler);
     CommandList update(EQueueType::Graphics);
     update.UpdateBindlessArray(bindless);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, update.FinishRecording());
+    RHIExecutor::Get().Submit(update.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     id<MTLBuffer> table = (__bridge id<MTLBuffer>)GetMetalNativeBindlessArgumentBuffer(bindless.Get(), 2);
     const auto*   ids   = static_cast<const uint64*>(table.contents);
@@ -1479,7 +1483,7 @@ Moer::Render::TextureRef ClearAndCheckTexture(int width, int height) {
 
     CommandList clear(EQueueType::Graphics);
     clear.ClearResource(texture->GetView(), Moer::float4{0.08f, 0.4f, 0.75f, 1.0f});
-    RHIExecutor::Get().Submit(EQueueType::Graphics, clear.FinishRecording());
+    RHIExecutor::Get().Submit(clear.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     const NSUInteger row_bytes = ((static_cast<NSUInteger>(width) * 4 + 255) / 256) * 256;
@@ -1527,7 +1531,7 @@ void UploadAndCheckTexture(
         std::span<const Moer::byte>(reinterpret_cast<const Moer::byte*>(input.data()), input.size()),
         texture->GetView()
     );
-    RHIExecutor::Get().Submit(EQueueType::Copy, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     const uint64 after_upload = copy_fence->GetValue();
     if (after_upload <= before_upload ||
@@ -1538,7 +1542,7 @@ void UploadAndCheckTexture(
     TextureRef copied = RenderDevice::Get().CreateTexture(Extent2D(width, height), format, usage);
     CommandList copy(EQueueType::Copy);
     copy.CopyFrom(texture->GetView(), copied->GetView());
-    RHIExecutor::Get().Submit(EQueueType::Copy, copy.FinishRecording());
+    RHIExecutor::Get().Submit(copy.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     const uint64 after_copy = copy_fence->GetValue();
     if (after_copy <= after_upload ||
@@ -1550,7 +1554,7 @@ void UploadAndCheckTexture(
     exports.emplace_back(copied->GetView(), ETextureState::SAMPLE);
     CommandList export_command(EQueueType::Copy);
     export_command.ExportResourcesToQueue(EQueueType::Graphics, std::move(exports), {});
-    RHIExecutor::Get().Submit(EQueueType::Copy, export_command.FinishRecording());
+    RHIExecutor::Get().Submit(export_command.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     Moer::Array<ImportTexture> imports;
@@ -1558,7 +1562,7 @@ void UploadAndCheckTexture(
     CommandList import_command(EQueueType::Graphics);
     import_command.ImportResourcesFromQueue(EQueueType::Copy, std::move(imports), {});
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics, import_command.FinishRecording().Wait(copy_fence, after_copy)
+        import_command.FinishRecording().Wait(copy_fence, after_copy)
     );
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
@@ -1606,7 +1610,7 @@ void CheckBufferUpload() {
         std::span<const Moer::byte>(reinterpret_cast<const Moer::byte*>(input.data()), input.size()),
         buffer->GetView(offset, input.size())
     );
-    RHIExecutor::Get().Submit(EQueueType::Copy, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     BufferRef copied = RenderDevice::Get().CreateBuffer(
@@ -1616,7 +1620,7 @@ void CheckBufferUpload() {
     CommandList copy(EQueueType::Copy);
     copy.CopyFrom(buffer->GetView(offset, input.size()),
                   copied->GetView(destination_offset, input.size()));
-    RHIExecutor::Get().Submit(EQueueType::Copy, copy.FinishRecording());
+    RHIExecutor::Get().Submit(copy.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     id<MTLBuffer> native = (__bridge id<MTLBuffer>)GetMetalNativeBuffer(copied.Get());
@@ -1655,12 +1659,12 @@ void CheckCopyCompletionCallbacks() {
         callback_state->fetch_add(1);
         CommandList nested(EQueueType::Copy);
         nested.AddSuccessCallback([callback_state] { callback_state->fetch_add(10); });
-        RHIExecutor::Get().Submit(EQueueType::Copy, nested.FinishRecording());
+        RHIExecutor::Get().Submit(nested.FinishRecording());
     });
     upload.AddSuccessCallback([callback_state] {
         if (callback_state->load() == 1) callback_state->fetch_add(100);
     });
-    RHIExecutor::Get().Submit(EQueueType::Copy, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     if (callback_state->load() < 101) {
         throw std::runtime_error("Metal copy Sync returned before the outer callbacks finished");
@@ -1692,12 +1696,12 @@ void CheckGraphicsCompletionCallbacks() {
         callback_state->fetch_add(1);
         CommandList nested(EQueueType::Graphics);
         nested.AddSuccessCallback([callback_state] { callback_state->fetch_add(10); });
-        RHIExecutor::Get().Submit(EQueueType::Graphics, nested.FinishRecording());
+        RHIExecutor::Get().Submit(nested.FinishRecording());
     });
     upload.AddSuccessCallback([callback_state] {
         if (callback_state->load() == 1) callback_state->fetch_add(100);
     });
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     if (callback_state->load() < 101) {
         throw std::runtime_error("Metal graphics Sync returned before completion callbacks");
@@ -1726,7 +1730,7 @@ void CheckGraphicsFrameSignal() {
     frame.Signal(frame_fence, 7);
     CmdSubmit submit = frame.FinishRecording();
     submit.TickProfiling();
-    RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(submit));
+    RHIExecutor::Get().Submit(std::move(submit));
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     if (frame_fence->GetValue() < 7 || !frame_fence->WaitSubmitted(7)) {
         throw std::runtime_error("Metal graphics frame fence was not completed");
@@ -1748,7 +1752,7 @@ void CheckGraphicsBufferClear() {
     );
     commands.ClearResource(buffer->GetView(16, 16), 0u);
     commands.ClearResource(buffer->GetView(32, 16), 0x01020304u);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.FinishRecording());
+    RHIExecutor::Get().Submit(commands.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     id<MTLBuffer> native = (__bridge id<MTLBuffer>)GetMetalNativeBuffer(buffer.Get());
     id<MTLBuffer> readback = [native.device newBufferWithLength:64
@@ -1804,7 +1808,7 @@ void CheckGraphicsBufferReadback() {
         buffer->GetView(8, sizeof(output)),
         std::span<Moer::byte>(reinterpret_cast<Moer::byte*>(output), sizeof(output))
     );
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.FinishRecording());
+    RHIExecutor::Get().Submit(commands.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     if (std::memcmp(input, output, sizeof(input)) != 0) {
         throw std::runtime_error("Metal graphics buffer readback returned incorrect bytes");
@@ -1836,7 +1840,7 @@ void CheckBindlessTables() {
         std::span<const Moer::byte>(reinterpret_cast<const Moer::byte*>(pixels.data()), pixels.size()),
         texture->GetView()
     );
-    RHIExecutor::Get().Submit(EQueueType::Copy, upload.FinishRecording());
+    RHIExecutor::Get().Submit(upload.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     const uint32 handle = array->AllocateSampledTexture(texture->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
@@ -1846,7 +1850,7 @@ void CheckBindlessTables() {
     }
     CommandList update(EQueueType::Graphics);
     update.UpdateBindlessArray(array);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, update.FinishRecording());
+    RHIExecutor::Get().Submit(update.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     const uint32 sampler_index = uint32(SF_Num) * uint32(SAM_CLAMP_TO_EDGE) + uint32(SF_LINEAR);
     if (static_cast<const uint32*>(indices.contents)[handle] != ((handle << 8) | sampler_index) ||
@@ -1928,7 +1932,7 @@ kernel void sample_bindless(
     array->UnbindTexture(handle);
     CommandList release(EQueueType::Graphics);
     release.UpdateBindlessArray(array);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, release.FinishRecording());
+    RHIExecutor::Get().Submit(release.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     if (static_cast<const uint32*>(indices.contents)[handle] != 0 ||
         static_cast<const uint64*>(textures.contents)[handle] != 0) {
@@ -1943,7 +1947,7 @@ kernel void sample_bindless(
         std::span<const Moer::byte>(reinterpret_cast<const Moer::byte*>(&input_value), sizeof(input_value)),
         BufferView(buffer.Get(), 8, sizeof(input_value), 1)
     );
-    RHIExecutor::Get().Submit(EQueueType::Copy, fill_buffer.FinishRecording());
+    RHIExecutor::Get().Submit(fill_buffer.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     const uint32 buffer_handle = array->AllocateBuffer(BufferView(buffer.Get(), 8, 8, 1));
     if (buffer_handle != handle) throw std::runtime_error("Metal bindless slot was not recycled");
@@ -1953,7 +1957,7 @@ kernel void sample_bindless(
     }
     CommandList retry(EQueueType::Graphics);
     retry.UpdateBindlessArray(array);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, retry.FinishRecording());
+    RHIExecutor::Get().Submit(retry.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     if (static_cast<const uint32*>(indices.contents)[buffer_handle] != buffer_handle ||
         static_cast<const uint64*>(buffers.contents)[buffer_handle + 1] !=
@@ -2013,7 +2017,7 @@ kernel void read_bindless_buffer(device uint* output [[buffer(0)]],
     array->UnbindBuffer(buffer_handle);
     CommandList release_buffer(EQueueType::Graphics);
     release_buffer.UpdateBindlessArray(array);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, release_buffer.FinishRecording());
+    RHIExecutor::Get().Submit(release_buffer.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     if (static_cast<const uint64*>(buffers.contents)[buffer_handle + 1] != 0) {
         throw std::runtime_error("Metal bindless buffer unbind left a GPU descriptor active");

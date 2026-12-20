@@ -40,9 +40,6 @@ VULKAN_TEST_CASES = (
     VulkanTestCase("serial", ()),
     VulkanTestCase("parallel", ("--parallel",)),
     VulkanTestCase("translate-hard", ("--inject-translate-failure",)),
-    VulkanTestCase(
-        "multi-segment-hard", ("--inject-multi-segment-translate-failure",)
-    ),
     VulkanTestCase("pipeline-window1", ("--pipeline-window1",)),
     VulkanTestCase("pipeline-window2", ("--pipeline-window2",)),
     VulkanTestCase("present-boundary", ("--present-boundary",)),
@@ -456,137 +453,6 @@ def _require_phase15b_copy_contracts(mode: str, text: str) -> None:
         and shutdown_fields.get("sync_wait") == "registered"
         and shutdown_fields.get("concurrent_sync") == "drained",
         f"{mode}: incomplete shutdown dependency cancellation contract",
-    )
-
-def _require_phase15c_multi_segment_contracts(mode: str, text: str) -> None:
-    execution = _testcase_marker("MultiSegmentSourceExecution", text)
-    _require(
-        execution is not None,
-        f"{mode}: missing Phase15C multi-segment source execution marker",
-    )
-    recovery = _testcase_marker("MultiSegmentRecoverableRejection", text)
-    _require(
-        recovery is not None,
-        f"{mode}: missing Phase15C multi-segment recoverable rejection marker",
-    )
-    copy_round_trip = _testcase_marker("MultiSegmentCopyRoundTrip", text)
-    _require(
-        copy_round_trip is not None,
-        f"{mode}: missing Phase15C multi-segment Copy round-trip marker",
-    )
-
-    copy_status, copy_fields = copy_round_trip
-    if copy_status == "SKIP":
-        _require(
-            copy_fields.get("reason") == "copy_queue_unavailable"
-            and copy_fields.get("graphics_native") is not None
-            and copy_fields.get("copy_native") is not None,
-            f"{mode}: invalid Phase15C multi-segment Copy SKIP contract",
-        )
-    else:
-        copy_native_alias = copy_fields.get("native_alias")
-        _require(
-            copy_native_alias in {"true", "false"},
-            f"{mode}: Phase15C multi-segment Copy source omitted native alias state",
-        )
-        expected_copy_predecessor_waits = (
-            "0" if copy_native_alias == "true" else "2"
-        )
-        _require(
-            copy_fields.get("source") == "1"
-            and copy_fields.get("segments") == "3"
-            and copy_fields.get("queues") == "Graphics,Copy,Graphics"
-            and copy_fields.get("observed_submit_order") == "G,Copy,G"
-            and copy_fields.get("source_segments") == "0:0/3,0:1/3,0:2/3"
-            and copy_fields.get("predecessor_waits")
-            == expected_copy_predecessor_waits
-            and copy_fields.get("native_owner") == "Submission"
-            and copy_fields.get("callbacks") == "exactly_once"
-            and copy_fields.get("signal") == "success"
-            and copy_fields.get("readback") == "verified"
-            and copy_fields.get("replay") == "0",
-            f"{mode}: incomplete Phase15C multi-segment Copy round-trip contract",
-        )
-
-    execution_status, execution_fields = execution
-    recovery_status, recovery_fields = recovery
-    _require(
-        execution_status == recovery_status,
-        f"{mode}: Phase15C multi-segment execution/recovery status mismatch",
-    )
-    if execution_status == "SKIP":
-        _require(
-            execution_fields.get("reason") == "queue_unavailable"
-            and execution_fields.get("graphics_native") is not None
-            and execution_fields.get("compute_native") is not None
-            and recovery_fields.get("reason") == "queue_unavailable"
-            and recovery_fields.get("graphics_native") is not None
-            and recovery_fields.get("compute_native") is not None,
-            f"{mode}: invalid Phase15C multi-segment SKIP contract",
-        )
-        return
-
-    native_alias = execution_fields.get("native_alias")
-    _require(
-        native_alias in {"true", "false"},
-        f"{mode}: Phase15C multi-segment source omitted native alias state",
-    )
-    expected_first_ready = "G" if native_alias == "true" else "G,C"
-    expected_predecessor_waits = "0" if native_alias == "true" else "1"
-    expected_compute_saw_graphics_finished = (
-        "true" if native_alias == "true" else "false"
-    )
-    _require(
-        execution_fields.get("source") == "1"
-        and execution_fields.get("segments") == "2"
-        and execution_fields.get("queues") == "Graphics,Compute"
-        and execution_fields.get("first_ready_lanes") == expected_first_ready
-        and execution_fields.get("observed_submit_order") == "G,C"
-        and execution_fields.get("source_segments") == "0:0/2,0:1/2"
-        and execution_fields.get("predecessor_waits")
-        == expected_predecessor_waits
-        and execution_fields.get("compute_saw_graphics_finished")
-        == expected_compute_saw_graphics_finished
-        and execution_fields.get("native_owner") == "Submission"
-        and execution_fields.get("callbacks") == "exactly_once"
-        and execution_fields.get("signal") == "success"
-        and execution_fields.get("replay") == "0",
-        f"{mode}: incomplete Phase15C multi-segment source execution contract",
-    )
-
-    distinct_native = recovery_fields.get("distinct_native")
-    _require(
-        recovery_fields.get("source") == "1"
-        and recovery_fields.get("segments") == "2"
-        and recovery_fields.get("dependency") == "rejected"
-        and distinct_native in {"true", "false"}
-        and distinct_native == recovery_fields.get("suffix_recorded")
-        and (distinct_native == "true") == (native_alias == "false")
-        and recovery_fields.get("native_rejected") == "0"
-        and recovery_fields.get("callbacks") == "ordinary1_success0"
-        and recovery_fields.get("signal") == "rejected"
-        and recovery_fields.get("native_accepted") == "1"
-        and recovery_fields.get("recovered_callbacks")
-        == "ordinary1_success1"
-        and recovery_fields.get("runtime") == "recovered"
-        and recovery_fields.get("replay") == "0",
-        f"{mode}: incomplete Phase15C multi-segment recoverable rejection contract",
-    )
-
-def _require_phase15c_completion_aggregate_cpu_probe(
-    mode: str, text: str
-) -> None:
-    probe = _testcase_marker("MultiSegmentCompletionAggregateCpuProbe", text)
-    _require(
-        probe is not None and probe[0] == "PASS",
-        f"{mode}: missing multi-segment completion aggregate CPU probe marker",
-    )
-    _, fields = probe
-    _require(
-        fields.get("suffix_first") == "deferred"
-        and fields.get("prefix_second") == "ordinary1_success0"
-        and fields.get("replay") == "0",
-        f"{mode}: incomplete multi-segment completion aggregate CPU probe contract",
     )
 
 def _require_rt_export_rejection(text: str) -> None:
@@ -1227,26 +1093,6 @@ def _require_timestamp_query_success_batch(text: str) -> None:
             "timestamp-query-success-batch: incomplete cross-queue settlement contract",
         )
 
-    mixed_topology = _testcase_marker(
-        "TimestampQueryMixedMultiSegmentCallbackTiers", text
-    )
-    _require(
-        mixed_topology is not None and mixed_topology[0] == "PASS",
-        "timestamp-query-success-batch: missing mixed-topology PASS marker",
-    )
-    _, mixed_fields = mixed_topology
-    _require(
-        mixed_fields.get("original_sources") == "2"
-        and mixed_fields.get("executable_sources") == "3"
-        and mixed_fields.get("source0_segments") == "2"
-        and mixed_fields.get("source1_query") == "true"
-        and mixed_fields.get("order") == "Query,AllOrdinary,AllSuccess"
-        and mixed_fields.get("owner") == "Completion"
-        and mixed_fields.get("callbacks") == "exactly_once"
-        and mixed_fields.get("replay") == "0",
-        "timestamp-query-success-batch: incomplete mixed-topology callback-tier contract",
-    )
-
     copy_only = _testcase_marker(
         "TimestampQueryCopyOnlyPayloadArrival", text
     )
@@ -1448,7 +1294,7 @@ def _require_timestamp_query(text: str) -> None:
     )
     _, preflight_fields = preflight
     _require(
-        preflight_fields.get("reason") == "multi-segment-query"
+        preflight_fields.get("reason") == "invalid-command"
         and preflight_fields.get("sources") == "2"
         and preflight_fields.get("status") == "Error"
         and preflight_fields.get("owner") == "Completion"
@@ -1674,7 +1520,6 @@ def validate_log(mode: str, text: str) -> None:
     if mode in ("present-boundary", "present-hard"):
         _require_phase15f_present_boundary(mode, text)
         return
-    _require_phase15c_completion_aggregate_cpu_probe(mode, text)
     if mode == "translate-hard":
         retirement = _testcase_marker(
             "ParallelTranslateFailureRetirement", text
@@ -1695,34 +1540,6 @@ def validate_log(mode: str, text: str) -> None:
             and retirement_fields.get("hard_latch") == "later_batch_failed"
             and retirement_fields.get("replay") == "0",
             "translate-hard: incomplete failure-retirement contract",
-        )
-        _require_clean_hard_fault_summary(mode, text)
-        return
-
-    if mode == "multi-segment-hard":
-        retirement = _testcase_marker(
-            "MultiSegmentPrefixSubmitSuffixTranslateFailure", text
-        )
-        _require(
-            retirement is not None and retirement[0] == "PASS",
-            "multi-segment-hard: missing prefix-submit/suffix-failure PASS marker",
-        )
-        _, retirement_fields = retirement
-        _require(
-            retirement_fields.get("source") == "1"
-            and retirement_fields.get("segments") == "2"
-            and retirement_fields.get("queues") == "Graphics,Graphics"
-            and retirement_fields.get("prefix_translated") == "true"
-            and retirement_fields.get("source_submitted") == "0:0/2"
-            and retirement_fields.get("native_accepted_prefix") == "1"
-            and retirement_fields.get("native_owner") == "Submission"
-            and retirement_fields.get("callbacks") == "ordinary1_success0"
-            and retirement_fields.get("signal") == "failed"
-            and retirement_fields.get("later_callbacks")
-            == "ordinary1_success0"
-            and retirement_fields.get("hard_latch") == "later_batch_failed"
-            and retirement_fields.get("replay") == "0",
-            "multi-segment-hard: incomplete aggregate retirement contract",
         )
         _require_clean_hard_fault_summary(mode, text)
         return
@@ -1825,7 +1642,6 @@ def validate_log(mode: str, text: str) -> None:
         f"{mode}: incomplete recoverable Translate retirement contract",
     )
 
-    _require_phase15c_multi_segment_contracts(mode, text)
     _require_phase15b_copy_contracts(mode, text)
 
     expected_mode = "serial" if mode == "serial" else "parallel"

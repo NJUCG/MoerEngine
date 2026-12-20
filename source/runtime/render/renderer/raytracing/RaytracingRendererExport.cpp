@@ -140,7 +140,6 @@ bool RaytracingRenderer::DumpTextureToFile(
     }
     export_submission.AttachReadbackSignal(readback_submit);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         std::move(readback_submit),
         ERHIExecSubmitFlags::FlushGPU
     );

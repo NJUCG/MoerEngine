@@ -77,7 +77,7 @@ inline void CheckTessellationGeometryReadback() {
     );
     commands.Barriers({BarrierCreateInfo::Transition(target->GetView(), draw, read, ETextureAspectFlags::COLOR)});
     auto future = commands.Readback(target->GetView());
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     if (!future.Valid() || !future.WaitFor(std::chrono::seconds(10)))
         throw std::runtime_error("Tessellation and geometry readback did not complete");
     const auto result = future.Get();

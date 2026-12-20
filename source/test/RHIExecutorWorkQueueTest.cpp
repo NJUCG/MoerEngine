@@ -69,7 +69,7 @@ bool HasNoRejectedGenerationPayload(const CmdSubmit& _submit) {
            _submit.query_tokens.empty() &&
            !_submit.query_publish_batch.Valid() &&
            _submit.cached_args.empty() &&
-           _submit.segments.empty() && _submit.wait_events.empty() &&
+           _submit.wait_events.empty() &&
            _submit.signal_events.empty() &&
            _submit.signal_rejection_keepalives.empty() &&
            !_submit.b_sync &&
@@ -317,9 +317,10 @@ bool CommandListSignalTracksNativeAcceptanceAndRejection() {
     RecordingFenceProbe frontend_rejected{};
     CommandList         sealed_commands(EQueueType::Graphics);
     sealed_commands.Signal(&frontend_rejected, 9);
+    auto invalid = sealed_commands.FinishRecording();
+    invalid.queue = EQueueType::Ignore;
     RHIExecutor::Get().Submit(
-        EQueueType::Ignore,
-        sealed_commands.FinishRecording(),
+        std::move(invalid),
         ERHIExecSubmitFlags::None
     );
     okay &= Expect(
@@ -362,7 +363,6 @@ bool CommandListFenceReentryCannotExtractRejectedGeneration() {
                 reentrant.gpu_completion_tokens.clear();
                 reentrant.query_tokens.clear();
                 reentrant.cached_args.clear();
-                reentrant.segments.clear();
                 reentrant.wait_events.clear();
                 reentrant.signal_events.clear();
             } catch (...) {
@@ -792,7 +792,6 @@ bool CmdSubmitCallbackCaptureDestructorSeesCompleteReplacement() {
         destination.query_tokens.empty() &&
         !destination.query_publish_batch.Valid() &&
         destination.cached_args.empty() &&
-        destination.segments.empty() &&
         destination.wait_events.empty() &&
         destination.signal_events.empty() &&
         destination.debug_label.empty();
@@ -923,9 +922,10 @@ bool FrontendQueryRejectionTerminalizesBeforeOrdinaryCallbacks() {
     future = token.GetFuture();
     commands.EndTimestampQuery(token);
 
+    auto invalid = commands.FinishRecording();
+    invalid.queue = EQueueType::Ignore;
     RHIExecutor::Get().Submit(
-        EQueueType::Ignore,
-        commands.FinishRecording(),
+        std::move(invalid),
         ERHIExecSubmitFlags::None
     );
 
@@ -1014,9 +1014,10 @@ bool FrontendCompletionRejectionIsOneTerminalTransaction() {
         success_callbacks.fetch_add(1, std::memory_order_release);
     });
 
+    auto invalid = commands.FinishRecording();
+    invalid.queue = EQueueType::Ignore;
     RHIExecutor::Get().Submit(
-        EQueueType::Ignore,
-        commands.FinishRecording(),
+        std::move(invalid),
         ERHIExecSubmitFlags::None
     );
 
@@ -1110,7 +1111,6 @@ bool FrontendPresentRejectionPublishesBatchBeforeReceipt() {
     RHIPresentRequest present{};
     present.receipt = receipt;
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         commands.FinishRecording(),
         ERHIExecSubmitFlags::None,
         &present
@@ -1211,8 +1211,8 @@ bool DeferredOpaqueCancellationTicketSurvivesSubmit() {
 
     // Invalid-queue rejection is synchronous and exercises the ordinary
     // frontend terminalization path without constructing a native backend.
+    submit.queue = EQueueType::Ignore;
     RHIExecutor::Get().Submit(
-        EQueueType::Ignore,
         std::move(submit),
         ERHIExecSubmitFlags::None
     );
@@ -2650,10 +2650,9 @@ bool FailedRecordingDrainsCleanupExactlyOnce() {
     CmdSubmit drained_second = second_list->FinishRecording();
     okay &= Expect(
         drained_first.cmds.empty() && drained_first.callbacks.empty() &&
-            drained_first.success_callbacks.empty() && drained_first.segments.empty() &&
-            drained_second.cmds.empty() && drained_second.callbacks.empty() &&
-            drained_second.success_callbacks.empty() && drained_second.segments.empty(),
-        "rejection drain left a partial command, callback, scope, or submit segment behind"
+            drained_first.success_callbacks.empty() && drained_second.cmds.empty() && drained_second.callbacks.empty() &&
+            drained_second.success_callbacks.empty(),
+        "rejection drain left a partial command, callback, or scope behind"
     );
 
     // A second ordering boundary and shutdown must not replay drained cleanup.
@@ -2722,7 +2721,7 @@ bool FailedCommitRejectsCompletedSources() {
     CmdSubmit drained = command_list->FinishRecording();
     okay &= Expect(
         drained.cmds.empty() && drained.callbacks.empty() &&
-            drained.success_callbacks.empty() && drained.segments.empty(),
+            drained.success_callbacks.empty(),
         "failed graph commit left a submittable source behind"
     );
     RHIExecutor::ShutDown();
@@ -3131,8 +3130,7 @@ bool ShutdownDrainsTerminalSourceBehindPendingHead() {
         ) &&
         Expect(
             drained_terminal.cmds.empty() && drained_terminal.callbacks.empty() &&
-                drained_terminal.success_callbacks.empty() &&
-                drained_terminal.segments.empty(),
+                drained_terminal.success_callbacks.empty(),
             "shutdown left a terminal cancelled recording source undrained"
         ) &&
         Expect(
@@ -3254,8 +3252,7 @@ bool ShutdownUsesOneTerminalSnapshotForSignalAndQueryNotification() {
                drained_promoted.cmds.empty() &&
                    drained_promoted.callbacks.empty() &&
                    drained_promoted.success_callbacks.empty() &&
-                   drained_promoted.query_tokens.empty() &&
-                   drained_promoted.segments.empty(),
+                   drained_promoted.query_tokens.empty(),
                "newly-terminal source was not destructively drained"
            );
 }

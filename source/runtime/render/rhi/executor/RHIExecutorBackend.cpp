@@ -46,15 +46,18 @@ public:
             }
         });
 
-        for (RHISubmissionRequest& entry : batch.submits) {
-            if (!entry.submit.HasWork()) {
+        for (CmdSubmit& entry : batch.submits) {
+            if (!entry.HasWork()) {
                 continue;
             }
             if (last_queue.has_value() && UsesDifferentNativeQueue(*last_queue, entry.queue)) {
                 WaitForQueue(*last_queue, ordered_copy_timeline);
             }
+            const EQueueType queue = entry.queue;
             ExecuteSubmission(entry, ordered_copy_timeline);
-            last_queue = entry.queue;
+            last_queue = queue;
+            std::lock_guard lock(state_mutex);
+            used_queues[static_cast<size_t>(queue)] = true;
         }
 
         if (batch.present.has_value()) {
@@ -111,8 +114,8 @@ private:
     static void ValidateBatchQueues(const RHISubmissionBatch& batch) {
         const RHIQueueTopology queue_topology =
             RenderDevice::Get().GetQueueTopology();
-        for (const RHISubmissionRequest& entry : batch.submits) {
-            if (entry.submit.HasWork() &&
+        for (const CmdSubmit& entry : batch.submits) {
+            if (entry.HasWork() &&
                 !queue_topology.Resolve(entry.queue).available) {
                 throw std::runtime_error(
                     "legacy RHI backend received work for an unavailable queue"
@@ -138,9 +141,9 @@ private:
         // retire; each native Completion packet still owns callback release.
         const GpuCompletionPublishBatch completion_batch =
             GpuCompletionBackendAccess::BeginPublishBatch();
-        for (RHISubmissionRequest& entry : batch.submits) {
-            if (!entry.submit.gpu_completion_tokens.empty()) {
-                entry.submit.PublishPendingGpuCompletionErrors(
+        for (CmdSubmit& entry : batch.submits) {
+            if (!entry.gpu_completion_tokens.empty()) {
+                entry.PublishPendingGpuCompletionErrors(
                     "D3D12 GPU completion futures are unsupported",
                     completion_batch
                 );
@@ -152,15 +155,15 @@ private:
         // never reported as a timestamp capability failure.
         const QueryPublishBatch query_batch =
             QueryBackendAccess::BeginPublishBatch();
-        for (RHISubmissionRequest& entry : batch.submits) {
-            if (!entry.submit.query_tokens.empty()) {
+        for (CmdSubmit& entry : batch.submits) {
+            if (!entry.query_tokens.empty()) {
                 const QueryPublishBatch effective_batch =
-                    entry.submit.query_publish_batch.Valid() ?
-                        entry.submit.query_publish_batch :
+                    entry.query_publish_batch.Valid() ?
+                        entry.query_publish_batch :
                         query_batch;
-                entry.submit.query_publish_batch = effective_batch;
+                entry.query_publish_batch = effective_batch;
                 for (const QueryToken& token :
-                     entry.submit.query_tokens) {
+                     entry.query_tokens) {
                     QueryBackendAccess::PublishErrorIfPending(
                         token,
                         token.Kind() == QueryKind::Occlusion ?
@@ -173,16 +176,16 @@ private:
         }
     }
 
-    void ExecuteSubmission(RHISubmissionRequest& request, uint64& copy_timeline) {
+    void ExecuteSubmission(CmdSubmit& request, uint64& copy_timeline) {
         switch (request.queue) {
             case EQueueType::Graphics:
             case EQueueType::Compute:
-                RenderDevice::Get().GetCommandQueue(request.queue).Execute(std::move(request.submit));
+                RenderDevice::Get().GetCommandQueue(request.queue).Execute(std::move(request));
                 copy_timeline = 0;
                 break;
             case EQueueType::Copy: {
                 const WaitEvent completion =
-                    RenderDevice::Get().GetCopyQueue().Execute(std::move(request.submit));
+                    RenderDevice::Get().GetCopyQueue().Execute(std::move(request));
                 copy_timeline = completion.value;
                 std::lock_guard lock(state_mutex);
                 last_copy_timeline = std::max(last_copy_timeline, completion.value);
@@ -199,11 +202,7 @@ private:
         // its callbacks, or thrown while leaving this submit available to
         // the outer rejection finalizer. Clear only after a successful
         // return so a later entry failure cannot re-reject this prefix.
-        ResetAcceptedSubmit(request.submit);
-        {
-            std::lock_guard lock(state_mutex);
-            used_queues[static_cast<size_t>(request.queue)] = true;
-        }
+        ResetAcceptedSubmit(request);
     }
 
     static void ResetAcceptedSubmit(CmdSubmit& submit) noexcept {
@@ -216,7 +215,6 @@ private:
         submit.query_tokens.clear();
         submit.query_publish_batch = {};
         submit.cached_args.clear();
-        submit.segments.clear();
         submit.wait_events.clear();
         submit.signal_events.clear();
         submit.b_sync             = false;

@@ -22,7 +22,7 @@ void SubmitSceneCommands(CommandList& commands) {
     }
 
     auto& executor = RHIExecutor::Get();
-    executor.Submit(EQueueType::Graphics, std::move(submit), ERHIExecSubmitFlags::FlushGPU);
+    executor.Submit(std::move(submit), ERHIExecSubmitFlags::FlushGPU);
     executor.Sync(ERHISyncDepth::RHI);
     if (!accepted->WaitSubmitted(1)) {
         throw std::runtime_error("Compiled scene update was rejected before native submission");

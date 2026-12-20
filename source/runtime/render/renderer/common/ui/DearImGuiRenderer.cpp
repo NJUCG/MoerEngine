@@ -357,7 +357,6 @@ static uint32 UploadFontAtlasAndCreatePipelines(
             );
 
             RHIExecutor::Get().Submit(
-                EQueueType::Graphics,
                 std::move(cmd_list.FinishRecording()),
                 ERHIExecSubmitFlags::FlushGPU
             );

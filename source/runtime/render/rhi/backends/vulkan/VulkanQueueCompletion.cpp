@@ -147,7 +147,6 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& device, VulkanTimeline& 
     Array<std::function<void()>> success_callbacks = std::move(submit.success_callbacks);
     submit.cmds.clear();
     submit.cached_args.clear();
-    submit.segments.clear();
     submit.wait_events.clear();
     submit.signal_events.clear();
     submit.debug_label.clear();

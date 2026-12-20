@@ -157,7 +157,6 @@ void Renderer::ReleaseResources() {
     cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     cmd_list.UpdateBindlessArray(bindless_array);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         cmd_list.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );

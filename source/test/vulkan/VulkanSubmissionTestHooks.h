@@ -13,16 +13,9 @@ namespace Moer::Render {
 // diagnostics can distinguish source order from worker completion order.
 struct VulkanSourceSubmissionEvent {
     uint64     batch_sequence{0};
-    // Stable executable-entry index after backend segment materialization.
     uint32     source_index{0};
-    // Original upper source identity remains stable when one source lowers to
-    // several executable segment packets.
-    uint32     original_source_index{0};
-    uint32     source_segment_index{0};
-    uint32     source_segment_count{1};
     EQueueType queue{EQueueType::Ignore};
     uint64     async_queue_scope{0};
-    bool       cross_native_predecessor_wait{false};
 };
 
 using VulkanSourceSubmissionCallback = void (*)(void*, const VulkanSourceSubmissionEvent&) noexcept;
@@ -103,9 +96,6 @@ enum class EVulkanSourceTranslationPhase : uint8 {
 struct VulkanSourceTranslationEvent {
     uint64                        batch_sequence{0};
     uint32                        source_index{0};
-    uint32                        original_source_index{0};
-    uint32                        source_segment_index{0};
-    uint32                        source_segment_count{1};
     EQueueType                    queue{EQueueType::Ignore};
     uint32                        native_queue_id{0};
     uint64                        async_queue_scope{0};

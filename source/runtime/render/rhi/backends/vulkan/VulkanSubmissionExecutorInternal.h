@@ -11,10 +11,9 @@
 namespace Moer::Render::VulkanSubmissionInternal {
 
 bool SameNativeQueue(const RHIQueueTopology& topology, EQueueType lhs, EQueueType rhs);
-bool SubmitContainsQuery(const CmdSubmit& submit);
 bool IsNativeQueue(EQueueType queue);
 bool IsCopyCommand(Command::EType type);
-bool IsParallelTranslateCandidate(const RHISubmissionRequest& entry);
+bool IsParallelTranslateCandidate(const CmdSubmit& entry);
 
 struct BatchPreflightResult {
     bool             valid{true};
@@ -24,7 +23,6 @@ struct BatchPreflightResult {
 };
 
 BatchPreflightResult ValidateBatch(const RHISubmissionBatch& batch);
-const char*          TopologyErrorName(ERHISubmissionTopologyError error);
 void                 ResolveRejectedPresent(std::optional<RHIPresentRequest>& present);
 
 } // namespace Moer::Render::VulkanSubmissionInternal

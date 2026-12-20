@@ -19,7 +19,7 @@ void CmdSubmit::MoveFrom(CmdSubmit&& other, bool clear_all_source) noexcept {
     lifetime                     = std::move(other.lifetime);
     cmds                         = std::move(other.cmds);
     cached_args                  = std::move(other.cached_args);
-    segments                     = std::move(other.segments);
+    queue                        = std::exchange(other.queue, EQueueType::Ignore);
     translation_ranges           = std::move(other.translation_ranges);
     callbacks                    = std::move(other.callbacks);
     success_callbacks            = std::move(other.success_callbacks);
@@ -50,7 +50,6 @@ void CmdSubmit::MoveFrom(CmdSubmit&& other, bool clear_all_source) noexcept {
         other.callbacks.clear();
         other.success_callbacks.clear();
         other.cached_args.clear();
-        other.segments.clear();
         other.wait_events.clear();
         other.debug_label.clear();
     }
@@ -105,7 +104,6 @@ CmdSubmit::~CmdSubmit() {
     auto                             rejected_lifetime = std::move(lifetime);
     Array<UniquePtr<Command>>        rejected_cmds = std::move(cmds);
     TCachedArgArray                  rejected_cached_args = std::move(cached_args);
-    Array<RHISubmitSegment>          rejected_segments = std::move(segments);
     Array<std::function<void(void)>> rejected_callbacks = std::move(callbacks);
     Array<std::function<void(void)>> rejected_success_callbacks = std::move(success_callbacks);
     Array<GpuCompletionToken>        rejected_completion_tokens = std::move(gpu_completion_tokens);
@@ -148,7 +146,6 @@ CmdSubmit::~CmdSubmit() {
     (void)rejected_lifetime;
     (void)rejected_cmds;
     (void)rejected_cached_args;
-    (void)rejected_segments;
     (void)rejected_callbacks;
     (void)rejected_success_callbacks;
     (void)rejected_wait_events;

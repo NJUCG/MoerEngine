@@ -11,17 +11,17 @@ namespace Moer::Render::RHIExecutorDetail {
 
 namespace {
 void PublishPayloadCompletionErrors(
-    std::span<RHISubmissionRequest>         submits,
+    std::span<CmdSubmit>         submits,
     std::span<PreparedCommandListRejection> prepared,
     std::string_view                        reason,
     GpuCompletionPublishBatch               batch
 ) noexcept {
-    for (RHISubmissionRequest& entry : submits) {
+    for (CmdSubmit& entry : submits) {
         const GpuCompletionPublishBatch entry_batch =
-            entry.submit.gpu_completion_publish_batch.Valid() ?
-                entry.submit.gpu_completion_publish_batch :
+            entry.gpu_completion_publish_batch.Valid() ?
+                entry.gpu_completion_publish_batch :
                 batch;
-        entry.submit.PublishPendingGpuCompletionErrors(
+        entry.PublishPendingGpuCompletionErrors(
             reason, entry_batch
         );
     }
@@ -35,17 +35,17 @@ void PublishPayloadCompletionErrors(
 }
 
 void PublishPayloadQueryErrors(
-    std::span<RHISubmissionRequest>         submits,
+    std::span<CmdSubmit>         submits,
     std::span<PreparedCommandListRejection> prepared,
     std::string_view                        reason,
     QueryPublishBatch                       batch
 ) noexcept {
-    for (RHISubmissionRequest& entry : submits) {
+    for (CmdSubmit& entry : submits) {
         const QueryPublishBatch entry_batch =
-            entry.submit.query_publish_batch.Valid() ?
-                entry.submit.query_publish_batch :
+            entry.query_publish_batch.Valid() ?
+                entry.query_publish_batch :
                 batch;
-        entry.submit.PublishPendingQueryErrors(reason, entry_batch);
+        entry.PublishPendingQueryErrors(reason, entry_batch);
     }
     for (PreparedCommandListRejection& source : prepared) {
         if (source.payload) {
@@ -57,14 +57,14 @@ void PublishPayloadQueryErrors(
 }
 
 void NotifyPayloadCompletions(
-    std::span<RHISubmissionRequest>         submits,
+    std::span<CmdSubmit>         submits,
     std::span<PreparedCommandListRejection> prepared,
     GpuCompletionPublishBatch               batch
 ) noexcept {
-    for (RHISubmissionRequest& entry : submits) {
-        entry.submit.NotifyPendingGpuCompletions(
-            entry.submit.gpu_completion_publish_batch.Valid() ?
-                entry.submit.gpu_completion_publish_batch :
+    for (CmdSubmit& entry : submits) {
+        entry.NotifyPendingGpuCompletions(
+            entry.gpu_completion_publish_batch.Valid() ?
+                entry.gpu_completion_publish_batch :
                 batch
         );
     }
@@ -78,14 +78,14 @@ void NotifyPayloadCompletions(
 }
 
 void NotifyPayloadQueries(
-    std::span<RHISubmissionRequest>         submits,
+    std::span<CmdSubmit>         submits,
     std::span<PreparedCommandListRejection> prepared,
     QueryPublishBatch                       batch
 ) noexcept {
-    for (RHISubmissionRequest& entry : submits) {
-        entry.submit.NotifyPendingQueries(
-            entry.submit.query_publish_batch.Valid() ?
-                entry.submit.query_publish_batch :
+    for (CmdSubmit& entry : submits) {
+        entry.NotifyPendingQueries(
+            entry.query_publish_batch.Valid() ?
+                entry.query_publish_batch :
                 batch
         );
     }
@@ -97,11 +97,11 @@ void NotifyPayloadQueries(
 }
 
 void RejectPayloadSignals(
-    std::span<RHISubmissionRequest>         submits,
+    std::span<CmdSubmit>         submits,
     std::span<PreparedCommandListRejection> prepared
 ) noexcept {
-    for (RHISubmissionRequest& entry : submits) {
-        entry.submit.RejectPendingSignals();
+    for (CmdSubmit& entry : submits) {
+        entry.RejectPendingSignals();
     }
     for (PreparedCommandListRejection& source : prepared) {
         if (source.payload) {
@@ -199,17 +199,17 @@ void ResolveRejectedPresent(RHIPresentRequest* present) noexcept {
 // not reach a GPU queue.  Keep this path backend-neutral and, importantly, run
 // user code only after all executor locks have been released.
 void FinalizeRejectedSubmissions(
-    Array<RHISubmissionRequest>&& submits,
+    Array<CmdSubmit>&& submits,
     std::string_view              reason,
     RHIPresentRequest*            present
 ) noexcept {
     size_t callback_count         = 0;
     size_t success_callback_count = 0;
     size_t signal_count           = 0;
-    for (const RHISubmissionRequest& entry : submits) {
-        callback_count += entry.submit.callbacks.size();
-        success_callback_count += entry.submit.success_callbacks.size();
-        signal_count += entry.submit.signal_events.size();
+    for (const CmdSubmit& entry : submits) {
+        callback_count += entry.callbacks.size();
+        success_callback_count += entry.success_callbacks.size();
+        signal_count += entry.signal_events.size();
     }
 
     try {
@@ -251,8 +251,8 @@ void FinalizeRejectedSubmissions(
     NotifyPayloadCompletions(submits, {}, completion_batch);
     NotifyPayloadQueries(submits, {}, query_batch);
 
-    for (RHISubmissionRequest& entry : submits) {
-        InvokeCallbacksNoThrow(entry.submit.callbacks, "[RHIExecutor] rejected submit");
+    for (CmdSubmit& entry : submits) {
+        InvokeCallbacksNoThrow(entry.callbacks, "[RHIExecutor] rejected submit");
     }
 }
 
@@ -267,7 +267,7 @@ void FinalizeRejectedCommandListGroup(
     Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
     Array<PreparedCommandListRejection>&               prepared,
     const Array<size_t>&                               materialized_source_indices,
-    Array<RHISubmissionRequest>&&                      submits,
+    Array<CmdSubmit>&&                      submits,
     RHIPresentRequest*                                 present,
     std::string_view                                   reason
 ) noexcept {
@@ -573,7 +573,7 @@ void FinalizeFailedRecordingSources(
     Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
     Array<PreparedCommandListRejection>&               prepared,
     Array<ERecordingRejectionState>&                   rejection_states,
-    Array<RHISubmissionRequest>                        materialized_submits,
+    Array<CmdSubmit>                        materialized_submits,
     std::span<const size_t>                            metadata_signal_transfer_prefixes
 ) noexcept {
     // Reject normally follows terminal producer/commit gates and released
@@ -687,14 +687,14 @@ void FinalizeFailedRecordingSources(
     }
     NotifyPayloadQueries(materialized_submits, prepared, query_batch);
 
-    for (RHISubmissionRequest& entry : materialized_submits) {
-        cleanup_callback_count += entry.submit.callbacks.size();
+    for (CmdSubmit& entry : materialized_submits) {
+        cleanup_callback_count += entry.callbacks.size();
         InvokeCallbacksNoThrow(
-            entry.submit.callbacks,
+            entry.callbacks,
             "[RHIExecutor] rejected materialized recording"
         );
-        entry.submit.callbacks.clear();
-        entry.submit.success_callbacks.clear();
+        entry.callbacks.clear();
+        entry.success_callbacks.clear();
     }
     CleanupPreparedRejections(prepared, "[RHIExecutor] rejected recording");
     try {

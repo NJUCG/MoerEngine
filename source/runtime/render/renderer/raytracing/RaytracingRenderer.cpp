@@ -814,7 +814,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                 state.rt_ctx->FillLowDiscrepancySequence(cmd_list);
                 cmd_list.UpdateBindlessArray(bindless_array);
             }
-            RHIExecutor::Get().Submit(EQueueType::Graphics, cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
+            RHIExecutor::Get().Submit(cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
             RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         }
 
@@ -1178,7 +1178,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                     );
                     split_graph_profiling_frame = true;
                     RHIExecutor::Get().Submit(
-                        EQueueType::Graphics, std::move(prefix_submit), ERHIExecSubmitFlags::None
+                        std::move(prefix_submit), ERHIExecSubmitFlags::None
                     );
                 }
 
@@ -1317,7 +1317,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
             }
             export_submission.AttachSignal(export_submit);
             RHIExecutor::Get().Submit(
-                EQueueType::Graphics,
                 std::move(export_submit),
                 ERHIExecSubmitFlags::FlushGPU
             );
@@ -1526,7 +1525,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
     }
 
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         std::move(frame_submit),
         ERHIExecSubmitFlags::FlushGPU,
         present_request ? &*present_request : nullptr

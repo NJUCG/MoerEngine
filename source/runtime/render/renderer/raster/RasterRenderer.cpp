@@ -109,7 +109,7 @@ RasterRenderer::RasterRenderer(
     raster_context.UploadExternalFrameBuffers();
 
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics, cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
+        cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
     );
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
@@ -150,7 +150,7 @@ RasterRenderer::RasterRenderer(
 
     cmd_list.UpdateBindlessArray(bindless_array);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics, cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
+        cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
     );
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
@@ -573,7 +573,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             GpuMarkerPalette::Transfer()
         );
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(prefix_submit),
             ERHIExecSubmitFlags::None
         );
@@ -624,7 +623,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 cmd_list.UpdateBindlessArray(bindless_array);
             }
             RHIExecutor::Get().Submit(
-                EQueueType::Graphics, cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
+                cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
             );
             RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         }
@@ -1165,7 +1164,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 const auto prefix_accepted = device.CreateFence();
                 cmd_list.Signal(prefix_accepted, 1);
                 RHIExecutor::Get().Submit(
-                    EQueueType::Graphics,
                     cmd_list.FinishRecording().SetProfilingPhase(ERHIProfilingPhase::Begin),
                     ERHIExecSubmitFlags::FlushGPU
                 );
@@ -1504,7 +1502,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
         }
 
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(frame_submit),
             ERHIExecSubmitFlags::FlushGPU,
             present_request ? &*present_request : nullptr

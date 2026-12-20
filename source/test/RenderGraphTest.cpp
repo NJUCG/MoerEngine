@@ -336,9 +336,9 @@ void TestMergedRecordingSharesStagingStreamAndPreservesSubmitOrder(
 
     Moer::Render::CmdSubmit merged_submit = command_list.FinishRecording();
     suite.Check(
-        merged_submit.segments.size() == 1,
+        merged_submit.queue == command_list.GetQueueType(),
         test_name,
-        "the merged destination must produce one submit segment"
+        "the merged destination must preserve its queue"
     );
     for (auto& callback : merged_submit.callbacks) {
         if (callback) {

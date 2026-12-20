@@ -29,7 +29,6 @@
 #include "shader/ShaderResourceManager.h"
 #include "taskgraph/TaskSystem.h"
 #include "vulkan/VulkanFaultInjection.h"
-#include "vulkan/VulkanSubmissionProbe.h"
 #include "vulkan/VulkanSubmissionTestHooks.h"
 
 #include "misc/Types.h"
@@ -1508,7 +1507,6 @@ void ValidateArguments(int _argc, const char** _argv) {
         const std::string_view argument = _argv[index];
         if (argument != "--parallel" &&
             argument != "--inject-translate-failure" &&
-            argument != "--inject-multi-segment-translate-failure" &&
             argument != "--pipeline-window1" &&
             argument != "--pipeline-window2" &&
             argument != "--present-boundary" &&
@@ -1538,10 +1536,6 @@ void ValidateArguments(int _argc, const char** _argv) {
         throw std::invalid_argument(
             "--present-boundary and --present-hard are mutually exclusive"
         );
-    }
-    if (HasArgument(_argc, _argv, "--inject-multi-segment-translate-failure") &&
-        HasArgument(_argc, _argv, "--inject-translate-failure")) {
-        throw std::invalid_argument("failure modes are mutually exclusive");
     }
 }
 
@@ -1672,7 +1666,6 @@ void RunOrderedReadback(bool _parallel) {
         }
 
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             commands.FinishRecording(),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -1726,7 +1719,7 @@ void RunCompiledSubmissionContract() {
             rejected.AddSuccessCallback([&] { ++success; });
             auto submit = rejected.FinishRecording();
             submit.Signal(done.Get(), 1);
-            RHIExecutor::Get().Submit(queue, std::move(submit), ERHIExecSubmitFlags::FlushGPU);
+            RHIExecutor::Get().Submit(std::move(submit), ERHIExecSubmitFlags::FlushGPU);
             RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
             if (!ResourceCast(done.Get())->IsRejected(1) || ResourceCast(done.Get())->IsFailed() ||
                 ordinary != 1 || success != 0 || native_capture.Count() != 0) {
@@ -1740,7 +1733,7 @@ void RunCompiledSubmissionContract() {
         recovered.PopScope();
         auto submit = recovered.FinishRecording();
         submit.Signal(done.Get(), 1);
-        RHIExecutor::Get().Submit(queue, std::move(submit), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(std::move(submit), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         if (!ResourceCast(done.Get())->Wait(1) || native_capture.Count() != 1) {
             throw std::runtime_error("compiled contract rejection latched the runtime");
@@ -1781,7 +1774,7 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
         if (first.resource_state_ownership != ERHIResourceStateOwnership::Compiled) {
             throw std::runtime_error("explicit barriers downgraded compiled ownership");
         }
-        RHIExecutor::Get().Submit(queue, std::move(first), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(std::move(first), ERHIExecSubmitFlags::FlushGPU);
     }
 
     // The copy consumes the upload's exported state. Exercise both an earlier
@@ -1810,7 +1803,7 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
         std::ranges::any_of(packet.translation_ranges, [](const auto& range) { return !range.recording; }) ||
         future.Status() != ReadbackStatus::Pending))
         throw std::runtime_error("upload, copy and pending readback must all be translated before submission");
-    RHIExecutor::Get().Submit(queue, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
     const auto result = future.Get();
     const auto actual = result.CopyAs<uint32>();
     if (result.status != ReadbackStatus::Ready || !actual || actual->size() != values.size() ||
@@ -1846,7 +1839,7 @@ void RunCompiledKnownBindlessAccess(ShaderManager& manager, bool parallel, bool 
         CommandList publish;
         publish.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         publish.UpdateBindlessArray(table);
-        RHIExecutor::Get().Submit(EQueueType::Graphics, publish.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(publish.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     }
 
@@ -2151,7 +2144,7 @@ void ExecutePostprocessRegressionGraph(RenderGraph& graph) {
     if (!graph.Compile() || !graph.RecordAndMergeFrontendCommands(commands, false)) {
         throw std::runtime_error("postprocess regression graph failed: " + graph.GetCompileError());
     }
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 }
 
@@ -2615,7 +2608,7 @@ void RunCompiledBloom(ShaderManager& manager, bool parallel) {
                 if (!graph.RecordAndMergeFrontendCommands(commands, parallel)) {
                     throw std::runtime_error("merged bloom graph failed: " + graph.GetCompileError());
                 }
-                RHIExecutor::Get().Submit(EQueueType::Graphics, commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
+                RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
             } else if (!graph.ExecuteFrontendRecordingPlan(
                            {},
                            parallel,
@@ -2828,7 +2821,7 @@ void RunCompiledTonemapping(ShaderManager& manager, bool parallel, bool with_blo
             commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
             recorded = graph.RecordAndMergeFrontendCommands(commands, record_parallel);
             if (recorded)
-                RHIExecutor::Get().Submit(EQueueType::Graphics, commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
+                RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
         } else {
             recorded = graph.ExecuteFrontendRecordingPlan({}, record_parallel, {},
                 RenderGraph::ActiveRecordingOptions{.enabled = true});
@@ -3339,7 +3332,6 @@ void RunActiveRdgAsyncQueueDag(bool _parallel) {
             "ActiveRdgIndependentComputeReadback"
         );
         RHIExecutor::Get().Submit(
-            EQueueType::Compute,
             compute_readback.FinishRecording(),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -3352,7 +3344,6 @@ void RunActiveRdgAsyncQueueDag(bool _parallel) {
             "ActiveRdgIndependentGraphicsReadback"
         );
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             graphics_readback.FinishRecording(),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -3617,7 +3608,6 @@ void RunActiveRdgAsyncQueueDag(bool _parallel) {
             "ActiveRdgDistinctNativePhysicalReadback"
         );
         RHIExecutor::Get().Submit(
-            EQueueType::Compute,
             physical_readback.FinishRecording(),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -3846,7 +3836,6 @@ void RunActiveRdgAsyncQueueDag(bool _parallel) {
         "ActiveRdgAsyncComputeDependentReadback"
     );
     RHIExecutor::Get().Submit(
-        EQueueType::Compute,
         compute_readback.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -3867,7 +3856,6 @@ void RunActiveRdgAsyncQueueDag(bool _parallel) {
         "ActiveRdgAsyncGraphicsIndependentReadback"
     );
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         graphics_readback.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -4824,7 +4812,6 @@ void RunExplicitTextureArrayRangeShapeChange(bool _parallel) {
     });
     commands.ClearResource(subset, float4{0.75f, 0.5f, 0.25f, 1.0f});
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         commands.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -4962,7 +4949,6 @@ void RunPendingSourceTopologyBatch() {
                                     )
                                     .FinishRecording();
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(pass_submit),
             index + 1 == pass_lists.size() ? ERHIExecSubmitFlags::FlushGPU :
                                              ERHIExecSubmitFlags::None
@@ -5101,7 +5087,6 @@ void RunContinuousFrameInFlightRetirement() {
             CmdSubmit submit = commands.FinishRecording();
             submit.Signal(frame_fence.Get(), submitted_frame);
             RHIExecutor::Get().Submit(
-                EQueueType::Graphics,
                 std::move(submit),
                 ERHIExecSubmitFlags::FlushGPU
             );
@@ -5173,14 +5158,8 @@ void RecordTestTransferHandoff(CommandList& commands, BufferView view,
         barrier.queue_transfer = release ? BarrierQueueTransfer::Release(from, to) :
                                            BarrierQueueTransfer::Acquire(from, to);
     }
-    CommandList endpoint_commands(endpoint);
-    endpoint_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    endpoint_commands.Barriers({barrier});
-    // This fixture deliberately creates one source containing different queue
-    // segments. Keep each barrier's explicit endpoint affinity when composing it.
-    auto recorded = endpoint_commands.FinishRecording();
-    commands.AddCustomCommand(std::move(recorded.cmds.front()), "TestTransferHandoff");
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    if (commands.GetQueueType() != endpoint) throw std::logic_error("transfer recorded on wrong queue");
+    commands.Barriers({barrier});
 }
 
 void RunCrossQueueTopologyBatch() {
@@ -5249,7 +5228,7 @@ void RunCrossQueueTopologyBatch() {
     for (CommandList& command_list : command_lists) {
         const EQueueType queue = command_list.GetQueueType();
         RHIExecutor::Get().Submit(
-            queue, command_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
+            command_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
         );
     }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -5530,23 +5509,11 @@ void RunAsyncQueueParallelTranslateSmoke() {
         copy_submit.async_queue_scope = async_queue_scope;
         copy_submit.Signal(copy_done.Get(), 1);
 
-        Array<RHISubmissionRequest> submits{};
-        submits.emplace_back(
-            EQueueType::Graphics,
-            std::move(graphics_front_submit)
-        );
-        submits.emplace_back(
-            EQueueType::Graphics,
-            std::move(graphics_tail_submit)
-        );
-        submits.emplace_back(
-            EQueueType::Compute,
-            std::move(compute_later_submit)
-        );
-        submits.emplace_back(
-            EQueueType::Copy,
-            std::move(copy_submit)
-        );
+        Array<CmdSubmit> submits{};
+        submits.emplace_back(std::move(graphics_front_submit));
+        submits.emplace_back(std::move(graphics_tail_submit));
+        submits.emplace_back(std::move(compute_later_submit));
+        submits.emplace_back(std::move(copy_submit));
         RHIExecutor::Get().Submit(
             std::move(submits),
             ERHIExecSubmitFlags::FlushGPU
@@ -5792,698 +5759,6 @@ void RunAsyncQueueParallelTranslateSmoke() {
     );
 }
 
-void RunMultiSegmentCompletionAggregateCpuProbe() {
-    const VulkanMultiSegmentCompletionProbeResult result = RunVulkanMultiSegmentCompletionProbeForTesting();
-    if (!result.suffix_retirement_deferred_callbacks || !result.prefix_retirement_completed_callbacks ||
-        !result.repeated_retirement_suppressed || result.ordinary_callback_count != 1 ||
-        result.success_callback_count != 0 ||
-        result.materialized_prefix_signal_count != 1 ||
-        result.materialized_prefix_keepalive_count != 1 ||
-        result.materialized_suffix_signal_count != 2 ||
-        result.materialized_suffix_keepalive_count != 2 ||
-        !result.materialized_signal_identity_matches ||
-        !result.source_signal_remained_unrejected) {
-        throw std::runtime_error("multi-segment completion aggregate CPU probe violated callback ordering");
-    }
-
-    LOG_INFO("[TESTCASE][PASS] name=MultiSegmentCompletionAggregateCpuProbe "
-             "suffix_first=deferred prefix_second=ordinary1_success0 "
-             "signals=1,2 keepalives=1,2 identities=owned replay=0");
-}
-
-void RunMultiSegmentSourceExecution() {
-    using namespace std::chrono_literals;
-
-    auto&                  device            = RenderDevice::Get();
-    const RHIQueueTopology topology          = device.GetQueueTopology();
-    constexpr uint64       async_queue_scope = 0x50483135434D554Cull;
-    if (!topology.graphics.available || !topology.compute.available) {
-        LOG_INFO(
-            "[TESTCASE][SKIP] name=MultiSegmentSourceExecution "
-            "reason=queue_unavailable graphics_native={} compute_native={}",
-            topology.graphics.native_queue_id,
-            topology.compute.native_queue_id
-        );
-        return;
-    }
-
-    const bool distinct_native = topology.graphics.native_queue_id != topology.compute.native_queue_id;
-    SourceSubmissionCapture        source_capture(async_queue_scope);
-    ScopedSourceSubmissionObserver source_observer(source_capture);
-    NativeSubmissionCapture        native_capture{};
-    ScopedNativeSubmissionObserver native_observer(native_capture);
-    FenceRef                       source_done = device.CreateFence();
-    std::atomic<uint32>            ordinary_callbacks{0};
-    std::atomic<uint32>            success_callbacks{0};
-    std::binary_semaphore          graphics_entered{0};
-    std::binary_semaphore          compute_entered{0};
-    std::binary_semaphore          release_graphics{0};
-    std::binary_semaphore          release_compute{0};
-    OneShotSemaphoreRelease        release_graphics_guard(release_graphics);
-    OneShotSemaphoreRelease        release_compute_guard(release_compute);
-    std::atomic<bool>              graphics_translate_finished{false};
-    std::atomic<bool>              compute_observed_graphics_finished{false};
-    const uint32                   main_thread_id = Platform::GetCurrentThreadID();
-
-    try {
-        CommandList source(EQueueType::Graphics);
-        source.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-        source.AddCustomCommand(
-            MakeUnique<BlockingTranslateProbeCommand>(
-                EQueueType::Graphics, &graphics_entered, &release_graphics, &graphics_translate_finished
-            ),
-            "MultiSegmentGraphicsTranslateProbe"
-        );
-        source.AddCustomCommand(
-            MakeUnique<BlockingTranslateProbeCommand>(
-                EQueueType::Compute,
-                &compute_entered,
-                &release_compute,
-                nullptr,
-                &graphics_translate_finished,
-                &compute_observed_graphics_finished
-            ),
-            "MultiSegmentComputeTranslateProbe"
-        );
-        source.AddCallback([&] {
-            ordinary_callbacks.fetch_add(1, std::memory_order_relaxed);
-        });
-        source.AddSuccessCallback([&] {
-            success_callbacks.fetch_add(1, std::memory_order_relaxed);
-        });
-
-        CmdSubmit submit = source.FinishRecording();
-        submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
-        submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-        submit.async_queue_scope = async_queue_scope;
-        submit.segments          = {
-            RHISubmitSegment{EQueueType::Graphics, 0, 1},
-            RHISubmitSegment{EQueueType::Compute, 1, 2},
-        };
-        submit.Signal(source_done.Get(), 1);
-
-        Array<RHISubmissionRequest> batch{};
-        batch.emplace_back(EQueueType::Graphics, std::move(submit));
-        RHIExecutor::Get().Submit(std::move(batch), ERHIExecSubmitFlags::FlushGPU);
-
-        if (!graphics_entered.try_acquire_for(5s)) {
-            throw std::runtime_error("multi-segment Graphics Translate did not enter");
-        }
-        if (distinct_native) {
-            if (!compute_entered.try_acquire_for(5s)) {
-                throw std::runtime_error("distinct-native multi-segment Translate did not enter "
-                                         "Graphics and Compute in one ready wave");
-            }
-        }
-
-        release_graphics_guard.Release();
-        if (!distinct_native && !compute_entered.try_acquire_for(5s)) {
-            throw std::runtime_error("native-alias multi-segment Translate did not advance to "
-                                     "Compute after Graphics release");
-        }
-        const bool compute_saw_graphics_finished =
-            compute_observed_graphics_finished.load(std::memory_order_acquire);
-        if (!distinct_native && !compute_saw_graphics_finished) {
-            throw std::runtime_error(
-                "native-alias Compute Translate entered before Graphics Translate returned"
-            );
-        }
-        release_compute_guard.Release();
-        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-
-        if (!ResourceCast(source_done.Get())->Wait(1) ||
-            ResourceCast(source_done.Get())->IsRejected(1) || ResourceCast(source_done.Get())->IsFailed()) {
-            throw std::runtime_error("multi-segment source signal did not complete successfully");
-        }
-        if (ordinary_callbacks.load(std::memory_order_acquire) != 1 ||
-            success_callbacks.load(std::memory_order_acquire) != 1) {
-            throw std::runtime_error("multi-segment source aggregate callbacks did not retire "
-                                     "exactly once");
-        }
-
-        if (source_capture.Overflowed() || source_capture.Count() != 2) {
-            throw std::runtime_error("multi-segment source observer did not report exactly two "
-                                     "executable segments");
-        }
-        constexpr std::array expected_queues{
-            EQueueType::Graphics,
-            EQueueType::Compute,
-        };
-        const uint64 batch_sequence = source_capture.Event(0).batch_sequence;
-        if (batch_sequence == 0) {
-            throw std::runtime_error("multi-segment source observer reported an invalid batch");
-        }
-        for (size_t index = 0; index < expected_queues.size(); ++index) {
-            const VulkanSourceSubmissionEvent& event = source_capture.Event(index);
-            if (event.batch_sequence != batch_sequence || event.source_index != index ||
-                event.original_source_index != 0 || event.source_segment_index != index ||
-                event.source_segment_count != 2 || event.queue != expected_queues[index] ||
-                event.async_queue_scope != async_queue_scope ||
-                event.cross_native_predecessor_wait != (index == 1 && distinct_native)) {
-                throw std::runtime_error("multi-segment source observer lost stable source or "
-                                         "segment identity");
-            }
-        }
-
-        if (native_capture.Overflowed() || native_capture.Count() != 2) {
-            throw std::runtime_error("multi-segment source did not issue exactly two native submits");
-        }
-        const uint32 submission_thread_id = native_capture.Event(0).thread_id;
-        for (size_t index = 0; index < expected_queues.size(); ++index) {
-            const VulkanNativeSubmissionEvent& event = native_capture.Event(index);
-            if (event.queue != expected_queues[index] || event.thread_role != ERHIThreadRole::Submission ||
-                event.thread_id != submission_thread_id || event.thread_id == main_thread_id ||
-                !event.outcome.Succeeded()) {
-                throw std::runtime_error("multi-segment native submission escaped stable "
-                                         "Graphics-to-Compute Submission ownership");
-            }
-        }
-        if ((native_capture.Event(0).native_queue_handle == native_capture.Event(1).native_queue_handle) !=
-            !distinct_native) {
-            throw std::runtime_error("multi-segment native observer disagrees with queue topology");
-        }
-
-        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-        if (source_capture.Count() != 2 || native_capture.Count() != 2 ||
-            ordinary_callbacks.load(std::memory_order_acquire) != 1 ||
-            success_callbacks.load(std::memory_order_acquire) != 1) {
-            throw std::runtime_error("a second Sync replayed multi-segment submission or callbacks");
-        }
-    } catch (...) {
-        const std::exception_ptr failure = std::current_exception();
-        release_graphics_guard.Release();
-        release_compute_guard.Release();
-        try {
-            RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-        } catch (...) {
-            std::terminate();
-        }
-        std::rethrow_exception(failure);
-    }
-
-    LOG_INFO(
-        "[TESTCASE][PASS] name=MultiSegmentSourceExecution "
-        "source=1 segments=2 queues=Graphics,Compute native_alias={} "
-        "first_ready_lanes={} observed_submit_order=G,C "
-        "source_segments=0:0/2,0:1/2 predecessor_waits={} "
-        "compute_saw_graphics_finished={} "
-        "native_owner=Submission callbacks=exactly_once signal=success replay=0",
-        !distinct_native,
-        distinct_native ? "G,C" : "G",
-        distinct_native ? 1 : 0,
-        compute_observed_graphics_finished.load(std::memory_order_acquire)
-    );
-}
-
-void RunMultiSegmentCopyRoundTrip() {
-    auto&                  device            = RenderDevice::Get();
-    const RHIQueueTopology topology          = device.GetQueueTopology();
-    constexpr uint64       async_queue_scope = 0x50483135434F5059ull;
-    if (!topology.graphics.available || !topology.copy.available) {
-        LOG_INFO(
-            "[TESTCASE][SKIP] name=MultiSegmentCopyRoundTrip "
-            "reason=copy_queue_unavailable graphics_native={} copy_native={}",
-            topology.graphics.native_queue_id,
-            topology.copy.native_queue_id
-        );
-        return;
-    }
-
-    constexpr size_t        element_count = 32;
-    const EBufferUsageFlags usage         = EBufferUsageFlags::TRANSFER_SRC | EBufferUsageFlags::TRANSFER_DST;
-    BufferRef source     = device.CreateBuffer<uint32>("multi_segment_copy_source", element_count, usage);
-    BufferRef copy_stage = device.CreateBuffer<uint32>("multi_segment_copy_stage", element_count, usage);
-    std::array<uint32, element_count> expected{};
-    std::array<uint32, element_count> readback{};
-    for (uint32 index = 0; index < expected.size(); ++index) {
-        expected[index] = 0x15C00000u + index * 59u + 11u;
-    }
-
-    const bool graphics_copy_alias = topology.graphics.native_queue_id == topology.copy.native_queue_id;
-    SourceSubmissionCapture        source_capture(async_queue_scope);
-    ScopedSourceSubmissionObserver source_observer(source_capture);
-    NativeSubmissionCapture        native_capture{};
-    ScopedNativeSubmissionObserver native_observer(native_capture);
-    FenceRef                       source_done = device.CreateFence();
-    std::atomic<uint32>            ordinary_callbacks{0};
-    std::atomic<uint32>            success_callbacks{0};
-    const uint32                   main_thread_id = Platform::GetCurrentThreadID();
-
-    CommandList source_commands(EQueueType::Graphics);
-
-    source_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    source_commands.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
-    source_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-
-    source_commands.CopyFrom(OwnedBytes(expected), source->GetView(), "MultiSegmentCopyUpload");
-    RecordTestTransferHandoff(source_commands, source->GetView(), EQueueType::Graphics, EQueueType::Copy, true);
-
-    RecordTestTransferHandoff(source_commands, source->GetView(), EQueueType::Graphics, EQueueType::Copy, false);
-    source_commands.CopyFrom(source->GetView(), copy_stage->GetView(), "MultiSegmentCopyNativeCopy");
-    RecordTestTransferHandoff(source_commands, copy_stage->GetView(), EQueueType::Copy, EQueueType::Graphics, true);
-
-    RecordTestTransferHandoff(source_commands, copy_stage->GetView(), EQueueType::Copy, EQueueType::Graphics, false);
-    source_commands.CopyFrom(copy_stage->GetView(), WritableBytes(readback), "MultiSegmentCopyReadback");
-    source_commands.AddCallback([&] {
-        ordinary_callbacks.fetch_add(1, std::memory_order_relaxed);
-    });
-    source_commands.AddSuccessCallback([&] {
-        success_callbacks.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CmdSubmit submit = source_commands.FinishRecording();
-    submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
-    submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    submit.async_queue_scope = async_queue_scope;
-    submit.segments          = {
-        RHISubmitSegment{EQueueType::Graphics, 0, 2},
-        RHISubmitSegment{EQueueType::Copy, 2, 5},
-        RHISubmitSegment{EQueueType::Graphics, 5, 7},
-    };
-    submit.Signal(source_done.Get(), 1);
-
-    Array<RHISubmissionRequest> batch{};
-    batch.emplace_back(EQueueType::Graphics, std::move(submit));
-    RHIExecutor::Get().Submit(std::move(batch), ERHIExecSubmitFlags::FlushGPU);
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-    if (readback != expected) {
-        throw std::runtime_error("multi-segment Copy source GPU readback mismatch");
-    }
-    if (!ResourceCast(source_done.Get())->Wait(1) ||
-        ResourceCast(source_done.Get())->IsRejected(1) || ResourceCast(source_done.Get())->IsFailed()) {
-        throw std::runtime_error("multi-segment Copy source signal did not complete successfully");
-    }
-    if (ordinary_callbacks.load(std::memory_order_acquire) != 1 ||
-        success_callbacks.load(std::memory_order_acquire) != 1) {
-        throw std::runtime_error("multi-segment Copy source callbacks did not retire exactly once");
-    }
-
-    constexpr std::array expected_queues{
-        EQueueType::Graphics,
-        EQueueType::Copy,
-        EQueueType::Graphics,
-    };
-    if (source_capture.Overflowed() || source_capture.Count() != expected_queues.size()) {
-        throw std::runtime_error("multi-segment Copy source observer did not report three segments");
-    }
-    const uint64 batch_sequence = source_capture.Event(0).batch_sequence;
-    if (batch_sequence == 0) {
-        throw std::runtime_error("multi-segment Copy source observer reported an invalid batch");
-    }
-    for (size_t index = 0; index < expected_queues.size(); ++index) {
-        const VulkanSourceSubmissionEvent& event                     = source_capture.Event(index);
-        const bool                         expected_predecessor_wait = index != 0 && !graphics_copy_alias;
-        if (event.batch_sequence != batch_sequence || event.source_index != index ||
-            event.original_source_index != 0 || event.source_segment_index != index ||
-            event.source_segment_count != expected_queues.size() || event.queue != expected_queues[index] ||
-            event.async_queue_scope != async_queue_scope ||
-            event.cross_native_predecessor_wait != expected_predecessor_wait) {
-            throw std::runtime_error(
-                "multi-segment Copy source observer lost stable segment identity or dependency"
-            );
-        }
-    }
-
-    if (native_capture.Overflowed() || native_capture.Count() != expected_queues.size()) {
-        throw std::runtime_error("multi-segment Copy source did not issue three native submits");
-    }
-    const uint32 submission_thread_id = native_capture.Event(0).thread_id;
-    for (size_t index = 0; index < expected_queues.size(); ++index) {
-        const VulkanNativeSubmissionEvent& event = native_capture.Event(index);
-        if (event.queue != expected_queues[index] || event.thread_role != ERHIThreadRole::Submission ||
-            event.thread_id != submission_thread_id || event.thread_id == main_thread_id ||
-            !event.outcome.Succeeded()) {
-            throw std::runtime_error(
-                "multi-segment Copy native submits lost stable Submission order or ownership"
-            );
-        }
-    }
-    if ((native_capture.Event(0).native_queue_handle == native_capture.Event(1).native_queue_handle) !=
-            graphics_copy_alias ||
-        native_capture.Event(0).native_queue_handle != native_capture.Event(2).native_queue_handle) {
-        throw std::runtime_error("multi-segment Copy native observer disagrees with queue topology");
-    }
-
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-    if (source_capture.Count() != expected_queues.size() ||
-        native_capture.Count() != expected_queues.size() ||
-        ordinary_callbacks.load(std::memory_order_acquire) != 1 ||
-        success_callbacks.load(std::memory_order_acquire) != 1) {
-        throw std::runtime_error("a second Sync replayed multi-segment Copy work or callbacks");
-    }
-
-    LOG_INFO(
-        "[TESTCASE][PASS] name=MultiSegmentCopyRoundTrip "
-        "source=1 segments=3 queues=Graphics,Copy,Graphics native_alias={} "
-        "observed_submit_order=G,Copy,G source_segments=0:0/3,0:1/3,0:2/3 "
-        "predecessor_waits={} native_owner=Submission callbacks=exactly_once "
-        "signal=success readback=verified replay=0",
-        graphics_copy_alias,
-        graphics_copy_alias ? 0 : 2
-    );
-}
-
-void RunMultiSegmentRecoverableRejection() {
-    auto&                  device            = RenderDevice::Get();
-    const RHIQueueTopology topology          = device.GetQueueTopology();
-    constexpr uint64       async_queue_scope = 0x504831354D52454Aull;
-    if (!topology.graphics.available || !topology.compute.available) {
-        LOG_INFO(
-            "[TESTCASE][SKIP] name=MultiSegmentRecoverableRejection "
-            "reason=queue_unavailable graphics_native={} compute_native={}",
-            topology.graphics.native_queue_id,
-            topology.compute.native_queue_id
-        );
-        return;
-    }
-
-    const bool distinct_native     = topology.graphics.native_queue_id != topology.compute.native_queue_id;
-    FenceRef   rejected_dependency = device.CreateFence();
-    FenceRef   rejected_done       = device.CreateFence();
-    FenceRef   recovered_done      = device.CreateFence();
-    rejected_dependency->Reject(1);
-
-    std::atomic<uint32>            rejected_callbacks{0};
-    std::atomic<uint32>            rejected_success_callbacks{0};
-    std::atomic<uint32>            recovered_callbacks{0};
-    std::atomic<uint32>            recovered_success_callbacks{0};
-    std::binary_semaphore          graphics_translated{0};
-    std::binary_semaphore          compute_translated{0};
-    std::binary_semaphore          recovered_translated{0};
-    NativeSubmissionCapture        native_capture{};
-    ScopedNativeSubmissionObserver native_observer(native_capture);
-    const uint32                   main_thread_id = Platform::GetCurrentThreadID();
-
-    CommandList rejected(EQueueType::Graphics);
-
-    rejected.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    rejected.AddCustomCommand(
-        MakeUnique<TranslateProbeCommand>(&graphics_translated, EQueueType::Graphics),
-        "MultiSegmentRejectedGraphicsTranslateProbe"
-    );
-    rejected.AddCustomCommand(
-        MakeUnique<TranslateProbeCommand>(&compute_translated, EQueueType::Compute),
-        "MultiSegmentRejectedComputeTranslateProbe"
-    );
-    rejected.AddCallback([&] {
-        rejected_callbacks.fetch_add(1, std::memory_order_relaxed);
-    });
-    rejected.AddSuccessCallback([&] {
-        rejected_success_callbacks.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CmdSubmit rejected_submit = rejected.FinishRecording();
-    rejected_submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
-    rejected_submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    rejected_submit.async_queue_scope = async_queue_scope;
-    rejected_submit.segments          = {
-        RHISubmitSegment{EQueueType::Graphics, 0, 1},
-        RHISubmitSegment{EQueueType::Compute, 1, 2},
-    };
-    rejected_submit.Wait(rejected_dependency.Get(), 1);
-    rejected_submit.Signal(rejected_done.Get(), 1);
-
-    Array<RHISubmissionRequest> rejected_batch{};
-    rejected_batch.emplace_back(EQueueType::Graphics, std::move(rejected_submit));
-    RHIExecutor::Get().Submit(std::move(rejected_batch), ERHIExecSubmitFlags::FlushGPU);
-    if (ResourceCast(rejected_done.Get())->Wait(1) ||
-        !ResourceCast(rejected_done.Get())->IsRejected(1) || ResourceCast(rejected_done.Get())->IsFailed()) {
-        throw std::runtime_error("multi-segment rejected dependency did not reject the source signal");
-    }
-
-    const bool graphics_was_translated = graphics_translated.try_acquire();
-    const bool compute_was_translated  = compute_translated.try_acquire();
-    if (!graphics_was_translated || compute_was_translated != distinct_native) {
-        throw std::runtime_error("multi-segment recoverable rejection did not preserve "
-                                 "native-lane Translate wave semantics");
-    }
-
-    CommandList recovered(EQueueType::Graphics);
-
-    recovered.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    recovered.AddCustomCommand(
-        MakeUnique<TranslateProbeCommand>(&recovered_translated, EQueueType::Graphics),
-        "MultiSegmentRejectionRecoveryProbe"
-    );
-    recovered.AddCallback([&] {
-        recovered_callbacks.fetch_add(1, std::memory_order_relaxed);
-    });
-    recovered.AddSuccessCallback([&] {
-        recovered_success_callbacks.fetch_add(1, std::memory_order_relaxed);
-    });
-    CmdSubmit recovered_submit = recovered.FinishRecording();
-    recovered_submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
-    recovered_submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    recovered_submit.async_queue_scope = async_queue_scope;
-    recovered_submit.Signal(recovered_done.Get(), 1);
-    RHIExecutor::Get().Submit(
-        EQueueType::Graphics, std::move(recovered_submit), ERHIExecSubmitFlags::FlushGPU
-    );
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-
-    if (!recovered_translated.try_acquire() ||
-        !ResourceCast(recovered_done.Get())->Wait(1) ||
-        ResourceCast(recovered_done.Get())->IsRejected(1) || ResourceCast(recovered_done.Get())->IsFailed()) {
-        throw std::runtime_error("multi-segment dependency rejection latched the runtime");
-    }
-    if (rejected_callbacks.load(std::memory_order_acquire) != 1 ||
-        rejected_success_callbacks.load(std::memory_order_acquire) != 0 ||
-        recovered_callbacks.load(std::memory_order_acquire) != 1 ||
-        recovered_success_callbacks.load(std::memory_order_acquire) != 1) {
-        throw std::runtime_error("multi-segment aggregate callback retirement was not exactly once");
-    }
-    if (native_capture.Overflowed() || native_capture.Count() != 1) {
-        throw std::runtime_error("rejected multi-segment source reached native submit or recovery "
-                                 "did not submit exactly once");
-    }
-    const VulkanNativeSubmissionEvent& recovered_event = native_capture.Event(0);
-    if (recovered_event.queue != EQueueType::Graphics ||
-        recovered_event.thread_role != ERHIThreadRole::Submission ||
-        recovered_event.thread_id == main_thread_id || !recovered_event.outcome.Succeeded()) {
-        throw std::runtime_error("multi-segment rejection recovery escaped Submission ownership");
-    }
-
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-    if (native_capture.Count() != 1 || rejected_callbacks.load(std::memory_order_acquire) != 1 ||
-        rejected_success_callbacks.load(std::memory_order_acquire) != 0 ||
-        recovered_callbacks.load(std::memory_order_acquire) != 1 ||
-        recovered_success_callbacks.load(std::memory_order_acquire) != 1) {
-        throw std::runtime_error("a second Sync replayed multi-segment rejection retirement");
-    }
-
-    LOG_INFO(
-        "[TESTCASE][PASS] name=MultiSegmentRecoverableRejection "
-        "source=1 segments=2 dependency=rejected distinct_native={} "
-        "suffix_recorded={} native_rejected=0 "
-        "callbacks=ordinary1_success0 signal=rejected "
-        "native_accepted=1 recovered_callbacks=ordinary1_success1 "
-        "runtime=recovered replay=0",
-        distinct_native,
-        compute_was_translated
-    );
-}
-
-void RunMultiSegmentPrefixSubmitSuffixTranslateFailure() {
-    auto&            device            = RenderDevice::Get();
-    constexpr uint64 async_queue_scope = 0x50483135434D4844ull;
-
-    FenceRef                       source_done = device.CreateFence();
-    FenceRef                       later_done  = device.CreateFence();
-    std::atomic<uint32>            source_callbacks{0};
-    std::atomic<uint32>            source_success_callbacks{0};
-    std::atomic<uint32>            source_completion_callbacks{0};
-    std::atomic<uint32>            later_callbacks{0};
-    std::atomic<uint32>            later_success_callbacks{0};
-    std::atomic<uint32>            later_completion_callbacks{0};
-    std::atomic<uint32>            completion_callback_errors{0};
-    std::binary_semaphore          prefix_translated{0};
-    SourceSubmissionCapture        source_capture(async_queue_scope);
-    ScopedSourceSubmissionObserver source_observer(source_capture);
-    NativeSubmissionCapture        native_capture{};
-    ScopedNativeSubmissionObserver native_observer(native_capture);
-    const uint32                   main_thread_id = Platform::GetCurrentThreadID();
-
-    CommandList source(EQueueType::Graphics);
-
-    source.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    GpuCompletionFuture source_completion =
-        source.TrackGpuCompletion(
-            "Phase19AMultiSegmentTailCompletion"
-        );
-    source.AddCustomCommand(
-        MakeUnique<TranslateProbeCommand>(&prefix_translated, EQueueType::Graphics),
-        "MultiSegmentHardFailureAcceptedPrefix"
-    );
-    source.AddCustomCommand(
-        MakeUnique<ThrowingTranslateProbeCommand>(true), "MultiSegmentHardFailureThrowingSuffix"
-    );
-    source_completion.Then(
-        [&](const GpuCompletionResult& _result) {
-            if (_result.status != GpuCompletionStatus::Error ||
-                _result.error_reason.empty() ||
-                GetCurrentRHIThreadRole() !=
-                    ERHIThreadRole::Completion ||
-                !ResourceCast(source_done.Get())->IsFailed()) {
-                completion_callback_errors.fetch_add(
-                    1, std::memory_order_relaxed
-                );
-            }
-            source_completion_callbacks.fetch_add(
-                1, std::memory_order_release
-            );
-        }
-    );
-    source.AddCallback([&] {
-        if (source_completion_callbacks.load(
-                std::memory_order_acquire
-            ) != 1) {
-            completion_callback_errors.fetch_add(
-                1, std::memory_order_relaxed
-            );
-        }
-        source_callbacks.fetch_add(1, std::memory_order_relaxed);
-    });
-    source.AddSuccessCallback([&] {
-        source_success_callbacks.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CmdSubmit submit = source.FinishRecording();
-    submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
-    submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    submit.async_queue_scope = async_queue_scope;
-    submit.segments          = {
-        RHISubmitSegment{EQueueType::Graphics, 0, 1},
-        RHISubmitSegment{EQueueType::Graphics, 1, 2},
-    };
-    submit.Signal(source_done.Get(), 1);
-
-    Array<RHISubmissionRequest> batch{};
-    batch.emplace_back(EQueueType::Graphics, std::move(submit));
-    RHIExecutor::Get().Submit(std::move(batch), ERHIExecSubmitFlags::FlushGPU);
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-
-    const GpuCompletionResult source_completion_result =
-        source_completion.Get();
-    if (!prefix_translated.try_acquire()) {
-        throw std::runtime_error("multi-segment hard failure did not Translate the prefix");
-    }
-    if (!ResourceCast(source_done.Get())->IsFailed() || ResourceCast(source_done.Get())->IsRejected(1)) {
-        throw std::runtime_error("multi-segment hard failure did not fail the tail external signal");
-    }
-    if (source_callbacks.load(std::memory_order_acquire) != 1 ||
-        source_success_callbacks.load(std::memory_order_acquire) != 0 ||
-        source_completion_callbacks.load(
-            std::memory_order_acquire
-        ) != 1 ||
-        source_completion_result.status !=
-            GpuCompletionStatus::Error ||
-        source_completion_result.error_reason.empty() ||
-        completion_callback_errors.load(
-            std::memory_order_acquire
-        ) != 0) {
-        throw std::runtime_error("multi-segment hard failure did not aggregate source callbacks exactly once"
-        );
-    }
-    if (source_capture.Overflowed() || source_capture.Count() != 1) {
-        throw std::runtime_error(
-            "multi-segment hard failure did not publish exactly one accepted prefix source"
-        );
-    }
-    const VulkanSourceSubmissionEvent& source_event = source_capture.Event(0);
-    if (source_event.original_source_index != 0 || source_event.source_segment_index != 0 ||
-        source_event.source_segment_count != 2 || source_event.queue != EQueueType::Graphics) {
-        throw std::runtime_error("multi-segment hard failure lost accepted prefix source identity");
-    }
-    if (native_capture.Overflowed() || native_capture.Count() != 1) {
-        throw std::runtime_error("multi-segment hard failure did not native-submit exactly one prefix");
-    }
-    const VulkanNativeSubmissionEvent& native_event = native_capture.Event(0);
-    if (native_event.queue != EQueueType::Graphics ||
-        native_event.thread_role != ERHIThreadRole::Submission || native_event.thread_id == main_thread_id ||
-        !native_event.outcome.Succeeded()) {
-        throw std::runtime_error("multi-segment hard-failure prefix escaped native Submission ownership");
-    }
-
-    CommandList later(EQueueType::Graphics);
-
-    later.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    GpuCompletionFuture later_completion =
-        later.TrackGpuCompletion(
-            "Phase19AHardLatchCompletion"
-        );
-    later_completion.Then(
-        [&](const GpuCompletionResult& _result) {
-            if (_result.status != GpuCompletionStatus::Error ||
-                GetCurrentRHIThreadRole() !=
-                    ERHIThreadRole::Completion) {
-                completion_callback_errors.fetch_add(
-                    1, std::memory_order_relaxed
-                );
-            }
-            later_completion_callbacks.fetch_add(
-                1, std::memory_order_release
-            );
-        }
-    );
-    later.AddCallback([&] {
-        if (later_completion_callbacks.load(
-                std::memory_order_acquire
-            ) != 1) {
-            completion_callback_errors.fetch_add(
-                1, std::memory_order_relaxed
-            );
-        }
-        later_callbacks.fetch_add(1, std::memory_order_relaxed);
-    });
-    later.AddSuccessCallback([&] {
-        later_success_callbacks.fetch_add(1, std::memory_order_relaxed);
-    });
-    CmdSubmit later_submit = later.FinishRecording();
-    later_submit.Signal(later_done.Get(), 1);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(later_submit), ERHIExecSubmitFlags::FlushGPU);
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-    const GpuCompletionResult later_completion_result =
-        later_completion.Get();
-
-    if (!ResourceCast(later_done.Get())->IsFailed() || ResourceCast(later_done.Get())->IsRejected(1)) {
-        throw std::runtime_error("multi-segment hard failure did not latch a later batch");
-    }
-    if (later_callbacks.load(std::memory_order_acquire) != 1 ||
-        later_success_callbacks.load(std::memory_order_acquire) != 0 ||
-        later_completion_callbacks.load(
-            std::memory_order_acquire
-        ) != 1 ||
-        later_completion_result.status !=
-            GpuCompletionStatus::Error ||
-        completion_callback_errors.load(
-            std::memory_order_acquire
-        ) != 0) {
-        throw std::runtime_error("multi-segment hard latch did not retire later callbacks exactly once");
-    }
-
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-    if (native_capture.Count() != 1 || source_capture.Count() != 1 ||
-        source_callbacks.load(std::memory_order_acquire) != 1 ||
-        source_success_callbacks.load(std::memory_order_acquire) != 0 ||
-        source_completion_callbacks.load(
-            std::memory_order_acquire
-        ) != 1 ||
-        later_callbacks.load(std::memory_order_acquire) != 1 ||
-        later_success_callbacks.load(std::memory_order_acquire) != 0 ||
-        later_completion_callbacks.load(
-            std::memory_order_acquire
-        ) != 1) {
-        throw std::runtime_error("multi-segment hard failure replayed submission or callback retirement");
-    }
-
-    LOG_INFO("[TESTCASE][PASS] name=MultiSegmentPrefixSubmitSuffixTranslateFailure "
-             "source=1 segments=2 queues=Graphics,Graphics "
-             "prefix_translated=true source_submitted=0:0/2 "
-             "native_accepted_prefix=1 native_owner=Submission "
-             "completion=Error callbacks=ordinary1_success0 signal=failed "
-             "later_callbacks=ordinary1_success0 hard_latch=later_batch_failed replay=0");
-}
-
 void RunParallelTranslateFailureRetirement() {
     auto&                  device            = RenderDevice::Get();
     const RHIQueueTopology topology          = device.GetQueueTopology();
@@ -6559,9 +5834,9 @@ void RunParallelTranslateFailureRetirement() {
     copy_submit.async_queue_scope = async_queue_scope;
     copy_submit.Signal(copy_done.Get(), 1);
 
-    Array<RHISubmissionRequest> failing_batch{};
-    failing_batch.emplace_back(EQueueType::Graphics, std::move(graphics_submit));
-    failing_batch.emplace_back(EQueueType::Copy, std::move(copy_submit));
+    Array<CmdSubmit> failing_batch{};
+    failing_batch.emplace_back(std::move(graphics_submit));
+    failing_batch.emplace_back(std::move(copy_submit));
     RHIExecutor::Get().Submit(std::move(failing_batch), ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
@@ -6610,7 +5885,7 @@ void RunParallelTranslateFailureRetirement() {
     });
     CmdSubmit later_submit = later.FinishRecording();
     later_submit.Signal(later_done.Get(), 1);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(later_submit), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(std::move(later_submit), ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     if (!ResourceCast(later_done.Get())->IsFailed() || ResourceCast(later_done.Get())->IsRejected(1)) {
@@ -6711,9 +5986,9 @@ void RunParallelTranslateRecoverableRejection() {
     compute_submit.async_queue_scope = async_queue_scope;
     compute_submit.Signal(compute_done.Get(), 1);
 
-    Array<RHISubmissionRequest> rejected_batch{};
-    rejected_batch.emplace_back(EQueueType::Graphics, std::move(graphics_submit));
-    rejected_batch.emplace_back(EQueueType::Compute, std::move(compute_submit));
+    Array<CmdSubmit> rejected_batch{};
+    rejected_batch.emplace_back(std::move(graphics_submit));
+    rejected_batch.emplace_back(std::move(compute_submit));
     RHIExecutor::Get().Submit(std::move(rejected_batch), ERHIExecSubmitFlags::FlushGPU);
 
     // Wait for exact Submission-side publication without calling Sync:
@@ -6755,7 +6030,7 @@ void RunParallelTranslateRecoverableRejection() {
     recovered_submit.async_queue_scope = async_queue_scope;
     recovered_submit.Signal(recovered_done.Get(), 1);
     RHIExecutor::Get().Submit(
-        EQueueType::Compute, std::move(recovered_submit), ERHIExecSubmitFlags::FlushGPU
+        std::move(recovered_submit), ERHIExecSubmitFlags::FlushGPU
     );
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
@@ -6938,7 +6213,6 @@ void RunRaytracingExportAcceptanceRejection() {
         release_blocker.acquire();
     });
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         blocker.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -6979,7 +6253,6 @@ void RunRaytracingExportAcceptanceRejection() {
             );
         }
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(attempt1_source_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -7004,7 +6277,6 @@ void RunRaytracingExportAcceptanceRejection() {
         attempt1_submission.AttachDependentWait(attempt1_tail_submit);
         attempt1_tail_submit.Signal(attempt1_tail_receipt.Get(), 1);
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(attempt1_tail_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -7098,7 +6370,6 @@ void RunRaytracingExportAcceptanceRejection() {
             readback_retry_prefix_submit
         );
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(readback_retry_prefix_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -7136,7 +6407,6 @@ void RunRaytracingExportAcceptanceRejection() {
             rejected_readback_submit
         );
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(rejected_readback_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -7184,7 +6454,6 @@ void RunRaytracingExportAcceptanceRejection() {
             readback_retry_tail_receipt.Get(), 1
         );
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(readback_retry_tail_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -7280,7 +6549,6 @@ void RunRaytracingExportAcceptanceRejection() {
         CmdSubmit recovery_prefix_submit = recovery_prefix.FinishRecording();
         recovery_submission.AttachSignal(recovery_prefix_submit);
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(recovery_prefix_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -7310,7 +6578,6 @@ void RunRaytracingExportAcceptanceRejection() {
             recovery_readback_submit
         );
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(recovery_readback_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -7360,7 +6627,6 @@ void RunRaytracingExportAcceptanceRejection() {
         recovery_submission.AttachDependentWait(recovery_tail_submit);
         recovery_tail_submit.Signal(recovery_tail_receipt.Get(), 1);
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(recovery_tail_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -7477,7 +6743,6 @@ void RunRaytracingAcceptedReadbackMaterializationFailure() {
     CmdSubmit source_submit = source_commands.FinishRecording();
     submission.AttachSignal(source_submit);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         std::move(source_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -7522,7 +6787,6 @@ void RunRaytracingAcceptedReadbackMaterializationFailure() {
 
     submission.AttachReadbackSignal(readback_submit);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         std::move(readback_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -7616,7 +6880,6 @@ void RunRecoverableCopyDependencyRejection() {
             blocker_success_callbacks.fetch_add(1, std::memory_order_relaxed);
         });
         RHIExecutor::Get().Submit(
-            EQueueType::Copy,
             blocker.FinishRecording(),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -7697,22 +6960,18 @@ void RunRecoverableCopyDependencyRejection() {
     dependent_submit.Wait(shared_done.Get(), 2);
 
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         std::move(rejected_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         std::move(recovered_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         std::move(stale_wait_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         std::move(dependent_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -8006,9 +7265,9 @@ void RunRuntimeRejectCompletionOwnership() {
         }
     });
 
-    Array<RHISubmissionRequest> submits{};
-    submits.emplace_back(EQueueType::Graphics, std::move(graphics_submit));
-    submits.emplace_back(EQueueType::Copy, std::move(copy_submit));
+    Array<CmdSubmit> submits{};
+    submits.emplace_back(std::move(graphics_submit));
+    submits.emplace_back(std::move(copy_submit));
     RHIExecutor::Get().Submit(
         std::move(submits), ERHIExecSubmitFlags::FlushGPU
     );
@@ -8170,7 +7429,6 @@ void RunBoundedCrossBatchSubmissionPipeline(uint32 _batch_window) {
             .Signal(graphics_done.Get(), 1);
 
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(graphics_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -8226,7 +7484,6 @@ void RunBoundedCrossBatchSubmissionPipeline(uint32 _batch_window) {
         compute_submit.Signal(compute_done.Get(), 1);
 
         RHIExecutor::Get().Submit(
-            EQueueType::Compute,
             std::move(compute_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -8309,8 +7566,6 @@ void RunBoundedCrossBatchSubmissionPipeline(uint32 _batch_window) {
                 graphics_source.batch_sequence + 1 ||
             graphics_source.source_index != 0 ||
             compute_source.source_index != 0 ||
-            graphics_source.original_source_index != 0 ||
-            compute_source.original_source_index != 0 ||
             graphics_source.queue != EQueueType::Graphics ||
             compute_source.queue != EQueueType::Compute ||
             graphics_source.async_queue_scope != async_queue_scope ||
@@ -8509,7 +7764,6 @@ void RunBoundedCrossBatchMalformedPreflightOrdering() {
             .Signal(prefix_done.Get(), 1);
 
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(prefix_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -8549,14 +7803,9 @@ void RunBoundedCrossBatchMalformedPreflightOrdering() {
         );
         malformed_submit.async_queue_scope = async_queue_scope;
         malformed_submit.Signal(malformed_done.Get(), 1);
-        malformed_submit.segments = {RHISubmitSegment{
-            .queue = EQueueType::Graphics,
-            .begin = 1,
-            .end   = 0,
-        }};
+        malformed_submit.cmds.emplace_back(nullptr); // Batch preflight must reject before translation.
 
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(malformed_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -8818,7 +8067,6 @@ void RunBoundedCrossBatchRecoverableRejection() {
             .Signal(graphics_done.Get(), 1);
 
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(graphics_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -8868,7 +8116,6 @@ void RunBoundedCrossBatchRecoverableRejection() {
         copy_submit.Signal(copy_done.Get(), 1);
 
         RHIExecutor::Get().Submit(
-            EQueueType::Copy,
             std::move(copy_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -8970,7 +8217,6 @@ void RunBoundedCrossBatchRecoverableRejection() {
             source_capture.Event(0);
         if (source_event.batch_sequence == 0 ||
             source_event.source_index != 0 ||
-            source_event.original_source_index != 0 ||
             source_event.queue != EQueueType::Copy ||
             source_event.async_queue_scope != async_queue_scope) {
             throw std::runtime_error(
@@ -9138,7 +8384,6 @@ void RunBoundedPipelineShutdownCancellation() {
             .Signal(graphics_done.Get(), 1);
 
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(graphics_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -9188,7 +8433,6 @@ void RunBoundedPipelineShutdownCancellation() {
         copy_submit.Signal(copy_done.Get(), 1);
 
         RHIExecutor::Get().Submit(
-            EQueueType::Copy,
             std::move(copy_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -9309,7 +8553,6 @@ void RunBoundedPipelineShutdownCancellation() {
             source_capture.Event(0);
         if (source_event.batch_sequence == 0 ||
             source_event.source_index != 0 ||
-            source_event.original_source_index != 0 ||
             source_event.queue != EQueueType::Copy ||
             source_event.async_queue_scope != async_queue_scope) {
             throw std::runtime_error(
@@ -9414,7 +8657,6 @@ void RunShutdownDependencyCancellation() {
     copy_submit.Wait(copy_dependency.Get(), 1).Signal(copy_done.Get(), 1);
 
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         std::move(copy_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -9428,7 +8670,6 @@ void RunShutdownDependencyCancellation() {
         );
     }
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         std::move(graphics_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -9591,7 +8832,6 @@ void RunSerialControlPipelineBoundary() {
         prefix_submit.Wait(dependency.Get(), 1)
             .Signal(prefix_done.Get(), 1);
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(prefix_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -9635,7 +8875,6 @@ void RunSerialControlPipelineBoundary() {
         CmdSubmit control_submit = control.FinishRecording();
         control_submit.Signal(control_done.Get(), 1);
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(control_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -9675,7 +8914,6 @@ void RunSerialControlPipelineBoundary() {
         later_submit.async_queue_scope = async_queue_scope;
         later_submit.Signal(later_done.Get(), 1);
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(later_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -9889,7 +9127,7 @@ void RunResourceStateValidation() {
         auto fence = device.CreateFence();
         auto work  = commands.FinishRecording();
         work.Signal(fence.Get(), 1);
-        RHIExecutor::Get().Submit(commands.GetQueueType(), std::move(work), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(std::move(work), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         auto* native = ResourceCast(fence.Get());
         require(native->WaitSubmitted(1) == accepted && native->IsRejected(1) != accepted, "resource-state contract produced an unexpected submission decision");
@@ -10162,7 +9400,6 @@ void RunPresentPipelineBoundary() {
         prefix_submit.Wait(dependency.Get(), 1)
             .Signal(prefix_done.Get(), 1);
         RHIExecutor::Get().Submit(
-            prefix_queue,
             std::move(prefix_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -10224,7 +9461,6 @@ void RunPresentPipelineBoundary() {
         later_submit.async_queue_scope = async_queue_scope;
         later_submit.Signal(later_done.Get(), 1);
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(later_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -10751,7 +9987,7 @@ void RunDirectQueueEntryRejection() {
         commands.AddSuccessCallback([&] {
             accepted_callbacks.fetch_add(1, std::memory_order_release);
         });
-        RHIExecutor::Get().Submit(EQueueType::Graphics, commands.FinishRecording());
+        RHIExecutor::Get().Submit(commands.FinishRecording());
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         if (completion.Status() != GpuCompletionStatus::Ready ||
             accepted_signal->IsRejected(value) || accepted_signal->GetValue() < value ||
@@ -10833,7 +10069,7 @@ void RunPresentRetryRecovery() {
             });
             CmdSubmit submit = recovered.FinishRecording();
             submit.Signal(done.Get(), index + 1);
-            RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(submit), ERHIExecSubmitFlags::FlushGPU);
+            RHIExecutor::Get().Submit(std::move(submit), ERHIExecSubmitFlags::FlushGPU);
             // Do not hide a broken queue wait behind device idle or a direct
             // Wait: ordinary Sync must complete the GPU work and readback.
             RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -10875,7 +10111,7 @@ void RunPresentationIdleBoundary() {
     ordinary.AddCallback([&] {
         completed.store(true, std::memory_order_release);
     });
-    RHIExecutor::Get().Submit(EQueueType::Graphics, ordinary.FinishRecording());
+    RHIExecutor::Get().Submit(ordinary.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     if (!completed.load(std::memory_order_acquire) || idle.count.load() != 0) {
         throw std::runtime_error("ordinary completion unexpectedly waited for device idle");
@@ -10888,7 +10124,7 @@ void RunPresentationIdleBoundary() {
     before_recreate.AddCallback([&] {
         completed.store(true, std::memory_order_release);
     });
-    RHIExecutor::Get().Submit(EQueueType::Graphics, before_recreate.FinishRecording());
+    RHIExecutor::Get().Submit(before_recreate.FinishRecording());
     RHIExecutor::Get().Sync(ERHISyncDepth::Present);
     if (idle.count.load() != 1 || idle.invalid.load() || idle.submission_thread.load() == 0) {
         throw std::runtime_error("Present sync did not wait idle after ordinary completion on Submission");
@@ -10983,7 +10219,6 @@ void RunQueuedPresentShutdownBoundary() {
         prefix_submit.Wait(dependency.Get(), 1)
             .Signal(prefix_done.Get(), 1);
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(prefix_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -11190,7 +10425,6 @@ void RunPresentHardFailureBoundary() {
         CmdSubmit later_submit = later.FinishRecording();
         later_submit.Signal(later_done.Get(), 1);
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
             std::move(later_submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -11392,7 +10626,6 @@ void RunGpuScopeStreamCompletionAndParallelIsolation() {
         );
     }
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         initialize.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -11637,13 +10870,9 @@ void RunGpuScopeStreamCompletionAndParallelIsolation() {
         translation_capture
     );
 
-    Array<RHISubmissionRequest> batch{};
-    batch.emplace_back(
-        EQueueType::Graphics, std::move(scoped_submit)
-    );
-    batch.emplace_back(
-        EQueueType::Graphics, std::move(sibling_submit)
-    );
+    Array<CmdSubmit> batch{};
+    batch.emplace_back(std::move(scoped_submit));
+    batch.emplace_back(std::move(sibling_submit));
     RHIExecutor::Get().Submit(
         std::move(batch), ERHIExecSubmitFlags::FlushGPU
     );
@@ -11666,7 +10895,6 @@ void RunGpuScopeStreamCompletionAndParallelIsolation() {
         );
     }
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         verify_sibling_copies.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -11850,9 +11078,6 @@ void RunGpuScopeStreamCompletionAndParallelIsolation() {
         query_source.batch_sequence !=
             parallel_sibling.batch_sequence ||
         query_source.source_index != 0 ||
-        query_source.original_source_index != 0 ||
-        query_source.source_segment_index != 0 ||
-        query_source.source_segment_count != 1 ||
         query_source.queue != EQueueType::Graphics ||
         query_source.native_queue_id !=
             topology.graphics.native_queue_id ||
@@ -11863,9 +11088,6 @@ void RunGpuScopeStreamCompletionAndParallelIsolation() {
         );
     }
     if (parallel_sibling.source_index != 1 ||
-        parallel_sibling.original_source_index != 1 ||
-        parallel_sibling.source_segment_index != 0 ||
-        parallel_sibling.source_segment_count != 1 ||
         parallel_sibling.queue != EQueueType::Graphics ||
         parallel_sibling.native_queue_id !=
             topology.graphics.native_queue_id ||
@@ -12068,7 +11290,6 @@ void RunTimestampQueryCompletionOwnership() {
     CmdSubmit first_submit = commands.FinishRecording();
     first_submit.Signal(query_done.Get(), 1);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         std::move(first_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -12154,7 +11375,6 @@ void RunTimestampQueryCompletionOwnership() {
         "TimestampQueryReuseReadback"
     );
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         reused_commands.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -12199,7 +11419,6 @@ void RunTimestampQueryCompletionOwnership() {
     CmdSubmit large_query_submit = large_query_commands.FinishRecording();
     large_query_submit.Signal(large_query_done.Get(), 1);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         std::move(large_query_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -12234,7 +11453,6 @@ void RunTimestampQueryCompletionOwnership() {
     CmdSubmit post_growth_submit = post_growth_commands.FinishRecording();
     post_growth_submit.Signal(post_growth_done.Get(), 1);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         std::move(post_growth_submit),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -12410,7 +11628,6 @@ void RunOcclusionQueryCompletionOwnership() {
     CmdSubmit submit = commands.FinishRecording();
     submit.Signal(query_done.Get(), 1);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         std::move(submit),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -12481,7 +11698,6 @@ void RunOcclusionQueryCompletionOwnership() {
         bulk_commands.EndOcclusionQuery(bulk_query);
     }
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         bulk_commands.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -12542,7 +11758,6 @@ void RunOcclusionQueryCompletionOwnership() {
     });
     reused_commands.EndOcclusionQuery(reused_query);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         reused_commands.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -12624,7 +11839,7 @@ void RunPrivateTranslationContracts() {
         if (packet.translation_ranges.empty() || bool(packet.translation_ranges.front().recording) != opted_in ||
             executed.try_acquire())
             throw std::runtime_error("custom translation ignored its opt-in policy");
-        RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         if (executed.try_acquire() == opted_in)
             throw std::runtime_error("custom dispatch executed at the wrong stage");
@@ -12661,7 +11876,7 @@ void RunProfiledRangeWorkers() {
     NativeSubmissionCapture capture;
     ScopedNativeSubmissionObserver observer(capture);
     packet.TickProfiling();
-    RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     for (auto& result : results) {
         if (!result.WaitFor(5s) || result.Status() != QueryStatus::Ready)
@@ -12727,11 +11942,11 @@ void RunOrderedCommandBufferBatch() {
             if (bool(range.recording) != (iteration != 0))
                 throw std::runtime_error("early command buffer not preserved by frontend merge");
         }
-        if (packet.segments.size() != 1 || packet.translation_ranges.size() != (iteration == 2 ? 1 : results.size()) ||
+        if (packet.queue != EQueueType::Graphics || packet.translation_ranges.size() != (iteration == 2 ? 1 : results.size()) ||
             !merged.FinishRecording().translation_ranges.empty()) {
             throw std::runtime_error("recording boundaries crossed submission generations");
         }
-        RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         for (const auto& result : results) {
             if (!result.WaitFor(5s) || result.Status() != QueryStatus::Ready)
@@ -12817,9 +12032,9 @@ void RunTimestampQueryIndependentCompletion(bool cross_queue) {
     CmdSubmit first_submit  = first.FinishRecording();
     CmdSubmit second_submit = second.FinishRecording();
     second_submit.Wait(peer_gate.Get(), 1);
-    Array<RHISubmissionRequest> batch{};
-    batch.emplace_back(EQueueType::Graphics, std::move(first_submit));
-    batch.emplace_back(peer_queue, std::move(second_submit));
+    Array<CmdSubmit> batch{};
+    batch.emplace_back(std::move(first_submit));
+    batch.emplace_back(std::move(second_submit));
     RHIExecutor::Get().Submit(std::move(batch), ERHIExecSubmitFlags::FlushGPU);
 
     const bool            first_completed_independently = first_retired.try_acquire_for(5s);
@@ -12856,253 +12071,6 @@ void RunTimestampQueryIndependentCompletion(bool cross_queue) {
     LOG_INFO("[TESTCASE][PASS] name=TimestampQueryIndependentCompletion cross_queue={} "
              "peer_pending=true local_callback_tiers=verified queue_local_sync=independent",
              cross_queue);
-}
-
-void RunTimestampQueryMultiSegmentSourceRetirement() {
-    auto&            device            = RenderDevice::Get();
-    constexpr uint64 async_queue_scope = 0x50483137514D4958ull;
-
-    std::array<FenceRef, 2> signals{
-        device.CreateFence(),
-        device.CreateFence(),
-    };
-    std::binary_semaphore              first_translated{0};
-    std::binary_semaphore              second_translated{0};
-    std::array<std::atomic<uint32>, 2> phases{};
-    std::atomic<uint32>                callback_errors{0};
-    std::atomic<uint32>                query_callbacks{0};
-    std::array<std::atomic<uint32>, 2> ordinary_callbacks{};
-    std::array<std::atomic<uint32>, 2> success_callbacks{};
-
-    auto signal_succeeded = [&](size_t _index) {
-        auto* fence = static_cast<VulkanTimeline*>(
-            ResourceCast(signals[_index].Get())
-        );
-        return fence != nullptr && signals[_index]->GetValue() >= 1 &&
-               !fence->IsRejected(1) && !fence->IsFailed();
-    };
-    auto advance_phase = [&](size_t _source, uint32 _expected) {
-        if (phases[_source].fetch_add(1, std::memory_order_acq_rel) !=
-            _expected) {
-            callback_errors.fetch_add(
-                1, std::memory_order_relaxed
-            );
-        }
-    };
-
-    CommandList multi_segment(EQueueType::Graphics);
-
-    multi_segment.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    multi_segment.AddCustomCommand(
-        MakeUnique<TranslateProbeCommand>(
-            &first_translated, EQueueType::Graphics
-        ),
-        "Phase17AMixedTierFirstSegment"
-    );
-    multi_segment.AddCustomCommand(
-        MakeUnique<TranslateProbeCommand>(
-            &second_translated, EQueueType::Graphics
-        ),
-        "Phase17AMixedTierSecondSegment"
-    );
-    multi_segment.AddCallback([&] {
-        if (GetCurrentRHIThreadRole() !=
-            ERHIThreadRole::Completion) {
-            callback_errors.fetch_add(
-                1, std::memory_order_relaxed
-            );
-        }
-        advance_phase(0, 0);
-        ordinary_callbacks[0].fetch_add(
-            1, std::memory_order_release
-        );
-    });
-    multi_segment.AddSuccessCallback([&] {
-        advance_phase(0, 1);
-        success_callbacks[0].fetch_add(
-            1, std::memory_order_release
-        );
-    });
-
-    CommandList query_source(EQueueType::Graphics);
-
-    query_source.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-    QueryToken query =
-        query_source.BeginTimestampQuery("Phase17AMixedTierQuery");
-    QueryFuture future = query.GetFuture();
-    query_source.EndTimestampQuery(query);
-    future.Then([&](const QueryResult& _result) {
-        if (GetCurrentRHIThreadRole() !=
-                ERHIThreadRole::Completion ||
-            _result.status != QueryStatus::Ready ||
-            !signal_succeeded(1)) {
-            callback_errors.fetch_add(
-                1, std::memory_order_relaxed
-            );
-        }
-        advance_phase(1, 0);
-        query_callbacks.fetch_add(
-            1, std::memory_order_release
-        );
-    });
-    query_source.AddCallback([&] {
-        if (GetCurrentRHIThreadRole() !=
-                ERHIThreadRole::Completion ||
-            query_callbacks.load(
-                std::memory_order_acquire
-            ) != 1) {
-            callback_errors.fetch_add(
-                1, std::memory_order_relaxed
-            );
-        }
-        advance_phase(1, 1);
-        ordinary_callbacks[1].fetch_add(
-            1, std::memory_order_release
-        );
-    });
-    query_source.AddSuccessCallback([&] {
-        advance_phase(1, 2);
-        success_callbacks[1].fetch_add(
-            1, std::memory_order_release
-        );
-    });
-
-    CmdSubmit multi_submit = multi_segment.FinishRecording();
-    multi_submit.SetTranslateExecutionClass(
-        ERHITranslateExecutionClass::Parallel
-    );
-    multi_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
-    multi_submit.async_queue_scope = async_queue_scope;
-    multi_submit.segments = {
-        RHISubmitSegment{EQueueType::Graphics, 0, 1},
-        RHISubmitSegment{EQueueType::Graphics, 1, 2},
-    };
-    multi_submit.Signal(signals[0].Get(), 1);
-
-    CmdSubmit query_submit = query_source.FinishRecording();
-    query_submit.SetTranslateExecutionClass(
-        ERHITranslateExecutionClass::Parallel
-    );
-    query_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
-    query_submit.async_queue_scope = async_queue_scope;
-    query_submit.Signal(signals[1].Get(), 1);
-
-    SourceSubmissionCapture        source_capture(async_queue_scope);
-    ScopedSourceSubmissionObserver source_observer(source_capture);
-    NativeSubmissionCapture        native_capture{};
-    ScopedNativeSubmissionObserver native_observer(native_capture);
-
-    Array<RHISubmissionRequest> batch{};
-    batch.emplace_back(
-        EQueueType::Graphics, std::move(multi_submit)
-    );
-    batch.emplace_back(
-        EQueueType::Graphics, std::move(query_submit)
-    );
-    RHIExecutor::Get().Submit(
-        std::move(batch), ERHIExecSubmitFlags::FlushGPU
-    );
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-
-    const QueryResult result = future.Get();
-    if (result.status != QueryStatus::Ready ||
-        result.kind != QueryKind::Timestamp ||
-        (phases[0].load(std::memory_order_acquire) != 2 || phases[1].load(std::memory_order_acquire) != 3) ||
-        callback_errors.load(std::memory_order_acquire) != 0 ||
-        query_callbacks.load(std::memory_order_acquire) != 1 ||
-        ordinary_callbacks[0].load(
-            std::memory_order_acquire
-        ) != 1 ||
-        ordinary_callbacks[1].load(
-            std::memory_order_acquire
-        ) != 1 ||
-        success_callbacks[0].load(
-            std::memory_order_acquire
-        ) != 1 ||
-        success_callbacks[1].load(
-            std::memory_order_acquire
-        ) != 1 ||
-        !signal_succeeded(0) ||
-        !signal_succeeded(1) ||
-        !first_translated.try_acquire() ||
-        !second_translated.try_acquire() ||
-        source_capture.Overflowed() ||
-        source_capture.Count() != 3 ||
-        native_capture.Overflowed() ||
-        native_capture.Count() != 3) {
-        throw std::runtime_error(
-            "mixed multi-segment timestamp batch violated callback tiers"
-        );
-    }
-
-    constexpr std::array expected_segment_indices{
-        uint32{0}, uint32{1}, uint32{0}
-    };
-    constexpr std::array expected_segment_counts{
-        uint32{2}, uint32{2}, uint32{1}
-    };
-    constexpr std::array expected_original_sources{
-        uint32{0}, uint32{0}, uint32{1}
-    };
-    const uint64 batch_sequence =
-        source_capture.Event(0).batch_sequence;
-    for (size_t index = 0; index < 3; ++index) {
-        const VulkanSourceSubmissionEvent& source_event =
-            source_capture.Event(index);
-        if (batch_sequence == 0 ||
-            source_event.batch_sequence != batch_sequence ||
-            source_event.source_index != index ||
-            source_event.original_source_index !=
-                expected_original_sources[index] ||
-            source_event.source_segment_index !=
-                expected_segment_indices[index] ||
-            source_event.source_segment_count !=
-                expected_segment_counts[index] ||
-            source_event.queue != EQueueType::Graphics ||
-            source_event.async_queue_scope != async_queue_scope ||
-            native_capture.Event(index).queue !=
-                EQueueType::Graphics ||
-            native_capture.Event(index).thread_role !=
-                ERHIThreadRole::Submission ||
-            !native_capture.Event(index).outcome.Succeeded()) {
-            throw std::runtime_error(
-                "mixed timestamp batch lost materialized source identity"
-            );
-        }
-    }
-
-    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-    if ((phases[0].load(std::memory_order_acquire) != 2 || phases[1].load(std::memory_order_acquire) != 3) ||
-        query_callbacks.load(std::memory_order_acquire) != 1 ||
-        ordinary_callbacks[0].load(
-            std::memory_order_acquire
-        ) != 1 ||
-        ordinary_callbacks[1].load(
-            std::memory_order_acquire
-        ) != 1 ||
-        success_callbacks[0].load(
-            std::memory_order_acquire
-        ) != 1 ||
-        success_callbacks[1].load(
-            std::memory_order_acquire
-        ) != 1) {
-        throw std::runtime_error(
-            "a second Sync replayed mixed topology callbacks"
-        );
-    }
-
-    LOG_INFO(
-        "[TESTCASE][PASS] "
-        "name=TimestampQueryMultiSegmentSourceRetirement "
-        "original_sources=2 executable_sources=3 "
-        "source0_segments=2 source1_query=true "
-        "order=per_source "
-        "owner=Completion callbacks=exactly_once replay=0"
-    );
 }
 
 void RunTimestampQueryCopyOnlyPayloadArrival() {
@@ -13145,7 +12113,7 @@ void RunTimestampQueryCopyOnlyPayloadArrival() {
     copy_submit.callbacks.clear();
     copy_submit.success_callbacks.clear();
     copy_submit.cached_args.clear();
-    copy_submit.segments.clear();
+    copy_submit.queue = EQueueType::Copy;
     copy_submit.wait_events.clear();
     copy_submit.signal_events.clear();
     copy_submit.SetTranslateExecutionClass(
@@ -13240,7 +12208,6 @@ void RunTimestampQueryCopyOnlyPayloadArrival() {
         }
     );
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         completion_only_copy.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -13260,11 +12227,9 @@ void RunTimestampQueryCopyOnlyPayloadArrival() {
     NativeSubmissionCapture        native_capture{};
     ScopedNativeSubmissionObserver native_observer(native_capture);
 
-    Array<RHISubmissionRequest> batch{};
-    batch.emplace_back(
-        EQueueType::Graphics, std::move(graphics_submit)
-    );
-    batch.emplace_back(EQueueType::Copy, std::move(copy_submit));
+    Array<CmdSubmit> batch{};
+    batch.emplace_back(std::move(graphics_submit));
+    batch.emplace_back(std::move(copy_submit));
     RHIExecutor::Get().Submit(
         std::move(batch), ERHIExecSubmitFlags::FlushGPU
     );
@@ -13537,7 +12502,6 @@ void RunCopyTimestampQueryCapabilityAndIsolation() {
         }
         submit.Signal(done.Get(), 1);
         RHIExecutor::Get().Submit(
-            EQueueType::Copy,
             std::move(submit),
             ERHIExecSubmitFlags::FlushGPU
         );
@@ -13804,13 +12768,9 @@ void RunTimestampQueryPreparationRejection() {
         ScopedScriptedQueryPreparationOverride scripted_override(
             scripted_capture
         );
-        Array<RHISubmissionRequest> rejected_batch{};
-        rejected_batch.emplace_back(
-            EQueueType::Graphics, std::move(rejected_submit)
-        );
-        rejected_batch.emplace_back(
-            EQueueType::Graphics, std::move(sibling_submit)
-        );
+        Array<CmdSubmit> rejected_batch{};
+        rejected_batch.emplace_back(std::move(rejected_submit));
+        rejected_batch.emplace_back(std::move(sibling_submit));
         RHIExecutor::Get().Submit(
             std::move(rejected_batch),
             ERHIExecSubmitFlags::FlushGPU
@@ -13873,10 +12833,8 @@ void RunTimestampQueryPreparationRejection() {
     );
     recovered_submit.async_queue_scope = async_queue_scope;
     recovered_submit.Signal(recovered_done.Get(), 1);
-    Array<RHISubmissionRequest> recovered_batch{};
-    recovered_batch.emplace_back(
-        EQueueType::Graphics, std::move(recovered_submit)
-    );
+    Array<CmdSubmit> recovered_batch{};
+    recovered_batch.emplace_back(std::move(recovered_submit));
     RHIExecutor::Get().Submit(
         std::move(recovered_batch), ERHIExecSubmitFlags::FlushGPU
     );
@@ -13951,7 +12909,7 @@ void RunTimestampQueryPreflightRejection() {
     });
 
     QueryToken query = commands.BeginTimestampQuery(
-        "Phase17ARejectedMultiSegmentTimestamp"
+        "RejectedBatchTimestamp"
     );
     future = query.GetFuture();
     future.Then([&](const QueryResult& _result) {
@@ -13976,12 +12934,9 @@ void RunTimestampQueryPreflightRejection() {
     submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
     submit.async_queue_scope = async_queue_scope;
-    submit.segments = {
-        RHISubmitSegment{EQueueType::Graphics, 0, 1},
-        RHISubmitSegment{EQueueType::Graphics, 1, 2},
-    };
+    submit.cmds.emplace_back(nullptr);
 
-    // The sibling is valid in isolation. The malformed multi-segment query in
+    // The sibling is valid in isolation. The malformed command in
     // source zero rejects the whole native-runtime batch, so both query states
     // must be published before either source is allowed to notify callbacks.
     CommandList sibling_commands(EQueueType::Graphics);
@@ -14015,12 +12970,9 @@ void RunTimestampQueryPreflightRejection() {
         success_callbacks[1].fetch_add(1, std::memory_order_relaxed);
     });
 
-    Array<RHISubmissionRequest> rejected_batch{};
-    rejected_batch.emplace_back(EQueueType::Graphics, std::move(submit));
-    rejected_batch.emplace_back(
-        EQueueType::Graphics,
-        sibling_commands.FinishRecording()
-    );
+    Array<CmdSubmit> rejected_batch{};
+    rejected_batch.emplace_back(std::move(submit));
+    rejected_batch.emplace_back(sibling_commands.FinishRecording());
     NativeSubmissionCapture        native_capture{};
     ScopedNativeSubmissionObserver native_observer(native_capture);
     RHIExecutor::Get().Submit(
@@ -14065,7 +13017,7 @@ void RunTimestampQueryPreflightRejection() {
 
     LOG_INFO(
         "[TESTCASE][PASS] name=TimestampQueryPreflightRejection "
-        "reason=multi-segment-query sources=2 status=Error owner=Completion "
+        "reason=invalid-command sources=2 status=Error owner=Completion "
         "batch_terminal_before_notify=true bounded_cross_future_wait=true "
         "ordinary_callback=exactly_once query_callback=exactly_once "
         "success_callback=0 native_submit=0 replay=0"
@@ -14236,9 +13188,9 @@ void RunTimestampQueryMidBatchTranslateFailure() {
 
     NativeSubmissionCapture        native_capture{};
     ScopedNativeSubmissionObserver native_observer(native_capture);
-    Array<RHISubmissionRequest>    batch{};
-    batch.emplace_back(EQueueType::Graphics, std::move(prefix_submit));
-    batch.emplace_back(EQueueType::Graphics, std::move(suffix_submit));
+    Array<CmdSubmit>    batch{};
+    batch.emplace_back(std::move(prefix_submit));
+    batch.emplace_back(std::move(suffix_submit));
     RHIExecutor::Get().Submit(
         std::move(batch), ERHIExecSubmitFlags::FlushGPU
     );
@@ -14528,13 +13480,9 @@ void RunTimestampQuerySerialRecordFailure() {
     sibling_submit.async_queue_scope = async_queue_scope;
     sibling_submit.Signal(sibling_done.Get(), 1);
 
-    Array<RHISubmissionRequest> batch{};
-    batch.emplace_back(
-        EQueueType::Graphics, std::move(failing_submit)
-    );
-    batch.emplace_back(
-        EQueueType::Graphics, std::move(sibling_submit)
-    );
+    Array<CmdSubmit> batch{};
+    batch.emplace_back(std::move(failing_submit));
+    batch.emplace_back(std::move(sibling_submit));
     RHIExecutor::Get().Submit(
         std::move(batch), ERHIExecSubmitFlags::FlushGPU
     );
@@ -14739,7 +13687,6 @@ void RunMultiviewCubeAttachmentDraw(ShaderManager& shader_manager) {
         }
     }
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
         draw_commands.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -14815,7 +13762,7 @@ void RunDepthTextureCopy() {
     CopyTestTransfer(commands, destination->GetView(), buffer->GetView(), "DepthToBuffer");
     ReadbackFuture future = ReadbackTestTransfer(commands, buffer->GetView(), "DepthCopyReadback");
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics, commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
+        commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
     );
     const auto values = future.Get().CopyAs<uint32>();
     if (!values || values->size() != expected.size() ||
@@ -14843,7 +13790,7 @@ void RunUndersizedTextureUploadRejection() {
     TransitionTestTexture(commands, texture->GetView(),
                           ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC);
     ReadbackFuture future = ReadbackTestTransfer(commands, texture->GetView(), "RejectedTextureUploadReadback");
-    RHIExecutor::Get().Submit(EQueueType::Copy, commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     if (future.Get().status != ReadbackStatus::Error) {
         throw std::runtime_error("undersized texture upload was accepted");
     }
@@ -15028,7 +13975,6 @@ void RunOwningReadbackFuture() {
         "OwningReadbackTextureLayerCopy"
     );
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         layer_copy_commands.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -15049,7 +13995,6 @@ void RunOwningReadbackFuture() {
         );
     }
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         layer_copy_readback_commands.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -15087,7 +14032,6 @@ void RunOwningReadbackFuture() {
         "OwningReadbackSiblingCopy"
     );
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         sibling_commands.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -15108,7 +14052,6 @@ void RunOwningReadbackFuture() {
         );
     }
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         sibling_readback_commands.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -15181,7 +14124,6 @@ void RunOwningReadbackFuture() {
     });
 
     RHIExecutor::Get().Submit(
-        EQueueType::Copy,
         commands.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
@@ -15266,8 +14208,6 @@ int main(int argc, const char** argv) {
         const bool parallel = HasArgument(argc, argv, "--parallel");
         const bool inject_translate_failure =
             HasArgument(argc, argv, "--inject-translate-failure");
-        const bool inject_multi_segment_translate_failure =
-            HasArgument(argc, argv, "--inject-multi-segment-translate-failure");
         const bool pipeline_window1 =
             HasArgument(argc, argv, "--pipeline-window1");
         const bool pipeline_window2 =
@@ -15428,7 +14368,6 @@ int main(int argc, const char** argv) {
         if (timestamp_query_success_batch_mode) {
             RunTimestampQueryIndependentCompletion(false);
             RunTimestampQueryIndependentCompletion(true);
-            RunTimestampQueryMultiSegmentSourceRetirement();
             RunTimestampQueryCopyOnlyPayloadArrival();
             RunCopyTimestampQueryCapabilityAndIsolation();
             RenderDevice::Dispose();
@@ -15457,7 +14396,6 @@ int main(int argc, const char** argv) {
             RunTimestampQueryCompletionOwnership();
             RunTimestampQueryIndependentCompletion(false);
             RunTimestampQueryIndependentCompletion(true);
-            RunTimestampQueryMultiSegmentSourceRetirement();
             RunTimestampQueryCopyOnlyPayloadArrival();
             RunCopyTimestampQueryCapabilityAndIsolation();
             RunTimestampQueryPreparationRejection();
@@ -15526,7 +14464,6 @@ int main(int argc, const char** argv) {
         }
 
         RunTimelineGpuProgressContract();
-        RunMultiSegmentCompletionAggregateCpuProbe();
 
         if (inject_translate_failure) {
             RunParallelTranslateFailureRetirement();
@@ -15536,15 +14473,6 @@ int main(int argc, const char** argv) {
             task_system_initialized = false;
             return 0;
         }
-        if (inject_multi_segment_translate_failure) {
-            RunMultiSegmentPrefixSubmitSuffixTranslateFailure();
-            RenderDevice::Dispose();
-            render_device_initialized = false;
-            TaskSystem::ShutDown();
-            task_system_initialized = false;
-            return 0;
-        }
-
         RunOrderedCommandBufferBatch();
         if (parallel) RunProfiledRangeWorkers();
         RunPrivateTranslationContracts();
@@ -15565,9 +14493,6 @@ int main(int argc, const char** argv) {
         RunCrossQueueTopologyBatch();
         RunDirectCopyExecuteRejected();
         RunAsyncQueueParallelTranslateSmoke();
-        RunMultiSegmentSourceExecution();
-        RunMultiSegmentCopyRoundTrip();
-        RunMultiSegmentRecoverableRejection();
         RunParallelTranslateRecoverableRejection();
         RunRuntimeRejectCompletionOwnership();
         PrimeGlobalTransientPoolForDispose();

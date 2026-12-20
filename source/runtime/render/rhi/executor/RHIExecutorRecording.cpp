@@ -128,8 +128,8 @@ void ValidateRecordedSources(const Array<RHIRecordingSource>& sources) {
 // An engaged result, including an empty array, continues to submission. nullopt
 // means rejection has been handled and callers must not repeat cleanup; it does
 // not guarantee that every producer has stopped.
-std::optional<Array<RHISubmissionRequest>> MaterializeRecordingSources(RecordingSourcePayload& payload) {
-    Array<RHISubmissionRequest> submits{};
+std::optional<Array<CmdSubmit>> MaterializeRecordingSources(RecordingSourcePayload& payload) {
+    Array<CmdSubmit> submits{};
     Array<size_t>               materialized_source_indices{};
     Array<size_t>               metadata_signal_transfer_prefixes{};
     try {
@@ -154,23 +154,22 @@ std::optional<Array<RHISubmissionRequest>> MaterializeRecordingSources(Recording
         for (size_t source_index = 0; source_index < payload.sources.size();
              ++source_index) {
             RHIRecordingSource& source = payload.sources[source_index];
-            const EQueueType    queue  = source.command_list->GetQueueType();
             const bool          metadata_queue_work =
                 !source.submit_metadata.wait_fences.empty() ||
                 !source.submit_metadata.signal_fences.empty();
             if (source.command_list->IsEmpty() && !metadata_queue_work) {
                 continue;
             }
-            submits.emplace_back(queue, source.command_list->FinishRecording());
+            submits.emplace_back(source.command_list->FinishRecording());
             materialized_source_indices.emplace_back(source_index);
         }
 
         for (size_t submit_index = 0; submit_index < submits.size(); ++submit_index) {
             RHIRecordingSource& source =
                 payload.sources[materialized_source_indices[submit_index]];
-            ApplyRecordingExecutionMetadata(submits[submit_index].submit, source.submit_metadata);
+            ApplyRecordingExecutionMetadata(submits[submit_index], source.submit_metadata);
             AppendRecordingFenceEvents(
-                submits[submit_index].submit,
+                submits[submit_index],
                 source.submit_metadata,
                 metadata_signal_transfer_prefixes[materialized_source_indices[submit_index]]
             );
@@ -196,7 +195,7 @@ std::optional<Array<RHISubmissionRequest>> MaterializeRecordingSources(Recording
 // An engaged result, including an empty array, continues to submission. nullopt
 // means rejection/cancellation has been handled and callers must not repeat
 // cleanup; producers may still own sources that could not be drained.
-std::optional<Array<RHISubmissionRequest>> PrepareRecordingSubmissionRequests(
+std::optional<Array<CmdSubmit>> PrepareRecordingSubmissionRequests(
     RecordingSourcePayload& payload,
     ERHIExecutorWorkAction  action
 ) {
@@ -218,7 +217,7 @@ std::optional<Array<RHISubmissionRequest>> PrepareRecordingSubmissionRequests(
 // Owns the existing direct-submit scratch arrays until sealing succeeds or
 // the complete group is rejected. No work is published during preparation.
 struct DirectSubmissionPreparation {
-    Array<RHISubmissionRequest>          submits{};
+    Array<CmdSubmit>          submits{};
     Array<GpuCompletionCancellationView> completion_cancellations{};
     Array<QueryCancellationView>         query_cancellations{};
     Array<CommandList::RecordingRejectionPreparation>
@@ -254,8 +253,7 @@ struct DirectSubmissionPreparation {
             InvokeDirectCommandListMaterializationOverrideForTesting(
                 source_index
             );
-            const EQueueType queue = command_list.GetQueueType();
-            submits.emplace_back(queue, command_list.FinishRecording());
+            submits.emplace_back(command_list.FinishRecording());
             materialized_source_indices.emplace_back(source_index);
         }
     }
@@ -400,7 +398,7 @@ void RHIExecutor::SubmitRecording(
     }
 
     if (sources.empty()) {
-        Array<RHISubmissionRequest> submits{};
+        Array<CmdSubmit> submits{};
         Submit(std::move(submits), flags, nullptr);
         return;
     }

@@ -81,11 +81,12 @@ struct RHITranslationRange {
 };
 
 struct CmdSubmit {
-    // Recorded commands, resource lifetime, cached arguments, and split segments.
+    // The recording target is fixed when the command list is sealed. A batch
+    // may span queues; ranges within this payload only partition CPU translation.
+    EQueueType queue{EQueueType::Ignore};
     std::shared_ptr<const RHICommandLifetime> lifetime;
     Array<UniquePtr<Command>>                 cmds;
     TCachedArgArray                           cached_args;
-    Array<RHISubmitSegment>                   segments;
     Array<RHITranslationRange>                translation_ranges;
 
     // Completion callbacks, GPU completion tokens, and query tokens.

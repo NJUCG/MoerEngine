@@ -36,7 +36,7 @@ std::span<Moer::byte> Bytes(T& value) {
     return {reinterpret_cast<Moer::byte*>(value.data()), value.size() * sizeof(value[0])};
 }
 void Submit(CommandList& list, EQueueType type = EQueueType::Graphics) {
-    RHIExecutor::Get().Submit(type, list.FinishRecording());
+    RHIExecutor::Get().Submit(list.FinishRecording());
     RHIExecutor::Get().Sync();
 }
 ReadbackResult Result(ReadbackFuture future) {

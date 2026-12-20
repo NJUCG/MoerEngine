@@ -558,13 +558,8 @@ void CompletionOnlySubmitIsExecutableWork() {
     Expect(
         submit.cmds.empty() &&
             submit.gpu_completion_tokens.size() == 1 &&
-            submit.segments.size() == 1,
+            submit.HasWork(),
         "completion-only submit lost its executable boundary"
-    );
-    Expect(
-        submit.segments.front().begin == 0 &&
-            submit.segments.front().end == 0,
-        "completion-only submit emitted a non-empty command range"
     );
     submit.RejectPendingGpuCompletions("test cleanup");
     Expect(
