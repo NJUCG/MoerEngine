@@ -3,7 +3,9 @@
 #include "profile/ProfileScope.h"
 #include "taskgraph/TaskGraph.h"
 
+#include <chrono>
 #include <latch>
+#include <mutex>
 
 namespace Moer::Render {
 
@@ -458,45 +460,121 @@ void RecordIndependentRanges(size_t begin, size_t end, const Record& record) {
 
 } // namespace
 
+// Producer tasks borrow one context exclusively. A returned context can append
+// another buffer immediately, but the storage remains owned by this submission.
+class VulkanTranslationBatch final : public RHITranslationBatch,
+                                     public std::enable_shared_from_this<VulkanTranslationBatch> {
+public:
+    explicit VulkanTranslationBatch(VulkanDevice& device) : device(device) {}
+
+    std::unique_ptr<RHIRecordedCommands> TryTranslate(
+        std::span<const UniquePtr<Command>> commands,
+        const TCachedArgArray&              arguments,
+        std::span<RHIPassRecordingSample>   samples
+    ) override;
+
+    void HandOff(VulkanRecordingBatch& batch) {
+        std::lock_guard lock(mutex);
+        if (sealed || available.size() != contexts.size()) {
+            throw std::logic_error("translation batch must be joined and submitted exactly once");
+        }
+        sealed = true;
+        available.clear();
+        if (batch.contexts.empty()) {
+            batch.contexts = std::move(contexts);
+        } else {
+            for (auto& context : contexts) batch.contexts.emplace_back(std::move(context));
+            contexts.clear();
+        }
+    }
+
+private:
+    VulkanCommandContext& Acquire() {
+        {
+            std::lock_guard lock(mutex);
+            if (sealed) throw std::logic_error("translation batch already submitted");
+            if (!available.empty()) {
+                auto* context = available.back();
+                available.pop_back();
+                return *context;
+            }
+        }
+        // Driver allocation need not hold up a worker returning its context.
+        auto context = device.GetCommandRecorder(EQueueType::Graphics).AcquireContext();
+        std::lock_guard lock(mutex);
+        if (sealed) throw std::logic_error("translation batch already submitted");
+        return *contexts.emplace_back(std::move(context));
+    }
+
+    VulkanDevice& device;
+    std::mutex mutex;
+    Array<UniquePtr<VulkanCommandContext>> contexts;
+    Array<VulkanCommandContext*> available;
+    bool sealed = false;
+};
+
+std::shared_ptr<RHITranslationBatch> VulkanDevice::CreateGraphicsTranslationBatch() {
+    return std::make_shared<VulkanTranslationBatch>(*this);
+}
+
 // An unpublished range has no queue timeline or externally visible side effects.
 // If another producer fails, regular CommandList destruction abandons this CB.
 struct VulkanRecordedCommands final : RHIRecordedCommands {
     explicit VulkanRecordedCommands(VulkanDevice& owner) : device(owner) {}
     ~VulkanRecordedCommands() override {
-        context.reset();
         if (lease) device.GetGlobalDescriptorHeap().RecycleDescriptorBufferLease(std::move(lease));
     }
     VulkanDevice&                     device;
-    UniquePtr<VulkanCommandContext>    context;
+    std::shared_ptr<VulkanTranslationBatch> batch;
     VulkanCommandList*                 list = nullptr;
     VulkanDescriptorBufferLease       lease;
 };
 
-std::unique_ptr<RHIRecordedCommands> VulkanDevice::TryTranslateGraphicsRange(
-    std::span<const UniquePtr<Command>> commands, const TCachedArgArray& arguments
+std::unique_ptr<RHIRecordedCommands> VulkanTranslationBatch::TryTranslate(
+    std::span<const UniquePtr<Command>> commands,
+    const TCachedArgArray&              arguments,
+    std::span<RHIPassRecordingSample>   samples
 ) {
-    if (IsFaulted() || commands.empty() || !CanRecordIndependently(commands, true)) return {};
+    if (device.IsFaulted() || commands.empty() || !CanRecordIndependently(commands, true)) return {};
     MOER_PROFILE_SCOPE("Vulkan.TranslateReadyRange");
     // Local validation protects argument lookup. The final submission still
     // validates the concatenated resource program and commits it only on success.
     (void)VulkanResourceStateValidator::Compile(commands, arguments);
-    const auto queries = ValidateRecordingRequest(*this, commands, EQueueType::Graphics);
-    auto result = std::make_unique<VulkanRecordedCommands>(*this);
-    if (GetDescriptorMode() == VulkanDescriptorMode::Heap)
-        result->lease = GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
-    auto descriptors = PrepareDescriptorRecordingPlan(*this, commands, result->lease);
+    const auto queries = ValidateRecordingRequest(device, commands, EQueueType::Graphics);
+    auto result = std::make_unique<VulkanRecordedCommands>(device);
+    result->batch = shared_from_this();
+    if (device.GetDescriptorMode() == VulkanDescriptorMode::Heap)
+        result->lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
+    auto descriptors = PrepareDescriptorRecordingPlan(device, commands, result->lease);
     if (!descriptors) return {}; // Normal submission preflight handles capacity failure.
 
-    result->context = GetCommandRecorder(EQueueType::Graphics).AcquireContext();
-    auto& context = *result->context;
+    auto& context = Acquire();
     auto& native = context.AcquireCommandList();
     result->list = &native;
     native.Queries().EnsureQueryCapacity(queries.timestamps, queries.occlusions);
     native.SetDescriptorRecordingPlan(std::move(descriptors));
     if (native.Begin() != VK_SUCCESS) throw std::runtime_error("early command buffer begin failed");
-    VulkanCommandVisitor visitor(*this, context, native, arguments);
-    RecordCompiledCommands(*this, context, commands, visitor, EQueueType::Graphics);
+    VulkanCommandVisitor visitor(device, context, native, arguments);
+    size_t first = 0;
+    for (auto& sample : samples) {
+        if (sample.command_end < first || sample.command_end > commands.size())
+            throw std::logic_error("invalid per-pass recording interval");
+        const auto start = std::chrono::steady_clock::now();
+        RecordCompiledCommands(
+            device, context, commands.subspan(first, sample.command_end - first), visitor, EQueueType::Graphics
+        );
+        sample.translation_us = std::chrono::duration<double, std::micro>(
+            std::chrono::steady_clock::now() - start
+        ).count();
+        first = sample.command_end;
+    }
+    if (first < commands.size())
+        RecordCompiledCommands(device, context, commands.subspan(first), visitor, EQueueType::Graphics);
     if (native.End() != VK_SUCCESS) throw std::runtime_error("early command buffer end failed");
+    {
+        std::lock_guard lock(mutex);
+        available.push_back(&context);
+    }
     return result;
 }
 
@@ -539,12 +617,6 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
                 // Prefix, control passes and UI can surround the parallel ranges.
                 if (cursor < range.begin) append(cursor, range.begin);
                 append(range.begin, range.end, true);
-                // A standalone first/last range may need the queue-wide profiler
-                // prologue or epilogue after its final position becomes known.
-                if ((range.begin == 0 && pending.submit.BeginsProfilingFrame()) ||
-                    (range.end == commands.size() && pending.submit.EndsProfilingFrame())) {
-                    range.recording.reset();
-                }
                 if (range.recording) {
                     ranges.back().prepared = static_cast<VulkanRecordedCommands*>(range.recording.get());
                     ranges.back().parallel = false;
@@ -553,6 +625,12 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
             }
         }
         if (cursor < commands.size() || ranges.empty()) append(cursor, commands.size());
+        // Profile in an existing serial prefix/suffix when possible. Only add a
+        // control buffer if the edge is an independent business range.
+        if (pending.submit.BeginsProfilingFrame() && (ranges.front().prepared || ranges.front().parallel))
+            ranges.insert(ranges.begin(), RecordingRange{});
+        if (pending.submit.EndsProfilingFrame() && (ranges.back().prepared || ranges.back().parallel))
+            ranges.emplace_back();
         if (!SupportsCompiledCommands(pending.submit, queue_type)) {
             throw VulkanCommandRecordingFailure{
                 "compiled submission contains an unsupported command or inferred barrier", VK_ERROR_FEATURE_NOT_PRESENT
@@ -574,7 +652,7 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
         VulkanDescriptorBufferLease lease;
         pending.descriptor_leases.reserve(ranges.size());
         for (auto& range : ranges) {
-            if (range.prepared) continue;
+            if (range.prepared || range.commands.empty()) continue;
             if (!lease && device.GetDescriptorMode() == VulkanDescriptorMode::Heap) {
                 lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
                 pending.descriptor_leases.push_back(lease);
@@ -662,15 +740,18 @@ void VulkanCommandRecorder::PrepareRecordingBatch(
 ) {
     auto& batch = pending.recordings;
     batch.lists.reserve(ranges.size());
+    Array<VulkanTranslationBatch*> adopted;
     for (auto& range : ranges) {
         if (!range.prepared) continue;
         auto& early = *range.prepared;
         if (early.lease) pending.descriptor_leases.push_back(std::move(early.lease));
-        batch.contexts.emplace_back(std::move(early.context));
+        auto* producer_batch = early.batch.get();
+        if (std::find(adopted.begin(), adopted.end(), producer_batch) == adopted.end()) {
+            producer_batch->HandOff(batch);
+            adopted.push_back(producer_batch);
+        }
     }
 
-    if (pending.submit.BeginsProfilingFrame()) ranges.front().parallel = false;
-    if (pending.submit.EndsProfilingFrame()) ranges.back().parallel = false;
     const size_t width = TaskGraph::IsInitialized() ?
         std::max<size_t>(1, TaskGraph::GetInterface().GetWorkerThreadCount()) : 1;
     for (size_t begin = 0; begin < ranges.size();) {
@@ -761,8 +842,9 @@ double VulkanCommandRecorder::RecordPreparedCommands(
     });
     if (ready) {
         static std::once_flag logged;
-        std::call_once(logged, [=] {
-            LOG_INFO("[Vulkan][RecordingRanges] adopted {} buffers from frontend workers", ready);
+        std::call_once(logged, [&] {
+            LOG_INFO("[Vulkan][RecordingRanges] adopted {} buffers from frontend workers, buffers={} contexts={}",
+                     ready, pending.recordings.lists.size(), pending.recordings.contexts.size());
         });
     }
 

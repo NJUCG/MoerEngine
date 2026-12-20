@@ -467,7 +467,11 @@ CmdSubmit CommandList::Submit() {
     return std::move(submit);
 }
 
-void CommandList::FinishTranslationRange(bool translate_early) {
+std::shared_ptr<RHITranslationBatch> CommandList::CreateTranslationBatch() {
+    return RenderDevice::IsInitialized() ? RenderDevice::Get().GetImpl()->CreateGraphicsTranslationBatch() : nullptr;
+}
+
+void CommandList::FinishTranslationRange(RHITranslationBatch* batch, std::span<RHIPassRecordingSample> samples) {
     if (commands.empty() || !translation_ranges.empty() || !scope_stack.empty() ||
         current_barriers || HasOpenQueries() || queue_type != EQueueType::Graphics ||
         resource_state_ownership != ERHIResourceStateOwnership::Compiled ||
@@ -475,10 +479,9 @@ void CommandList::FinishTranslationRange(bool translate_early) {
         return;
     }
     translation_ranges.push_back({0, commands.size()});
-    if (translate_early && RenderDevice::IsInitialized()) {
+    if (batch) {
         RHIThreadRoleScope translate(ERHIThreadRole::Translate);
-        translation_ranges.back().recording =
-            RenderDevice::Get().GetImpl()->TryTranslateGraphicsRange(commands, cached_args);
+        translation_ranges.back().recording = batch->TryTranslate(commands, cached_args, samples);
     }
 }
 

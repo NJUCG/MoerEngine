@@ -955,7 +955,11 @@ public:
      * publishes it to RHI.
      */
     RENDER_API void AppendRecorded(CommandList&& source);
-    RENDER_API void FinishTranslationRange(bool translate_early = false);
+    static RENDER_API std::shared_ptr<RHITranslationBatch> CreateTranslationBatch();
+    size_t GetRecordedCommandCount() const noexcept { return commands.size(); }
+    RENDER_API void FinishTranslationRange(
+        RHITranslationBatch* batch = nullptr, std::span<RHIPassRecordingSample> samples = {}
+    );
 
     // CommandList must remain at a stable address for the lifetime of the
     // returned lease.

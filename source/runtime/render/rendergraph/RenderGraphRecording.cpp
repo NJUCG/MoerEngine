@@ -245,7 +245,10 @@ public:
         if (!AppendFrontendStreamsInCompiledOrder()) return false;
         if (recording_profile) {
             for (const auto& unit : graph.compiled_plan.frontend_record_units) {
-                recording_profile->Observe(graph.passes[unit.pass.pass_id].name, samples[unit.source_index]);
+                const auto& sample = samples[unit.source_index];
+                recording_profile->Observe(
+                    graph.passes[unit.pass.pass_id].name, sample.frontend_us + sample.translation_us
+                );
             }
             recording_profile->FinishFrame();
         }
@@ -512,17 +515,18 @@ private:
                 // Each producer writes a disjoint span, even when the dispatch
                 // has coalesced to a single job running on the caller.
                 if (recording_profile) {
-                    samples[job.range.first_unit + offset] =
+                    auto& sample = samples[job.range.first_unit + offset];
+                    sample.command_end = commands.GetRecordedCommandCount();
+                    sample.frontend_us =
                         std::chrono::duration<double, std::micro>(Clock::now() - start).count();
                 }
             }
             if (worker) {
-                // Only self-contained interior ranges can run ahead of the compiler's
-                // ordered handoff. Leave frame-level profiling at both ends to RHI.
-                const auto& range = job.range;
-                const bool interior = range.first_unit != 0 && range.first_unit + range.unit_count <
-                    graph.compiled_plan.frontend_record_units.size();
-                commands.FinishTranslationRange(interior);
+                std::span<RHIPassRecordingSample> timings;
+                if (recording_profile) {
+                    timings = std::span(samples).subspan(job.range.first_unit, job.range.unit_count);
+                }
+                commands.FinishTranslationRange(translation_batch.get(), timings);
             }
             return {};
         } catch (const std::exception& exception) {
@@ -553,6 +557,7 @@ private:
             return true;
         }
 
+        if (!translation_batch) translation_batch = CommandList::CreateTranslationBatch();
         auto completion = std::make_shared<FrontendGroupCompletion>(jobs.size());
         GraphEventArray record_task_events{};
         record_task_events.reserve(jobs.size());
@@ -626,7 +631,9 @@ private:
     const GpuProfilingOptions& gpu_profiling;
     RenderGraphTransientAllocator* transient_allocator = nullptr;
     RenderGraphRecordingProfile* recording_profile = nullptr;
-    std::vector<double> estimates, samples;
+    std::vector<double> estimates;
+    std::vector<RHIPassRecordingSample> samples;
+    std::shared_ptr<RHITranslationBatch> translation_batch;
     Array<SharedPtr<CommandList>> frontend_streams{};
     RenderGraphLowering::LoweredPlan lowered{};
     std::vector<std::vector<BarrierCreateInfo>> before{}, after{};

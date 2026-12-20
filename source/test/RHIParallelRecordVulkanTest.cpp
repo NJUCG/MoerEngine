@@ -10,6 +10,7 @@
 #include "renderer/raytracing/RaytracingExportSubmission.h"
 #include "renderer/raytracing/AntiAliasPass.h"
 #include "rendergraph/RenderGraph.h"
+#include "rendergraph/RenderGraphRecordingProfile.h"
 #include "rendergraph/RenderGraphLowering.h"
 #include "rendergraph/RenderGraphPassParameters.h"
 #include "rhi/RHI.h"
@@ -1790,7 +1791,7 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
     consume.CopyFrom(source_range, destination_range, "CompiledPartialCopy");
     consume.Barriers(std::array{BarrierCreateInfo::Transition(destination_range, write, read)}, queue, queue);
     if (merged) {
-        consume.FinishTranslationRange(true);
+        consume.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
         upload.AppendRecorded(std::move(consume));
     }
     auto& output = merged ? upload : consume;
@@ -12571,6 +12572,48 @@ void RunOcclusionQueryCompletionOwnership() {
     );
 }
 
+void RunProfiledRangeWorkers() {
+    using namespace std::chrono_literals;
+    RenderGraph graph("ProfiledRangeWorkers");
+    RenderGraphRecordingProfile profile;
+    std::array<QueryFuture, 2> results{};
+    for (uint32 i = 0; i < results.size(); ++i) {
+        const auto name = std::string("Measured") + std::to_string(i);
+        // Two unit-weight passes fit into one cold job. History must split them.
+        profile.EstimateUs(name, 1);
+        profile.Observe(name, 300.0);
+        graph.AddRecordPass(name,
+            [](RenderGraph::PassBuilder& pass) { pass.SideEffect(); },
+            [&, i](CommandList& list) {
+                const auto query = list.BeginTimestampQuery("WorkerQuery");
+                results[i] = query.GetFuture();
+                list.EndTimestampQuery(query);
+            }, RenderGraph::PassRecordPolicy::ParallelAllowed);
+    }
+    CommandList merged(EQueueType::Graphics);
+    merged.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+    if (!graph.Compile() || !graph.RecordAndMergeFrontendCommands(merged, true, {}, nullptr, &profile))
+        throw std::runtime_error("profiled graph failed: " + graph.GetCompileError());
+    auto packet = merged.Submit();
+    if (packet.translation_ranges.size() != 2 || !packet.translation_ranges.front().recording ||
+        !packet.translation_ranges.back().recording)
+        throw std::runtime_error("expected both edge ranges to translate on their producers");
+    NativeSubmissionCapture capture;
+    ScopedNativeSubmissionObserver observer(capture);
+    packet.TickProfiling();
+    RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
+    for (auto& result : results) {
+        if (!result.WaitFor(5s) || result.Status() != QueryStatus::Ready)
+            throw std::runtime_error("worker query was lost during profiling handoff");
+    }
+    if (capture.Count() != 1 || capture.Event(0).command_buffer_count != 4 ||
+        capture.Event(0).command_pool_count > 2)
+        throw std::runtime_error("edge workers and their control buffers should share at most two contexts");
+    LOG_INFO("[TESTCASE][PASS] name=ProfiledRangeWorkers ranges=2 control_buffers=2 pools={}",
+             capture.Event(0).command_pool_count);
+}
+
 void RunOrderedCommandBufferBatch() {
     using namespace std::chrono_literals;
     NativeSubmissionCapture capture;
@@ -12585,7 +12628,7 @@ void RunOrderedCommandBufferBatch() {
         const auto query = part.BeginTimestampQuery("AbandonedRange");
         abandoned = query.GetFuture();
         part.EndTimestampQuery(query);
-        part.FinishTranslationRange(true);
+        part.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
         auto packet = part.Submit();
         if (packet.translation_ranges.empty() || !packet.translation_ranges.front().recording)
             throw std::runtime_error("missing native recording before cancellation");
@@ -12593,7 +12636,12 @@ void RunOrderedCommandBufferBatch() {
     if (!abandoned.WaitFor(5s) || abandoned.Status() != QueryStatus::Error || capture.Count() != 0)
         throw std::runtime_error("abandoned native recording leaked a query or a submission");
 
-    for (uint32 iteration = 0; iteration < 3; ++iteration) {
+    constexpr std::array phases{
+        ERHIProfilingPhase::Disabled, ERHIProfilingPhase::Disabled, ERHIProfilingPhase::Complete,
+        ERHIProfilingPhase::Complete, ERHIProfilingPhase::Begin, ERHIProfilingPhase::Continue, ERHIProfilingPhase::End
+    };
+    for (uint32 iteration = 0; iteration < phases.size(); ++iteration) {
+        auto batch = iteration == 0 ? nullptr : CommandList::CreateTranslationBatch();
         CommandList merged(EQueueType::Graphics);
         merged.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         std::array<QueryFuture, 3> results{};
@@ -12603,12 +12651,18 @@ void RunOrderedCommandBufferBatch() {
             const auto query = part.BeginTimestampQuery("Batch");
             result = query.GetFuture();
             part.EndTimestampQuery(query);
-            // In the last batch the two serial gaps reuse the middle buffer's
+            // With a serial prefix and suffix, reuse the middle buffer's
             // context. Query pools must still be private to each of the three.
-            if (iteration != 2 || &result == &results[1]) part.FinishTranslationRange(iteration != 0);
+            if (iteration != 2 || &result == &results[1]) {
+                RHIPassRecordingSample sample{part.GetRecordedCommandCount()};
+                part.FinishTranslationRange(batch.get(), std::span(&sample, 1));
+            }
             merged.AppendRecorded(std::move(part));
         }
         auto packet = merged.Submit();
+        batch.reset();
+        packet.SetProfilingPhase(phases[iteration]);
+        const auto extra = iteration == 2 ? 0 : int(packet.BeginsProfilingFrame()) + int(packet.EndsProfilingFrame());
         for (const auto& range : packet.translation_ranges) {
             if (bool(range.recording) != (iteration != 0))
                 throw std::runtime_error("early command buffer not preserved by frontend merge");
@@ -12623,12 +12677,12 @@ void RunOrderedCommandBufferBatch() {
             if (!result.WaitFor(5s) || result.Status() != QueryStatus::Ready)
                 throw std::runtime_error("recording batch lost query completion");
         }
-        if (capture.Count() != iteration + 1 || capture.Event(iteration).command_buffer_count != results.size())
-            throw std::runtime_error("expected one native submission with three command buffers");
-        if (iteration == 2 && capture.Event(iteration).command_pool_count != 1)
+        if (capture.Count() != iteration + 1 || capture.Event(iteration).command_buffer_count != results.size() + extra)
+            throw std::runtime_error("unexpected number of profiling control buffers or submissions");
+        if (iteration != 0 && capture.Event(iteration).command_pool_count != 1)
             throw std::runtime_error("three sequential command buffers did not share one command pool");
     }
-    LOG_INFO("[TESTCASE][PASS] name=OrderedCommandBufferBatch buffers=3 submits=1 iterations=3");
+    LOG_INFO("[TESTCASE][PASS] name=OrderedCommandBufferBatch ranges=3 submits=1 iterations=7 profile=complete,split");
 }
 
 void RunTimestampQueryIndependentCompletion(bool cross_queue) {
@@ -15432,6 +15486,7 @@ int main(int argc, const char** argv) {
         }
 
         RunOrderedCommandBufferBatch();
+        if (parallel) RunProfiledRangeWorkers();
         RunCompiledSubrangeSubmission(EQueueType::Graphics, true);
         RunOrderedReadback(parallel);
         RunActiveRdgExplicitBarrierReadback(parallel);

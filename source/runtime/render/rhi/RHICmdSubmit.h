@@ -14,6 +14,7 @@
 
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -52,6 +53,25 @@ struct RHICommandLifetime {
 // release its storage without publishing any GPU work or completion results.
 struct RHIRecordedCommands {
     virtual ~RHIRecordedCommands() = default;
+};
+
+// Optional timing boundaries for a single producer. Only the synchronous
+// translation call may write these samples, never the submission or GPU.
+struct RHIPassRecordingSample {
+    size_t command_end = 0;
+    double frontend_us = 0;
+    double translation_us = 0;
+};
+
+// One batch per ordered merge. All producers join before this generation can
+// be submitted. The native outputs keep the workspace alive until handoff.
+struct RHITranslationBatch {
+    virtual ~RHITranslationBatch() = default;
+    virtual std::unique_ptr<RHIRecordedCommands> TryTranslate(
+        std::span<const UniquePtr<Command>> commands,
+        const TCachedArgArray&              arguments,
+        std::span<RHIPassRecordingSample>   samples
+    ) = 0;
 };
 
 struct RHITranslationRange {

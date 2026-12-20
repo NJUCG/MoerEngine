@@ -42,9 +42,7 @@ public:
     virtual void PostInit() {}
 
     // Optional optimization for immutable graphics commands at the end of an RDG job.
-    virtual std::unique_ptr<RHIRecordedCommands> TryTranslateGraphicsRange(
-        std::span<const UniquePtr<Command>>, const TCachedArgArray&
-    ) { return {}; }
+    virtual std::shared_ptr<RHITranslationBatch> CreateGraphicsTranslationBatch() { return {}; }
 
 public:
     virtual FenceRef  CreateFence() = 0;
