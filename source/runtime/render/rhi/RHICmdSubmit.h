@@ -46,6 +46,11 @@ struct RHITranslationWorker;
 struct RHIRecordedCommands {
     virtual ~RHIRecordedCommands() = default;
     virtual RHITranslationWorker& Translator() const = 0;
+
+    // Final sealing runs on the owner after all producers join and the choice
+    // of native versus portable delivery is final. Merges never call this.
+    virtual void Seal(std::span<const UniquePtr<Command>>, const TCachedArgArray&) {}
+    size_t command_count = 0;
 };
 
 // Optional timing boundaries for a single producer. Only the synchronous

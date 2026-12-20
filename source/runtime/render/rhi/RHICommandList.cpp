@@ -388,6 +388,15 @@ CmdSubmit CommandList::SealRecording(bool for_merge) {
         recorded_prefix = 0;
     }
     if (!for_merge && !recordings.empty()) {
+        {
+            RHIThreadRoleScope translate(ERHIThreadRole::Translate);
+            auto remaining = std::span<const UniquePtr<Command>>(commands);
+            for (auto& recording : recordings) {
+                recording->Seal(remaining.first(recording->command_count), cached_args);
+                remaining = remaining.subspan(recording->command_count);
+            }
+            assert(remaining.empty());
+        }
         // These commands can own plugin resources or acceleration structure inputs
         // beyond the call to the native recorder.
         for (auto& command : commands) {
@@ -480,6 +489,7 @@ bool CommandList::RecordPendingCommands(
     RHIThreadRoleScope translate(ERHIThreadRole::Translate);
     auto native = translator.TryTranslate(remaining, cached_args, samples);
     if (!native) return false;
+    native->command_count = remaining.size();
     recordings.emplace_back(std::move(native));
     recorded_prefix = commands.size();
     return true;

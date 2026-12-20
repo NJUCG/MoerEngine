@@ -11689,7 +11689,69 @@ void CheckRecordingDoesNotBlockPublishedWork() {
     }
 }
 
+void CheckSerialRecordingAtSeal() {
+    struct SerialProbe final : VulkanCustomDispatchCmd {
+        bool PreservesCompiledResourceStates() const override { return true; }
+        bool CanRecordAtSeal() const noexcept override { return true; }
+        EQueueType GetQueueType() const override { return EQueueType::Graphics; }
+        std::span<const ResourceUsage> GetResourceUsages() const override { return {}; }
+        void Execute(const VulkanDispatchContext&) const override {
+            ++*calls;
+            if (std::this_thread::get_id() == owner) ++*on_owner;
+        }
+        std::thread::id owner;
+        std::atomic<uint32>* calls;
+        std::atomic<uint32>* on_owner;
+    };
+    const auto owner = std::this_thread::get_id();
+    std::atomic<uint32> calls{0}, on_owner{0};
+    auto add_serial = [&](CommandList& list) {
+        auto command = MakeUnique<SerialProbe>();
+        command->owner = owner;
+        command->calls = &calls;
+        command->on_owner = &on_owner;
+        list.AddCustomCommand(std::move(command), "SerialAtSeal");
+    };
+    for (bool fallback : {false, true}) {
+        calls = on_owner = 0;
+        RenderGraph graph("SerialRecordingAtSeal");
+        auto add_parallel = [&](const char* name) {
+            graph.AddRecordPass(name,
+                [](RenderGraph::PassBuilder& pass) { pass.SideEffect(); },
+                [](CommandList& list) {
+                    const auto query = list.BeginTimestampQuery("ParallelRange");
+                    list.EndTimestampQuery(query);
+                }, RenderGraph::PassRecordPolicy::ParallelAllowed);
+        };
+        add_parallel("Before");
+        graph.AddRecordPass("Serial",
+            [](RenderGraph::PassBuilder& pass) { pass.SideEffect().TranslateSerialControl(); },
+            add_serial, RenderGraph::PassRecordPolicy::ParallelAllowed);
+        add_parallel("After");
+
+        CommandList merged(EQueueType::Graphics);
+        RenderGraph::GraphicsExecution execution;
+        if (!graph.Compile() || !graph.ExecuteGraphicsPlan(merged, execution, true) || calls != 0)
+            throw std::runtime_error("serial command executed before the final recording decision");
+        std::binary_semaphore executed{0};
+        if (fallback) merged.AddCustomCommand(MakeUnique<TranslateProbeCommand>(&executed), "BackendOnly");
+        auto packet = execution.FinishRecording(merged);
+        if (fallback ? (!packet.recordings.empty() || packet.cmds.empty() || calls != 0) :
+                       (packet.recordings.size() != 3 || !packet.cmds.empty() || calls != 1 || on_owner != 1))
+            throw std::runtime_error("serial command did not follow the final delivery path");
+        NativeSubmissionCapture capture;
+        ScopedNativeSubmissionObserver observer(capture);
+        RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
+        if (calls != 1 || executed.try_acquire() != fallback || capture.Count() != 1 ||
+            capture.Event(0).command_buffer_count != (fallback ? 1 : 3))
+            throw std::runtime_error("serial command was dropped, replayed or split into multiple submissions");
+    }
+    LOG_INFO("[TESTCASE][PASS] name=SerialRecordingAtSeal serial=once ranges=3 fallback=once submits=1");
+}
+
 void RunPrivateTranslationContracts() {
+    CheckSerialRecordingAtSeal();
     CheckRecordingDoesNotBlockPublishedWork();
     using namespace std::chrono_literals;
     auto& device = RenderDevice::Get();

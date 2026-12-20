@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <mutex>
+#include <utility>
 
 namespace Moer::Render {
 
@@ -380,35 +381,42 @@ void PrepareQueryPools(
     list.Queries().EnsureQueryCapacity(queries.timestamps, queries.occlusions);
 }
 
-// Restrict speculative recording to commands that only mutate private storage.
-bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands, EQueueType queue) {
+// Ordinary commands can be recorded on a worker. A serial SDK command
+// defers its entire private buffer until the graph owner seals the stream.
+enum class RecordingTime { Worker, Seal, Backend };
+
+RecordingTime SelectRecordingTime(std::span<const UniquePtr<Command>> commands, EQueueType queue) {
+    RecordingTime time = RecordingTime::Worker;
     size_t access_depth = 0;
     for (const auto& cmd : commands) {
-        if (!cmd) return false;
+        if (!cmd) return RecordingTime::Backend;
         switch (cmd->Type()) {
             case Command::EType::Scope:
-                if (static_cast<const ScopeCmd&>(*cmd).QueryTimestamp()) return false;
+                if (static_cast<const ScopeCmd&>(*cmd).QueryTimestamp()) return RecordingTime::Backend;
                 break;
             case Command::EType::ShaderDispatch:
                 if (static_cast<const DispatchCmd&>(*cmd).ProfileSectionName() != "Other")
-                    return false;
+                    return RecordingTime::Backend;
                 break;
             case Command::EType::Custom: {
                 const auto* custom = dynamic_cast<const VulkanCustomDispatchCmd*>(cmd.get());
-                if (!custom || custom->TranslationClass() != ERHITranslateExecutionClass::Parallel ||
-                    custom->GetQueueType() != queue || !custom->PreservesCompiledResourceStates())
-                    return false;
+                if (!custom || custom->GetQueueType() != queue || !custom->PreservesCompiledResourceStates())
+                    return RecordingTime::Backend;
+                if (custom->TranslationClass() != ERHITranslateExecutionClass::Parallel) {
+                    if (!custom->CanRecordAtSeal()) return RecordingTime::Backend;
+                    time = RecordingTime::Seal;
+                }
                 break;
             }
             // Borrowed host pointers have no immutable ownership contract.
             case Command::EType::UploadBuffer:
-                if (!static_cast<const UploadBufferCmd&>(*cmd).OwnsData()) return false;
+                if (!static_cast<const UploadBufferCmd&>(*cmd).OwnsData()) return RecordingTime::Backend;
                 break;
             case Command::EType::UploadTexture:
-                if (!static_cast<const UploadTextureCmd&>(*cmd).OwnsData()) return false;
+                if (!static_cast<const UploadTextureCmd&>(*cmd).OwnsData()) return RecordingTime::Backend;
                 break;
             case Command::EType::Barrier:
-                if (!static_cast<const BarrierCmd&>(*cmd).HasExplicitBarriers()) return false;
+                if (!static_cast<const BarrierCmd&>(*cmd).HasExplicitBarriers()) return RecordingTime::Backend;
                 break;
             // Readback callbacks are private to this buffer until Completion.
             // AS commands retain their geometry and instance snapshots. Scratch
@@ -420,7 +428,7 @@ bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands, EQueue
             case Command::EType::BuildTLAS:
             case Command::EType::SetDrawState:
             case Command::EType::MultiDraw:
-                if (queue != EQueueType::Graphics) return false;
+                if (queue != EQueueType::Graphics) return RecordingTime::Backend;
                 break;
             case Command::EType::ClearResource:
             case Command::EType::Query:
@@ -432,12 +440,12 @@ bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands, EQueue
             case Command::EType::ResourceAccessScope:
                 if (static_cast<const ResourceAccessScopeCmd&>(*cmd).begin) ++access_depth;
                 else if (access_depth) --access_depth;
-                else return false;
+                else return RecordingTime::Backend;
                 break;
-            default: return false;
+            default: return RecordingTime::Backend;
         }
     }
-    return access_depth == 0;
+    return access_depth == 0 ? time : RecordingTime::Backend;
 }
 
 } // namespace
@@ -479,7 +487,7 @@ std::shared_ptr<RHITranslationWorker> VulkanDevice::CreateTranslationWorker(EQue
 
 // An unpublished range has no queue timeline or externally visible side effects.
 // If another producer fails, regular CommandList destruction abandons this CB.
-struct VulkanRecordedCommands final : RHIRecordedCommands {
+struct VulkanRecordedCommands : RHIRecordedCommands {
     explicit VulkanRecordedCommands(VulkanDevice& owner) : device(owner) {}
     ~VulkanRecordedCommands() override {
         if (lease) device.GetGlobalDescriptorHeap().RecycleDescriptorBufferLease(std::move(lease));
@@ -492,14 +500,43 @@ struct VulkanRecordedCommands final : RHIRecordedCommands {
     RHITranslationWorker& Translator() const override { return *batch; }
 };
 
+// The command span and its rebased arguments are borrowed only during Seal.
+// An abandoned range or a portable fallback never invokes the SDK here.
+struct VulkanSerialRecording final : VulkanRecordedCommands {
+    VulkanSerialRecording(VulkanDevice& device, VulkanCommandContext& context) :
+        VulkanRecordedCommands(device), pending(&context) {}
+
+    void Seal(std::span<const UniquePtr<Command>> commands, const TCachedArgArray& arguments) override {
+        auto* context = std::exchange(pending, nullptr);
+        if (!context) throw std::logic_error("serial recording already consumed");
+        if (list->Begin() != VK_SUCCESS) throw std::runtime_error("serial command buffer begin failed");
+        VulkanCommandVisitor visitor(device, *context, *list, arguments);
+        RecordCompiledCommands(device, *context, commands, visitor, batch->queue);
+        if (list->End() != VK_SUCCESS) throw std::runtime_error("serial command buffer end failed");
+        static std::once_flag logged;
+        std::call_once(logged, [] {
+            LOG_INFO("[Vulkan][RecordingRanges] recorded serial commands at final seal");
+        });
+    }
+
+    VulkanCommandContext* pending;
+};
+
 std::unique_ptr<RHIRecordedCommands> VulkanTranslationWorker::TryTranslate(
     std::span<const UniquePtr<Command>> commands,
     const TCachedArgArray&              arguments,
     std::span<RHIPassRecordingSample>   samples
 ) {
-    if (device.IsFaulted() || commands.empty() || !CanRecordIndependently(commands, queue)) return {};
+    if (device.IsFaulted() || commands.empty()) return {};
+    const auto time = SelectRecordingTime(commands, queue);
+    if (time == RecordingTime::Backend) return {};
     MOER_PROFILE_SCOPE("Vulkan.TranslateReadyRange");
-    auto result = std::make_unique<VulkanRecordedCommands>(device);
+    std::unique_ptr<VulkanRecordedCommands> result;
+    if (time == RecordingTime::Seal) {
+        result = std::make_unique<VulkanSerialRecording>(device, Acquire());
+    } else {
+        result = std::make_unique<VulkanRecordedCommands>(device);
+    }
     result->resource_program = VulkanResourceStateValidator::Compile(commands, arguments);
     const auto queries = ValidateRecordingRequest(device, commands, queue);
     result->batch            = shared_from_this();
@@ -513,6 +550,7 @@ std::unique_ptr<RHIRecordedCommands> VulkanTranslationWorker::TryTranslate(
     result->list = &native;
     native.Queries().EnsureQueryCapacity(queries.timestamps, queries.occlusions);
     native.SetDescriptorRecordingPlan(std::move(descriptors));
+    if (time == RecordingTime::Seal) return result;
     if (native.Begin() != VK_SUCCESS) throw std::runtime_error("early command buffer begin failed");
     VulkanCommandVisitor visitor(device, context, native, arguments);
     size_t first = 0;

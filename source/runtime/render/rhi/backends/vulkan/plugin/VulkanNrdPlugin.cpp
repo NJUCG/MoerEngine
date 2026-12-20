@@ -337,6 +337,10 @@ public:
 
     bool PreservesCompiledResourceStates() const override { return true; }
 
+    // The renderer owns this NRD instance and advances it only after the
+    // previous frame's submission decision. Never call NewFrame speculatively.
+    bool CanRecordAtSeal() const noexcept override { return true; }
+
     EQueueType GetQueueType() const override {
         return EQueueType::Graphics;
     }

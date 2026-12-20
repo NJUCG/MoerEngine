@@ -35,6 +35,10 @@ public:
         return ERHITranslateExecutionClass::SerialControl;
     }
 
+    // Opt in when Execute must run once in order on the sealing thread.
+    // The owner must serialize access to mutable SDK state across submissions.
+    virtual bool CanRecordAtSeal() const noexcept { return false; }
+
     void IterateArgs(const std::function<void(const TArg&, ERHIAccessFlags)>& visit) const final {
         for (const auto& usage : GetResourceUsages()) {
             visit(usage.resource, usage.info.GetAccess());
