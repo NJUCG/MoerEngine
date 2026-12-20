@@ -24,6 +24,7 @@
 #include "rhi/backends/vulkan/VulkanDevice.h"
 #include "rhi/backends/vulkan/VulkanQueue.h"
 #include "rhi/backends/vulkan/VulkanRHIResource.h"
+#include "rhi/backends/vulkan/VulkanResourceStateValidation.h"
 #include "rhi/backends/vulkan/VulkanTimeline.h"
 #include "rhi/executor/RHIExecutor.h"
 #include "shader/ShaderResourceManager.h"
@@ -1694,7 +1695,57 @@ void RunOrderedReadback(bool _parallel) {
              _parallel ? "parallel" : "serial", kIterations);
 }
 
+void CheckResourceProgramAssembly() {
+    using Validator = VulkanResourceStateValidator;
+    const auto queue = EQueueType::Graphics;
+    const auto buffer = RenderDevice::Get().CreateBuffer<uint32>(
+        "program_assembly", 1, EBufferUsageFlags::TRANSFER_SRC | EBufferUsageFlags::TRANSFER_DST
+    );
+    const auto write = BarrierState::Buffer(ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_WRITE);
+    const auto read  = BarrierState::Buffer(ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_READ);
+
+    CommandList list(queue);
+    list.Barriers({BarrierCreateInfo::Transition(buffer->GetView(), {}, write)});
+    const std::array<uint32, 1> value{42};
+    list.CopyFrom(OwnedBytes(value), buffer->GetView(), "AssembledUpload");
+    list.Barriers({BarrierCreateInfo::Transition(buffer->GetView(), write, read)});
+    auto submit = list.FinishRecording();
+    const std::span<const UniquePtr<Command>> commands(submit.cmds);
+    const auto middle = commands.subspan(1, 1);
+    auto cached = Validator::Compile(middle, submit.cached_args);
+    Validator::Compiler compiler(submit.cached_args);
+    compiler.Append(commands.first(1));
+    compiler.Append(middle, &cached);
+    compiler.Append(commands.last(1));
+    auto program = std::move(compiler).Finish();
+    if (!cached.empty() || program.size() != 3 ||
+        std::get<BarrierCreateInfo>(program[0]).dst_state != write ||
+        std::get<RHIResourceAccess>(program[1]).state != write ||
+        std::get<BarrierCreateInfo>(program[2]).dst_state != read) {
+        throw std::runtime_error("mixed resource program did not consume the cached range in command order");
+    }
+
+    // An enclosing scope must not let a locally valid upload bypass its declarations.
+    CommandList parent(queue);
+    parent.BeginResourceAccesses({}, "ParentWithoutUpload");
+    parent.EndResourceAccesses();
+    auto outer = parent.FinishRecording();
+    Validator::Compiler nested(submit.cached_args);
+    nested.Append(std::span<const UniquePtr<Command>>(outer.cmds).first(1));
+    cached = Validator::Compile(middle, submit.cached_args);
+    bool rejected = false;
+    try {
+        nested.Append(middle, &cached);
+    } catch (const std::logic_error& error) {
+        rejected = std::string_view(error.what()).find("undeclared resource") != std::string_view::npos;
+    }
+    if (!rejected || cached.empty()) {
+        throw std::runtime_error("nested range bypassed parent resource validation");
+    }
+}
+
 void RunCompiledSubmissionContract() {
+    CheckResourceProgramAssembly();
     auto& device = RenderDevice::Get();
     for (auto queue : {EQueueType::Graphics, EQueueType::Compute, EQueueType::Copy}) {
         NativeSubmissionCapture native_capture;
@@ -1730,7 +1781,8 @@ void RunCompiledSubmissionContract() {
         }
     }
     LOG_INFO("[TESTCASE][PASS] name=CompiledSubmissionContract queues=Graphics,Compute,Copy "
-             "empty_barrier=rejected native_rejected=0 callbacks=exactly_once recovery=accepted");
+             "empty_barrier=rejected native_rejected=0 callbacks=exactly_once recovery=accepted "
+             "mixed_program=verified nested_scope=revalidated");
 }
 
 void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {

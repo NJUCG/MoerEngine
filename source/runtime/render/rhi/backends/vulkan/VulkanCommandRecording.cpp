@@ -14,7 +14,8 @@ namespace Moer::Render {
 // must already be compiled into the submission.
 bool VulkanCommandRecorder::SupportsCompiledCommands(const CmdSubmit& submit, EQueueType queue) {
     for (const auto& command : submit.cmds) {
-        if (!command) {
+        // Merged lists may have rebased cached argument indices since early recording.
+        if (!command || !command->CachedArgumentReferencesAreValid(submit.cached_args.size())) {
             return false;
         }
         switch (command->Type()) {
@@ -540,10 +541,20 @@ struct VulkanRecordedCommands final : RHIRecordedCommands {
     ~VulkanRecordedCommands() override {
         if (lease) device.GetGlobalDescriptorHeap().RecycleDescriptorBufferLease(std::move(lease));
     }
-    VulkanDevice&                     device;
+    VulkanDevice&                          device;
     std::shared_ptr<VulkanTranslationBatch> batch;
-    VulkanCommandList*                 list = nullptr;
-    VulkanDescriptorBufferLease       lease;
+    VulkanCommandList*                     list = nullptr;
+    VulkanDescriptorBufferLease            lease;
+    VulkanResourceStateValidator::Program  resource_program;
+    const Command*                         first_command = nullptr;
+    const Command*                         last_command  = nullptr;
+    size_t                                 command_count = 0;
+
+    bool Matches(const VulkanDevice& owner, std::span<const UniquePtr<Command>> commands) const {
+        // Merging moves the pointer array but preserves the sealed command objects.
+        return &device == &owner && commands.size() == command_count && !commands.empty() &&
+               commands.front().get() == first_command && commands.back().get() == last_command;
+    }
 };
 
 std::unique_ptr<RHIRecordedCommands> VulkanTranslationBatch::TryTranslate(
@@ -553,12 +564,13 @@ std::unique_ptr<RHIRecordedCommands> VulkanTranslationBatch::TryTranslate(
 ) {
     if (device.IsFaulted() || commands.empty() || !CanRecordIndependently(commands, true)) return {};
     MOER_PROFILE_SCOPE("Vulkan.TranslateReadyRange");
-    // Local validation protects argument lookup. The final submission still
-    // validates the concatenated resource program and commits it only on success.
-    (void)VulkanResourceStateValidator::Compile(commands, arguments);
-    const auto queries = ValidateRecordingRequest(device, commands, EQueueType::Graphics);
     auto result = std::make_unique<VulkanRecordedCommands>(device);
-    result->batch = shared_from_this();
+    result->resource_program = VulkanResourceStateValidator::Compile(commands, arguments);
+    result->first_command    = commands.front().get();
+    result->last_command     = commands.back().get();
+    result->command_count    = commands.size();
+    const auto queries = ValidateRecordingRequest(device, commands, EQueueType::Graphics);
+    result->batch            = shared_from_this();
     if (device.GetDescriptorMode() == VulkanDescriptorMode::Heap)
         result->lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
     auto descriptors = PrepareDescriptorRecordingPlan(device, commands, result->lease);
@@ -613,15 +625,26 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
 
     Array<RecordingRange> ranges;
     try {
-        pending.resource_state_program = VulkanResourceStateValidator::Compile(pending.submit);
+        VulkanResourceStateValidator::Compiler resource_compiler(pending.submit.cached_args);
         const std::span<const UniquePtr<Command>> commands(pending.submit.cmds);
         // A source in a cross-queue wave can itself be running on a TaskGraph
         // worker. Never recursively dispatch and block the worker pool there.
         const bool parallel = pending.submit.async_queue_scope == 0 && !pending.submit.translation_ranges.empty() &&
                               TaskGraph::IsInitialized() && TaskGraph::GetInterface().GetWorkerThreadCount() > 1;
-        const auto append = [&](size_t begin, size_t end, bool independent = false) {
+        const auto append = [&](size_t begin, size_t end, RHITranslationRange* range = nullptr) {
             const auto part = commands.subspan(begin, end - begin);
-            const bool can_dispatch = parallel && independent &&
+            if (range && range->recording) {
+                auto* early = dynamic_cast<VulkanRecordedCommands*>(range->recording.get());
+                if (!early || !early->Matches(device, part)) {
+                    throw std::logic_error("pretranslated command buffer does not match its range");
+                }
+                resource_compiler.Append(part, &early->resource_program);
+                // Query capacity and descriptor storage were prepared with the native buffer.
+                ranges.push_back({.commands = part, .prepared = early});
+                return;
+            }
+            resource_compiler.Append(part);
+            const bool can_dispatch = parallel && range &&
                                       CanRecordIndependently(part, pending.submit.EmitsProfilingQueries());
             ranges.push_back({part, ValidateRecordingRequest(device, part, queue_type), {}, can_dispatch});
         };
@@ -632,15 +655,12 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
                     throw std::logic_error("invalid RDG translation range");
                 // Prefix, control passes and UI can surround the parallel ranges.
                 if (cursor < range.begin) append(cursor, range.begin);
-                append(range.begin, range.end, true);
-                if (range.recording) {
-                    ranges.back().prepared = static_cast<VulkanRecordedCommands*>(range.recording.get());
-                    ranges.back().parallel = false;
-                }
+                append(range.begin, range.end, &range);
                 cursor = range.end;
             }
         }
         if (cursor < commands.size() || ranges.empty()) append(cursor, commands.size());
+        pending.resource_state_program = std::move(resource_compiler).Finish();
         // Profile in an existing serial prefix/suffix when possible. Only add a
         // control buffer if the edge is an independent business range.
         if (pending.submit.BeginsProfilingFrame() && (ranges.front().prepared || ranges.front().parallel))
