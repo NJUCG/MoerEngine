@@ -477,8 +477,7 @@ void RecordIndependentRanges(size_t begin, size_t end, const Record& record) {
 
 } // namespace
 
-// Producer tasks borrow one context exclusively. A returned context can append
-// another buffer immediately, but the storage remains owned by this submission.
+// One writer per task. Each translated range retains the same workspace until handoff.
 class VulkanTranslationBatch final : public RHITranslationBatch,
                                      public std::enable_shared_from_this<VulkanTranslationBatch> {
 public:
@@ -491,42 +490,20 @@ public:
     ) override;
 
     void HandOff(VulkanRecordingBatch& batch) {
-        std::lock_guard lock(mutex);
-        if (sealed || available.size() != contexts.size()) {
-            throw std::logic_error("translation batch must be joined and submitted exactly once");
-        }
+        if (!workspace) throw std::logic_error("translation workspace already submitted");
+        batch.contexts.emplace_back(std::move(workspace));
         sealed = true;
-        available.clear();
-        if (batch.contexts.empty()) {
-            batch.contexts = std::move(contexts);
-        } else {
-            for (auto& context : contexts) batch.contexts.emplace_back(std::move(context));
-            contexts.clear();
-        }
     }
 
 private:
     VulkanCommandContext& Acquire() {
-        {
-            std::lock_guard lock(mutex);
-            if (sealed) throw std::logic_error("translation batch already submitted");
-            if (!available.empty()) {
-                auto* context = available.back();
-                available.pop_back();
-                return *context;
-            }
-        }
-        // Driver allocation need not hold up a worker returning its context.
-        auto context = device.GetCommandRecorder(EQueueType::Graphics).AcquireContext();
-        std::lock_guard lock(mutex);
-        if (sealed) throw std::logic_error("translation batch already submitted");
-        return *contexts.emplace_back(std::move(context));
+        if (sealed) throw std::logic_error("translation workspace already submitted");
+        if (!workspace) workspace = device.GetCommandRecorder(EQueueType::Graphics).AcquireContext();
+        return *workspace;
     }
 
     VulkanDevice& device;
-    std::mutex mutex;
-    Array<UniquePtr<VulkanCommandContext>> contexts;
-    Array<VulkanCommandContext*> available;
+    UniquePtr<VulkanCommandContext> workspace;
     bool sealed = false;
 };
 
@@ -599,10 +576,6 @@ std::unique_ptr<RHIRecordedCommands> VulkanTranslationBatch::TryTranslate(
     if (first < commands.size())
         RecordCompiledCommands(device, context, commands.subspan(first), visitor, EQueueType::Graphics);
     if (native.End() != VK_SUCCESS) throw std::runtime_error("early command buffer end failed");
-    {
-        std::lock_guard lock(mutex);
-        available.push_back(&context);
-    }
     return result;
 }
 

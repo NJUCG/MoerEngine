@@ -54,8 +54,8 @@ struct RHIPassRecordingSample {
     double translation_us = 0;
 };
 
-// One batch per ordered merge. All producers join before this generation can
-// be submitted. The native outputs keep the workspace alive until handoff.
+// One exclusive translator per recording task. Ranges of a single submission
+// share its workspace. The native outputs keep it alive through handoff.
 struct RHITranslationBatch {
     virtual ~RHITranslationBatch() = default;
     virtual std::unique_ptr<RHIRecordedCommands> TryTranslate(

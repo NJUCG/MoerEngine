@@ -10,6 +10,7 @@
 #include "taskgraph/TaskGraph.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <condition_variable>
 #include <exception>
@@ -412,7 +413,7 @@ private:
         return true;
     }
 
-    [[nodiscard]] std::string RecordFrontendRange(FrontendRecordJob job, bool worker = false) noexcept {
+    [[nodiscard]] std::string RecordFrontendRange(FrontendRecordJob job, RHITranslationBatch* worker = nullptr) noexcept {
         std::string_view pass_name{};
         try {
             RHIThreadRoleScope record_owner(ERHIThreadRole::RecordWorker);
@@ -456,7 +457,7 @@ private:
                     throw std::logic_error("record callback changed its translation class");
                 }
             }
-            if (worker) commands.FinishTranslationRange(translation_batch.get(), samples);
+            if (worker) commands.FinishTranslationRange(worker, samples);
             return {};
         } catch (const std::exception& exception) {
             try {
@@ -486,31 +487,33 @@ private:
             return true;
         }
 
-        if (!translation_batch) translation_batch = CommandList::CreateTranslationBatch();
-        auto completion = std::make_shared<FrontendGroupCompletion>(jobs.size());
+        // A task owns its translator until it exhausts the group's ranges. Reuse the
+        // same slots in later groups only after their previous writers have joined.
+        const size_t count = std::min<size_t>(jobs.size(), TaskGraph::GetInterface().GetWorkerThreadCount());
+        while (translators.size() < count) translators.push_back(CommandList::CreateTranslationBatch());
+        auto completion = std::make_shared<FrontendGroupCompletion>(count);
+        std::atomic<size_t> next{count};
         GraphEventArray record_task_events{};
-        record_task_events.reserve(jobs.size());
+        record_task_events.reserve(count);
         size_t dispatched_count = 0;
         std::exception_ptr dispatch_error;
         try {
-            for (; dispatched_count < jobs.size(); ++dispatched_count) {
+            for (; dispatched_count < count; ++dispatched_count) {
                 record_task_events.emplace_back(LambdaTask::Dispatch(
-                    [this, job = std::move(jobs[dispatched_count]), completion]() mutable {
-                        // Finish only after recording and job destruction stop touching this executor.
-                        auto error = RecordFrontendRange(std::move(job), true);
+                    [this, &jobs, &next, slot = dispatched_count, completion] {
+                        std::string error;
+                        for (size_t i = slot; i < jobs.size(); i = next.fetch_add(1, std::memory_order_relaxed)) {
+                            error = RecordFrontendRange(std::move(jobs[i]), translators[slot].get());
+                            if (!error.empty()) break;
+                        }
                         completion->Finish(std::move(error));
                     }
                 ));
             }
         } catch (...) {
-            // Save the failure without allocating: formatting it must not
-            // unwind this executor while dispatched workers still use it.
             dispatch_error = std::current_exception();
-            for (size_t index = dispatched_count; index < jobs.size(); ++index) {
-                completion->Finish();
-            }
+            for (size_t i = dispatched_count; i < count; ++i) completion->Finish();
         }
-
         std::string group_error{};
         // A plain join cannot pump another RenderFrame re-entrantly on the caller.
         if (!completion->Wait(group_error)) { return Fail(std::move(group_error)); }
@@ -527,7 +530,7 @@ private:
         std::call_once(logged_parallel_merge, [&] {
             LOG_INFO(
                 "[RenderGraph][CompiledMerge] graph={} dispatch=task-graph worker_jobs={} completed=true",
-                graph.name, jobs.size()
+                graph.name, count
             );
         });
         return true;
@@ -561,7 +564,7 @@ private:
     RenderGraphTransientAllocator* transient_allocator = nullptr;
     RenderGraphRecordingProfile* recording_profile = nullptr;
     RecordingTimings timings;
-    std::shared_ptr<RHITranslationBatch> translation_batch;
+    Array<std::shared_ptr<RHITranslationBatch>> translators;
     Array<SharedPtr<CommandList>> frontend_streams{};
     RenderGraphLowering::LoweredPlan lowered{};
     std::vector<std::vector<BarrierCreateInfo>> before{}, after{};
