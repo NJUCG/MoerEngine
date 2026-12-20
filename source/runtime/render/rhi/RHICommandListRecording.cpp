@@ -15,6 +15,7 @@
 #include <atomic>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 namespace Moer::Render {
@@ -24,6 +25,23 @@ using CommandListDetail::RejectDetachedSignalsNoexcept;
 
 namespace {
 std::atomic<uint64> g_readback_token_id{1};
+
+// A named dispatch uses the same profiling source as surrounding timed
+// scopes. A dropped source must never silently reserve a legacy queue slot.
+struct DispatchProfile {
+    explicit DispatchProfile(CommandList& list, ProfileSection section) : legacy(section) {
+        if (section.name == "Other") return;
+        if (list.HasGpuScopeRecorder()) {
+            marker.emplace(list, section.name, GpuMarkerPalette::Scope(), EGpuMarkerMode::Timestamp);
+        } else if (!list.IsLegacyGpuProfilingSuppressedForGeneration()) {
+            return;
+        }
+        legacy = ProfileSection("Other");
+    }
+
+    ProfileSection legacy;
+    std::optional<ScopedGpuMarker> marker;
+};
 
 uint3 FullTextureMipExtent(
     const Texture& texture,
@@ -149,7 +167,8 @@ void CommandList::ComputeDispatcher::Dispatch(
     }
     cmd_list.RetainResource(pso.handle.GetState());
     cmd_list.Retain(args);
-    cmd_list.commands.push_back(MakeUnique<DispatchCmd>(std::move(args), pso.handle, group_count, section));
+    DispatchProfile profile(cmd_list, section);
+    cmd_list.commands.push_back(MakeUnique<DispatchCmd>(std::move(args), pso.handle, group_count, profile.legacy));
     cmd_list.commands.back()->name = name;
 }
 
@@ -162,7 +181,8 @@ void CommandList::ComputeDispatcher::DispatchIndirect(
     cmd_list.Retain(indirect);
     cmd_list.RetainResource(pso.handle.GetState());
     cmd_list.Retain(args);
-    cmd_list.commands.push_back(MakeUnique<DispatchCmd>(std::move(args), pso.handle, indirect, section));
+    DispatchProfile profile(cmd_list, section);
+    cmd_list.commands.push_back(MakeUnique<DispatchCmd>(std::move(args), pso.handle, indirect, profile.legacy));
     cmd_list.commands.back()->name = name;
 }
 
