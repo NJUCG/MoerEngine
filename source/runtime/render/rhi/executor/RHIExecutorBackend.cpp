@@ -268,7 +268,7 @@ std::shared_ptr<RHIBackendExecutor> CreateBackendExecutor(uint32 submission_batc
             );
             return std::make_shared<LegacyQueueBackendExecutor>();
         case ERHIType::Metal:
-            LOG_INFO("[RHIExecutor] Metal bootstrap uses the single-segment legacy queue adapter");
+            LOG_INFO("[RHIExecutor] Metal uses the ordered queue adapter");
             return std::make_shared<LegacyQueueBackendExecutor>();
     }
     LOG_ERROR("[RHIExecutor] unsupported RHI type");

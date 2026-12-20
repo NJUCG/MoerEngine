@@ -428,10 +428,13 @@ bool VulkanSubmissionExecutor::ProcessSerialSource(
         first_unconsumed_source = source_index + 1;
         return true;
     }
-    auto& entry    = batch.submits[source_index];
-    auto  recorded = TranslateSourceForRuntime(entry.queue, std::move(entry));
+    const auto queue = execution->sources[source_index].queue_type;
+    auto recorded = TranslateSourceForRuntime(queue, std::move(batch.submits[source_index]));
     if (!recorded) {
-        RejectRemainingSources(batch, execution, source_index, GetQueueFaultResult(entry.queue), "serial command translation failure", false, first_unconsumed_source);
+        RejectRemainingSources(
+            batch, execution, source_index, GetQueueFaultResult(queue),
+            "serial command translation failure", false, first_unconsumed_source
+        );
         return false;
     }
     const auto result = SubmitSourceAndWait(execution, source_index, *recorded);
