@@ -36,9 +36,12 @@ public:
 private:
     void        RecordCopy(VulkanPendingSubmission& pending) noexcept;
     static bool SupportsCompiledCommands(const CmdSubmit& submit, EQueueType queue_type);
-    void        RecordCopyCommands(VulkanCommandContext& context, CmdSubmit& submit, bool suppress_timestamp_queries);
+    void        RecordCopyCommands(
+        VulkanCommandContext& context, VulkanCommandList& native, CmdSubmit& submit, bool suppress_timestamp_queries
+    );
     void        RecordCommands(VulkanPendingSubmission& pending);
     struct RecordingRange;
+    void PrepareRecordingBatch(VulkanPendingSubmission& pending, Array<RecordingRange>& ranges);
     double RecordPreparedCommands(VulkanPendingSubmission& pending, Array<RecordingRange>& ranges);
     void RejectRecording(
         VulkanPendingSubmission&     pending,

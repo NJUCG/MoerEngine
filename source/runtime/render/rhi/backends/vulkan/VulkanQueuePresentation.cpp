@@ -392,8 +392,10 @@ VulkanSubmissionResult VulkanCommandQueue::PresentSwapchain(
                 source_contract.valid ? "source range has no accepted external transfer-read state" : source_contract.reason
             );
         } else {
-            recorded.command_contexts.emplace_back(vk_device.GetCommandRecorder(queue.GetType()).AcquireContext());
-            auto&      command_context = *recorded.command_contexts.front();
+            auto& command_context = *recorded.recordings.contexts.emplace_back(
+                vk_device.GetCommandRecorder(queue.GetType()).AcquireContext()
+            );
+            auto& command_list = recorded.recordings.Append(command_context);
             const auto acquire         = swapchain->AcquireNextImage(
                 command_context.GetImageReadySemaphore(), kPresentAcquireTimeoutNanoseconds
             );
@@ -403,7 +405,6 @@ VulkanSubmissionResult VulkanCommandQueue::PresentSwapchain(
                 // An acquired binary semaphore cannot be reused if this
                 // recording never reaches the GPU wait operation.
                 command_context.MarkImageAcquired();
-                auto&                 command_list = command_context.GetCommandList();
                 VulkanBarrierRecorder barriers;
                 auto*                 source_texture    = static_cast<VulkanTexture*>(source_view.texture);
                 const uint32          image_index       = acquire.image_index;

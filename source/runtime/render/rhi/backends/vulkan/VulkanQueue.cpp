@@ -233,7 +233,7 @@ void VulkanCommandQueue::RejectForRuntime(
             false,
             false,
             std::move(submit),
-            VulkanRecordingContexts{},
+            VulkanRecordingBatch{},
             Array<VulkanDescriptorBufferLease>{},
             Array<RHIResource*>{}
         );
@@ -307,12 +307,7 @@ VulkanCommandQueue::SubmitRecorded(VulkanPendingSubmission& pending, const std::
     }
     const auto submit_commands = [&]() {
         if (!pending.has_native_commands) return queue.SubmitEmpty(pending.context);
-        if (pending.command_contexts.size() == 1)
-            return queue.Submit(pending.command_contexts.front()->GetCommandList(), pending.context);
-
-        Array<VulkanCommandList*> lists;
-        lists.reserve(pending.command_contexts.size());
-        for (const auto& owner : pending.command_contexts) lists.push_back(&owner->GetCommandList());
+        const auto& lists = pending.recordings.lists;
         return queue.Submit(std::span<VulkanCommandList* const>(lists.data(), lists.size()), pending.context);
     };
     const VulkanOperationResult outcome = submit_commands();
@@ -349,7 +344,7 @@ void VulkanCommandQueue::CommitRuntimeSubmitCompletion(
             outcome.Succeeded(),
             outcome.Succeeded(),
             std::move(recorded.submit),
-            std::move(recorded.command_contexts),
+            std::move(recorded.recordings),
             std::move(recorded.descriptor_leases),
             std::move(recorded.deferred_releases)
         );

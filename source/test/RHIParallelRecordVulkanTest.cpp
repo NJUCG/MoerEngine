@@ -12603,7 +12603,9 @@ void RunOrderedCommandBufferBatch() {
             const auto query = part.BeginTimestampQuery("Batch");
             result = query.GetFuture();
             part.EndTimestampQuery(query);
-            part.FinishTranslationRange(iteration != 0);
+            // In the last batch the two serial gaps reuse the middle buffer's
+            // context. Query pools must still be private to each of the three.
+            if (iteration != 2 || &result == &results[1]) part.FinishTranslationRange(iteration != 0);
             merged.AppendRecorded(std::move(part));
         }
         auto packet = merged.Submit();
@@ -12611,7 +12613,7 @@ void RunOrderedCommandBufferBatch() {
             if (bool(range.recording) != (iteration != 0))
                 throw std::runtime_error("early command buffer not preserved by frontend merge");
         }
-        if (packet.segments.size() != 1 || packet.translation_ranges.size() != results.size() ||
+        if (packet.segments.size() != 1 || packet.translation_ranges.size() != (iteration == 2 ? 1 : results.size()) ||
             !merged.Submit().translation_ranges.empty()) {
             throw std::runtime_error("recording boundaries crossed submission generations");
         }
@@ -12623,6 +12625,8 @@ void RunOrderedCommandBufferBatch() {
         }
         if (capture.Count() != iteration + 1 || capture.Event(iteration).command_buffer_count != results.size())
             throw std::runtime_error("expected one native submission with three command buffers");
+        if (iteration == 2 && capture.Event(iteration).command_pool_count != 1)
+            throw std::runtime_error("three sequential command buffers did not share one command pool");
     }
     LOG_INFO("[TESTCASE][PASS] name=OrderedCommandBufferBatch buffers=3 submits=1 iterations=3");
 }

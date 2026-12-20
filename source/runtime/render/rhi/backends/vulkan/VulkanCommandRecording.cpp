@@ -279,7 +279,7 @@ void RecordCompiledCommands(
             default:
                 break;
         }
-        preparation.barriers.Flush(context.GetCommandList());
+        preparation.barriers.Flush(visitor.GetCommandList());
         visitor.VisitCmd(command.get());
         const BufferView readback = command->Type() == Command::EType::CopyBackBuffer ?
                                         static_cast<const CopyBackBufferCmd*>(command.get())->staging_buffer :
@@ -299,17 +299,17 @@ void RecordCompiledCommands(
                 VK_PIPELINE_STAGE_2_HOST_BIT,
                 VK_ACCESS_2_HOST_READ_BIT
             );
-            preparation.barriers.Flush(context.GetCommandList());
+            preparation.barriers.Flush(visitor.GetCommandList());
         }
     }
 }
 
 void VulkanCommandRecorder::RecordCopyCommands(
     VulkanCommandContext& context,
+    VulkanCommandList&    native,
     CmdSubmit&            submit,
     bool                  suppress_timestamp_queries
 ) {
-    auto&                 native = context.GetCommandList();
     VulkanCommandVisitor  visitor(device, context, native, submit.cached_args);
     VK_CHECK_RESULT(native.Begin());
     native.BeginLabel("Copy", {0.0f, 1.0f, 1.0f, 1.0f});
@@ -359,7 +359,7 @@ QueryRequirements ValidateRecordingRequest(VulkanDevice& device, std::span<const
 }
 
 void PrepareQueryPools(
-    VulkanCommandContext&    context,
+    VulkanCommandList&       list,
     const QueryRequirements& queries,
     EQueueType               queue,
     uint64                   timeline
@@ -379,7 +379,7 @@ void PrepareQueryPools(
     }
 #endif
     // Reserve before Begin(): preparation failure must not follow native side effects.
-    context.EnsureQueryCapacity(queries.timestamps, queries.occlusions);
+    list.Queries().EnsureQueryCapacity(queries.timestamps, queries.occlusions);
 }
 
 // Restrict speculative recording to commands that only mutate private storage.
@@ -468,6 +468,7 @@ struct VulkanRecordedCommands final : RHIRecordedCommands {
     }
     VulkanDevice&                     device;
     UniquePtr<VulkanCommandContext>    context;
+    VulkanCommandList*                 list = nullptr;
     VulkanDescriptorBufferLease       lease;
 };
 
@@ -488,8 +489,9 @@ std::unique_ptr<RHIRecordedCommands> VulkanDevice::TryTranslateGraphicsRange(
 
     result->context = GetCommandRecorder(EQueueType::Graphics).AcquireContext();
     auto& context = *result->context;
-    context.EnsureQueryCapacity(queries.timestamps, queries.occlusions);
-    auto& native = context.GetCommandList();
+    auto& native = context.AcquireCommandList();
+    result->list = &native;
+    native.Queries().EnsureQueryCapacity(queries.timestamps, queries.occlusions);
     native.SetDescriptorRecordingPlan(std::move(descriptors));
     if (native.Begin() != VK_SUCCESS) throw std::runtime_error("early command buffer begin failed");
     VulkanCommandVisitor visitor(*this, context, native, arguments);
@@ -504,6 +506,8 @@ struct VulkanCommandRecorder::RecordingRange {
     std::shared_ptr<const VulkanDescriptorRecordingPlan> descriptors;
     bool                                                parallel{false};
     VulkanRecordedCommands*                             prepared{nullptr};
+    VulkanCommandContext*                               context{nullptr};
+    size_t                                              wave_end{0};
 };
 
 void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
@@ -601,17 +605,7 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
 
     // Only side-effect-free commands may have been recorded by RDG workers.
     try {
-        pending.command_contexts.reserve(ranges.size());
-        for (const auto& range : ranges) {
-            if (range.prepared) {
-                auto& early = *range.prepared;
-                if (early.lease) pending.descriptor_leases.push_back(std::move(early.lease));
-                pending.command_contexts.emplace_back(std::move(early.context));
-                continue;
-            }
-            pending.command_contexts.emplace_back(AcquireContext());
-            PrepareQueryPools(*pending.command_contexts.back(), range.queries, queue_type, pending.timeline);
-        }
+        PrepareRecordingBatch(pending, ranges);
     } catch (const VulkanCommandRecordingFailure& failure) {
         RejectRecording(pending, {EVulkanOperationStatus::Rejected, failure.result}, failure.reason);
         return;
@@ -660,6 +654,47 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
     profiler->FinishRecording(pending.submit, elapsed_ms);
 }
 
+// Reserve every query pool before recording any command with CPU side effects.
+// Within a wave each task owns one pool exclusively. After the join the next
+// wave can take fresh buffers from those pools without resetting anything.
+void VulkanCommandRecorder::PrepareRecordingBatch(
+    VulkanPendingSubmission& pending, Array<RecordingRange>& ranges
+) {
+    auto& batch = pending.recordings;
+    batch.lists.reserve(ranges.size());
+    for (auto& range : ranges) {
+        if (!range.prepared) continue;
+        auto& early = *range.prepared;
+        if (early.lease) pending.descriptor_leases.push_back(std::move(early.lease));
+        batch.contexts.emplace_back(std::move(early.context));
+    }
+
+    if (pending.submit.BeginsProfilingFrame()) ranges.front().parallel = false;
+    if (pending.submit.EndsProfilingFrame()) ranges.back().parallel = false;
+    const size_t width = TaskGraph::IsInitialized() ?
+        std::max<size_t>(1, TaskGraph::GetInterface().GetWorkerThreadCount()) : 1;
+    for (size_t begin = 0; begin < ranges.size();) {
+        size_t end = begin + 1;
+        if (ranges[begin].parallel) {
+            while (end < ranges.size() && end - begin < width && ranges[end].parallel) ++end;
+        }
+        ranges[begin].wave_end = end;
+        for (size_t i = begin; i < end; ++i) {
+            auto& range = ranges[i];
+            if (range.prepared) {
+                batch.lists.push_back(range.prepared->list);
+                continue;
+            }
+            const size_t slot = i - begin;
+            if (slot == batch.contexts.size()) batch.contexts.emplace_back(AcquireContext());
+            range.context = batch.contexts[slot].get();
+            auto& list = batch.Append(*range.context);
+            PrepareQueryPools(list, range.queries, queue_type, pending.timeline);
+        }
+        begin = end;
+    }
+}
+
 double VulkanCommandRecorder::RecordPreparedCommands(
     VulkanPendingSubmission& pending, Array<RecordingRange>& ranges
 ) {
@@ -670,8 +705,8 @@ double VulkanCommandRecorder::RecordPreparedCommands(
     const auto record = [&](size_t index) {
         const auto& range = ranges[index];
         if (range.prepared) return;
-        auto& context = *pending.command_contexts[index];
-        auto& command_list = context.GetCommandList();
+        auto& context = *range.context;
+        auto& command_list = *pending.recordings.lists[index];
         VulkanCommandVisitor visitor(
             device, context, command_list, submit.cached_args, &profiler->storage, submit.EmitsProfilingQueries()
         );
@@ -714,17 +749,8 @@ double VulkanCommandRecorder::RecordPreparedCommands(
             throw VulkanCommandRecordingFailure{"command-buffer-end-failed", end_result};
         }
     };
-    // The first and last profiler operations touch the queue-wide legacy
-    // timestamp state. Run them on the coordinator outside worker waves.
-    if (submit.BeginsProfilingFrame()) ranges.front().parallel = false;
-    if (submit.EndsProfilingFrame()) ranges.back().parallel = false;
     for (size_t begin = 0; begin < ranges.size();) {
-        if (!ranges[begin].parallel) {
-            record(begin++);
-            continue;
-        }
-        size_t end = begin + 1;
-        while (end < ranges.size() && ranges[end].parallel) ++end;
+        const size_t end = ranges[begin].wave_end;
         RecordIndependentRanges(begin, end, record);
         begin = end;
     }

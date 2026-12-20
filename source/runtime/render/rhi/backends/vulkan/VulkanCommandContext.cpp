@@ -6,44 +6,17 @@
 
 namespace Moer::Render {
 
-namespace {
-
-bool InvokeCompletionCallbacksNoexcept(
-    Array<std::function<void()>>& callbacks,
-    std::string_view              owner
-) noexcept {
-    bool succeeded = true;
-    for (auto& callback : callbacks) {
-        try {
-            if (callback) {
-                callback();
-            }
-        } catch (const std::exception& error) {
-            succeeded = false;
-            try {
-                LOG_ERROR("[RHIExecutor][Vulkan] {} completion callback threw: {}", owner, error.what());
-            } catch (...) {
-            }
-        } catch (...) {
-            succeeded = false;
-            try {
-                LOG_ERROR("[RHIExecutor][Vulkan] {} completion callback threw", owner);
-            } catch (...) {
-            }
-        }
-    }
-    callbacks.clear();
-    return succeeded;
-}
-
-} // namespace
-
 VulkanCommandContext::VulkanCommandContext(VulkanDevice* _device, EQueueType _type) :
     device(_device),
     queue_type(_type),
-    command_pool(_device, _type),
-    cmd_list(command_pool),
-    queries(*_device, _type) {}
+    command_pool(_device, _type) {}
+
+VulkanCommandList& VulkanCommandContext::AcquireCommandList() {
+    if (used_lists == command_lists.size()) {
+        command_lists.emplace_back(MakeUnique<VulkanCommandList>(command_pool));
+    }
+    return *command_lists[used_lists++];
+}
 
 bool VulkanCommandContext::ResetCommandPool() {
     if (device->IsDeviceLost()) {
@@ -74,63 +47,24 @@ bool VulkanCommandContext::ResetCommandPool() {
             .queue      = queue,
         }
     );
-    if (result == VK_SUCCESS) {
-        cmd_list.SetDescriptorRecordingPlan({});
-        return true;
-    }
-    return false;
+    return result == VK_SUCCESS;
 }
 
 bool VulkanCommandContext::ResetAbandoned() {
-    on_complete.clear();
-    return Reset();
-}
-
-void VulkanCommandContext::EnsureQueryCapacity(size_t timestamp_slot_count, size_t occlusion_pair_count) {
-    queries.EnsureQueryCapacity(timestamp_slot_count, occlusion_pair_count);
-}
-
-void VulkanCommandContext::ConfigureTimestampCapabilityForRecording(
-    uint32                         valid_bits,
-    EVulkanTimestampQueryResetMode reset_mode
-) {
-    queries.ConfigureTimestampCapabilityForRecording(valid_bits, reset_mode);
-}
-
-void VulkanCommandContext::RecordQuery(VulkanCommandList& cmd_list, const QueryCmd& cmd) {
-    queries.RecordQuery(cmd_list, cmd);
-}
-
-VkResult VulkanCommandContext::PrepareQueriesAfterGpuCompletion(const VulkanOperationContext& context
-) noexcept {
-    return queries.PrepareQueriesAfterGpuCompletion(context);
-}
-
-bool VulkanCommandContext::CompleteSuccessCallbacks() noexcept {
-    image_acquisition_pending = false;
-    return InvokeCompletionCallbacksNoexcept(on_complete, "command context");
-}
-
-void VulkanCommandContext::PublishQueriesAfterGpuCompletion(
-    QueryPublishBatch batch,
-    bool              gpu_success,
-    std::string_view  failure_reason
-) noexcept {
-    queries.PublishQueriesAfterGpuCompletion(batch, gpu_success, failure_reason);
-}
-
-void VulkanCommandContext::NotifyQueriesAfterGpuCompletion(QueryPublishBatch batch) noexcept {
-    queries.NotifyQueriesAfterGpuCompletion(batch);
+    // An acquired image needs its binary semaphore wait to reach the GPU.
+    return !image_acquisition_pending && Reset();
 }
 
 bool VulkanCommandContext::Reset() {
-    if (image_acquisition_pending || !ResetCommandPool()) {
+    if (!ResetCommandPool()) {
         return false;
     }
     if (temporary_buffer_allocator) {
         temporary_buffer_allocator->Reset();
     }
-    queries.ClearRecords();
+    image_acquisition_pending = false;
+    for (size_t index = 0; index < used_lists; ++index) command_lists[index]->OnPoolReset();
+    used_lists = 0;
     return true;
 }
 

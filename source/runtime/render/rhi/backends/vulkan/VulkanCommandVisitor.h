@@ -123,14 +123,14 @@ inline std::shared_ptr<const VulkanDescriptorRecordingPlan> PrepareDescriptorRec
 
 namespace {
 // Both transfers finish by copying their staging bytes on Completion. The
-// context retains staging storage through this callback for either command type.
+// owning context retains staging storage until this buffer runs its callbacks.
 template<typename ReadbackCommand>
-void AddReadbackCompletion(VulkanDevice& device, VulkanCommandContext& context, const ReadbackCommand& command) {
+void AddReadbackCompletion(VulkanDevice& device, VulkanCommandList& list, const ReadbackCommand& command) {
     const BufferView staging = command.staging_buffer;
     const uint64 byte_size = command.ByteSize();
     if (command.HasOwningReadback()) {
         const ReadbackToken readback = command.OwningReadback();
-        context.AddOnComplete([staging, device = &device, readback, byte_size] {
+        list.AddOnComplete([staging, device = &device, readback, byte_size] {
             // MaterializePayload uses a synchronous erased writer callback.
             struct WriterContext {
                 VulkanDevice* device;
@@ -154,7 +154,7 @@ void AddReadbackCompletion(VulkanDevice& device, VulkanCommandContext& context, 
                 return command.Data();
             }
         }();
-        context.AddOnComplete([staging, device = &device, destination, byte_size] {
+        list.AddOnComplete([staging, device = &device, destination, byte_size] {
             device->CopyData(destination, staging, byte_size);
         });
     }
@@ -201,6 +201,8 @@ public:
         cached_args(_cached_args),
         profiler(_profiler),
         query_profiling_enabled(_query_profiling_enabled) {}
+
+    VulkanCommandList& GetCommandList() { return cmd_list; }
 
     void VisitCmd(const Command* cmd) {
         cmd_list.BeginDescriptorCommand(cmd);
@@ -319,7 +321,7 @@ public:
             tmp_buffer.GetByteOffset()
         );
 
-        AddReadbackCompletion(*device, command_context, cmd);
+        AddReadbackCompletion(*device, cmd_list, cmd);
     }
 
     void Visit(const CopyBackTextureCmd& cmd) {
@@ -337,7 +339,7 @@ public:
             cmd.ArrayLayer()
         );
 
-        AddReadbackCompletion(*device, command_context, cmd);
+        AddReadbackCompletion(*device, cmd_list, cmd);
     }
 
     void Visit(const CopyTextureCmd& cmd) {
@@ -735,7 +737,7 @@ public:
     }
 
     void Visit(const QueryCmd& cmd) {
-        command_context.RecordQuery(cmd_list, cmd);
+        cmd_list.Queries().RecordQuery(cmd_list, cmd);
     }
 
     // RDG synchronizes public geometry inputs and AS outputs. Only private

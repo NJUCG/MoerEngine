@@ -57,8 +57,8 @@ VkResult VulkanSubmissionCompletion::ResolveGpuCompletion(VulkanDevice& device, 
             gpu_success  = true;
             release_safe = true;
             result       = VK_SUCCESS;
-            for (const auto& command_context : command_contexts) {
-                result = command_context->PrepareQueriesAfterGpuCompletion(context);
+            for (auto* list : recordings.lists) {
+                result = list->Queries().PrepareQueriesAfterGpuCompletion(context);
                 if (result != VK_SUCCESS) {
                     gpu_success  = false;
                     release_safe = false;
@@ -112,8 +112,8 @@ void VulkanSubmissionCompletion::PublishResults(VulkanDevice& device, VkResult r
     const std::string_view  query_failure_reason = gpu_success ?
                                                        "Vulkan query did not resolve after GPU completion" :
                                                        "Vulkan submission did not reach successful GPU completion";
-    for (const auto& command_context : command_contexts) {
-        command_context->PublishQueriesAfterGpuCompletion(query_batch, gpu_success, query_failure_reason);
+    for (auto* list : recordings.lists) {
+        list->Queries().PublishQueriesAfterGpuCompletion(query_batch, gpu_success, query_failure_reason);
     }
     submit.PublishPendingQueryErrors(query_failure_reason, query_batch);
     const GpuCompletionPublishBatch gpu_completion_batch = submit.gpu_completion_publish_batch.Valid() ?
@@ -131,8 +131,8 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& device, VulkanTimeline& 
 
     bool recycle_context = gpu_success && !device.IsFaulted();
     if (recycle_context) {
-        for (const auto& command_context : command_contexts) {
-            if (!command_context->CompleteSuccessCallbacks()) recycle_context = false;
+        for (auto* list : recordings.lists) {
+            if (!list->CompleteSuccessCallbacks()) recycle_context = false;
         }
     }
     for (auto& descriptor_lease : descriptor_leases) {
@@ -154,10 +154,10 @@ void VulkanSubmissionCompletion::Complete(VulkanDevice& device, VulkanTimeline& 
 
     submit.NotifyPendingGpuCompletions(gpu_completion_batch);
     submit.NotifyPendingQueries(query_batch);
-    for (const auto& command_context : command_contexts) {
-        command_context->NotifyQueriesAfterGpuCompletion(query_batch);
+    for (auto* list : recordings.lists) {
+        list->Queries().NotifyQueriesAfterGpuCompletion(query_batch);
     }
-    for (auto& command_context : command_contexts) {
+    for (auto& command_context : recordings.contexts) {
         device.GetCommandRecorder(context.queue_type).RecycleContext(
             std::move(command_context), gpu_submitted, recycle_context
         );

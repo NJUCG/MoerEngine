@@ -185,7 +185,8 @@ void NotifyVulkanNativeSubmission(
     EQueueType                   _queue,
     VkQueue                      _native_queue,
     const VulkanOperationResult& _outcome,
-    uint32                       _command_buffer_count
+    uint32                       _command_buffer_count,
+    uint32                       _command_pool_count
 ) noexcept {
     const VulkanNativeSubmissionObserver* observer =
         g_native_submission_observer.load(std::memory_order_acquire);
@@ -202,6 +203,7 @@ void NotifyVulkanNativeSubmission(
             .outcome             = _outcome,
             .empty_submit         = _command_buffer_count == 0,
             .command_buffer_count = _command_buffer_count,
+            .command_pool_count   = _command_pool_count,
         }
     );
 }

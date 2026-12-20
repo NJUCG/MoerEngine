@@ -35,7 +35,19 @@ struct VulkanSubmissionResult {
 };
 
 class VulkanTimeline;
-using VulkanRecordingContexts = Array<UniquePtr<VulkanCommandContext>>;
+
+// Contexts own storage once per submission. The independent list order drives
+// both vkQueueSubmit and all per-buffer query and readback completion phases.
+struct VulkanRecordingBatch {
+    Array<UniquePtr<VulkanCommandContext>> contexts;
+    Array<VulkanCommandList*>              lists;
+
+    VulkanCommandList& Append(VulkanCommandContext& context) {
+        auto& list = context.AcquireCommandList();
+        lists.push_back(&list);
+        return list;
+    }
+};
 
 // Owns work, recording outputs and leases until the submission decision.
 // Transfers cleanup and notification duties to VulkanSubmissionCompletion.
@@ -52,7 +64,7 @@ struct VulkanPendingSubmission {
     CmdSubmit                           submit;
     VulkanOperationContext              context;
     uint64                              timeline{0};
-    VulkanRecordingContexts             command_contexts;
+    VulkanRecordingBatch                recordings;
     bool                                has_native_commands{false};
     Array<VkSemaphoreSubmitInfo>        native_waits;
     Array<VkSemaphoreSubmitInfo>        native_signals;
@@ -77,7 +89,7 @@ struct VulkanSubmissionCompletion {
         bool                              _gpu_submitted,
         bool                              _owns_queue_timeline,
         CmdSubmit&&                       _submit,
-        VulkanRecordingContexts&&          _command_contexts,
+        VulkanRecordingBatch&&             _recordings,
         Array<VulkanDescriptorBufferLease>&& _descriptor_leases,
         Array<RHIResource*>&&             _deferred_releases
     ) noexcept :
@@ -88,7 +100,7 @@ struct VulkanSubmissionCompletion {
         gpu_submitted(_gpu_submitted),
         owns_queue_timeline(_owns_queue_timeline),
         submit(std::move(_submit)),
-        command_contexts(std::move(_command_contexts)),
+        recordings(std::move(_recordings)),
         descriptor_leases(std::move(_descriptor_leases)),
         deferred_releases(std::move(_deferred_releases)) {}
 
@@ -101,7 +113,7 @@ struct VulkanSubmissionCompletion {
     bool                            gpu_submitted{false};
     bool                            owns_queue_timeline{false};
     CmdSubmit                       submit;
-    VulkanRecordingContexts         command_contexts;
+    VulkanRecordingBatch            recordings;
     Array<VulkanDescriptorBufferLease> descriptor_leases;
     Array<RHIResource*>             deferred_releases;
     bool                            gpu_success{false};

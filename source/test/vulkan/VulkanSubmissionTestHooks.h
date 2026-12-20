@@ -190,6 +190,7 @@ struct VulkanNativeSubmissionEvent {
     VulkanOperationResult   outcome{};
     bool                    empty_submit{false};
     uint32                  command_buffer_count{0};
+    uint32                  command_pool_count{0};
 };
 
 using VulkanNativeSubmissionCallback =

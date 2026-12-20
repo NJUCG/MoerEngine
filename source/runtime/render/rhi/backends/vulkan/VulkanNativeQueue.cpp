@@ -126,7 +126,13 @@ VulkanOperationResult VulkanNativeQueue::Submit(
     const VulkanOperationResult outcome =
         device.SubmitOnQueue(queue, submit_info, fence, context);
 #if MOER_VULKAN_TEST_SUPPORT
-    NotifyVulkanNativeSubmission(type, queue, outcome, submit_info.commandBufferInfoCount);
+    uint32 pool_count = 0;
+    for (auto current = cmdlists.begin(); current != cmdlists.end(); ++current) {
+        if (std::none_of(cmdlists.begin(), current, [&](auto* other) {
+                return other->GetPoolHandle() == (*current)->GetPoolHandle();
+            })) ++pool_count;
+    }
+    NotifyVulkanNativeSubmission(type, queue, outcome, submit_info.commandBufferInfoCount, pool_count);
 #endif
     wait_infos.clear();
     signal_infos.clear();

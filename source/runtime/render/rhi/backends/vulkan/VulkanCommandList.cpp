@@ -82,7 +82,8 @@ std::string_view VulkanCommandPool::GetQueueName() const {
 }
 
 VulkanCommandList::VulkanCommandList(VulkanCommandPool& _command_pool) :
-    command_pool(_command_pool) {
+    command_pool(_command_pool),
+    queries(_command_pool.GetDevice(), _command_pool.GetQueueType()) {
     VulkanDevice&               device              = command_pool.GetDevice();
     VkCommandBufferAllocateInfo command_buffer_info = {
         .sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
@@ -123,6 +124,25 @@ VulkanCommandList::VulkanCommandList(VulkanCommandPool& _command_pool) :
 VulkanCommandList::~VulkanCommandList() {
     ResetTransientDescriptors();
     vkFreeCommandBuffers(command_pool.GetDevice().GetDevice(), command_pool.GetHandle(), 1, &command_buffer);
+}
+
+bool VulkanCommandList::CompleteSuccessCallbacks() noexcept {
+    bool succeeded = true;
+    for (auto& callback : on_complete) {
+        try {
+            if (callback) callback();
+        } catch (const std::exception& error) {
+            succeeded = false;
+            try {
+                LOG_ERROR("[RHIExecutor][Vulkan] command buffer completion callback threw: {}", error.what());
+            } catch (...) {
+            }
+        } catch (...) {
+            succeeded = false;
+        }
+    }
+    on_complete.clear();
+    return succeeded;
 }
 
 // Recording lifecycle.

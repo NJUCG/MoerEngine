@@ -1,16 +1,12 @@
 #pragma once
 
 #include "VulkanCommandList.h"
-#include "VulkanCommandQueries.h"
 #include "VulkanTemporaryBufferAllocator.h"
-
-#include <functional>
-#include <string_view>
-#include <utility>
 
 namespace Moer::Render {
 
-// A recording and its resources travel together through Submission and Completion.
+// One CPU owner at a time. Recordings in the same submission append command
+// buffers and temporary slices. Only Completion rewinds the whole workspace.
 class VulkanCommandContext {
 public:
     VulkanCommandContext(VulkanDevice* device, EQueueType queue_type);
@@ -20,12 +16,7 @@ public:
     VulkanCommandContext(VulkanCommandContext&&)                 = delete;
     VulkanCommandContext& operator=(VulkanCommandContext&&)      = delete;
 
-    VulkanCommandList& GetCommandList() {
-        return cmd_list;
-    }
-    void AddOnComplete(std::function<void()>&& func) {
-        on_complete.push_back(std::move(func));
-    }
+    VulkanCommandList& AcquireCommandList();
 
     VulkanTemporaryBufferAllocator& GetTemporaryBufferAllocator() {
         if (!temporary_buffer_allocator) {
@@ -33,28 +24,6 @@ public:
         }
         return *temporary_buffer_allocator;
     }
-
-    // Query recording. Slots and tokens belong to this context's recording.
-    void EnsureQueryCapacity(size_t timestamp_slot_count, size_t occlusion_pair_count);
-    void
-    ConfigureTimestampCapabilityForRecording(uint32 valid_bits, EVulkanTimestampQueryResetMode reset_mode);
-    void RecordQuery(VulkanCommandList& cmd_list, const QueryCmd& cmd);
-
-    [[nodiscard]] bool HasQueries() const noexcept {
-        return queries.HasQueries();
-    }
-
-    // Completion separates native readback, result publication, and callbacks.
-    [[nodiscard]] VkResult PrepareQueriesAfterGpuCompletion(const VulkanOperationContext& context) noexcept;
-
-    bool CompleteSuccessCallbacks() noexcept;
-
-    void PublishQueriesAfterGpuCompletion(
-        QueryPublishBatch batch,
-        bool              gpu_success,
-        std::string_view  failure_reason
-    ) noexcept;
-    void NotifyQueriesAfterGpuCompletion(QueryPublishBatch batch) noexcept;
 
     bool                      Reset();
     bool                      ResetAbandoned();
@@ -68,13 +37,12 @@ private:
 
     VulkanDevice* device;
 
-    // Release command buffers before the pool and callbacks.
     EQueueType                                queue_type{EQueueType::Ignore};
-    Array<std::function<void()>>              on_complete;
     VulkanCommandPool                         command_pool;
-    VulkanCommandList                         cmd_list;
     UniquePtr<VulkanTemporaryBufferAllocator> temporary_buffer_allocator;
-    VulkanCommandQueries                      queries;
+    // Stable addresses in submission order, destroyed before the owning pool.
+    Array<UniquePtr<VulkanCommandList>>        command_lists;
+    size_t                                    used_lists{0};
     VkSemaphore                               image_ready_semaphore{VK_NULL_HANDLE};
     bool                                      image_acquisition_pending{false};
 };
