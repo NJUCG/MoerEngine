@@ -348,56 +348,29 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         SharedPtr<CommandList>                    command_list{};
         CommandList::ManagedRecordingLease        lease{};
     };
-    struct ActiveRecordingTransactionGuard {
-        RHIRecordingGateRef* commit{nullptr};
-        Array<ManagedRecordingOwner>* owners{nullptr};
-        bool armed{false};
+    struct ManagedRecordings {
+        Array<ManagedRecordingOwner> owners;
+        RHIRecordingGateRef          observer;
 
-        void ReleaseLeases() noexcept {
-            if (owners == nullptr) {
-                return;
-            }
-            for (auto& owner : *owners) {
-                owner.lease.Release();
-            }
-            owners->clear();
+        ~ManagedRecordings() {
+            owners.clear();
+            if (observer) { observer->Fail(); }
         }
 
-        ~ActiveRecordingTransactionGuard() {
-            if (!armed) {
-                return;
-            }
-            // Release the frontend mutation lock before failing the commit
-            // gate. The RHI handoff may wake immediately and drain rejected
-            // sources on its executor thread.
-            ReleaseLeases();
-            if (commit != nullptr && *commit) {
-                (*commit)->Fail();
-            }
-        }
-
-        bool Commit() noexcept {
-            if (!armed || commit == nullptr || !*commit) {
-                return true;
-            }
-            // A successful commit is the only point at which the RHI worker
-            // may seal graph-managed CommandLists.
-            ReleaseLeases();
-            if (!(*commit)->Signal()) {
-                return false;
-            }
-            armed = false;
-            return true;
+        bool Finish() noexcept {
+            owners.clear();
+            auto gate = std::move(observer);
+            return !gate || gate->Signal();
         }
     };
 
-    // One shared commit gate prevents a partially recorded active graph from
-    // becoming visible to RHI when a later pass fails.
-    RHIRecordingGateRef active_recording_commit{};
-    Array<ManagedRecordingOwner> active_recording_owners{};
+    // Destruction order releases the managed leases before an abandoned batch
+    // drains its command lists. Only custom publishers observe a separate gate.
+    std::unique_ptr<RHIRecordingBatch> recording_batch;
+    ManagedRecordings recordings;
     try {
-        if (active_recording.enabled) {
-            active_recording_commit = RHIRecordingGate::Create();
+        if (active_recording.enabled && publish_frontend_sources) {
+            recordings.observer = RHIRecordingGate::Create();
         }
     } catch (const std::exception& exception) {
         compile_error =
@@ -408,11 +381,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         compile_error = "failed to create active recording transaction";
         return false;
     }
-    ActiveRecordingTransactionGuard active_transaction_guard{
-        .commit = &active_recording_commit,
-        .owners = &active_recording_owners,
-        .armed  = active_recording.enabled,
-    };
     executed = true;
 
     auto store_error = [](const std::shared_ptr<RecordingError>& error, std::string message) {
@@ -518,7 +486,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             RHIRecordingSource source{
                 .command_list = job.command_list,
                 .completion   = job.completion,
-                .commit       = active_recording_commit,
+                .commit       = recordings.observer,
             };
             if (unit.native_translate_class !=
                 ERHITranslateExecutionClass::Parallel) {
@@ -540,7 +508,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 try {
                     auto lease =
                         job.command_list->AcquireManagedRecordingLease();
-                    active_recording_owners.emplace_back(
+                    recordings.owners.emplace_back(
                         ManagedRecordingOwner{
                             .command_list = job.command_list,
                             .lease        = std::move(lease),
@@ -578,7 +546,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 }
                 if (source.command_list != job.command_list ||
                     source.completion != job.completion ||
-                    source.commit != active_recording_commit) {
+                    source.commit != recordings.observer) {
                     compile_error = "recording source configuration changed ownership for pass '" +
                                     pass.name + "'";
                     return false;
@@ -599,8 +567,8 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                         pass.name + "'; the gate must remain pending until recording finishes";
                     return false;
                 }
-                if (active_recording_commit &&
-                    active_recording_commit->Status() !=
+                if (recordings.observer &&
+                    recordings.observer->Status() !=
                         ERHIRecordingStatus::Pending) {
                     compile_error =
                         "recording source configuration completed the active "
@@ -719,14 +687,14 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             }
         };
 
-        // Register the unfinished sources before dispatch. RHI owns stable
-        // source order; worker completion order is irrelevant.
+        // The graph keeps the command lists. Only custom hooks see unfinished
+        // sources, so only that path needs a mutation check.
         Array<uint64> publication_generations{};
-        publication_generations.reserve(jobs.size());
-        for (const auto& job : jobs) {
-            publication_generations.emplace_back(
-                job.command_list->GetSealGeneration()
-            );
+        if (publish_frontend_sources) {
+            publication_generations.reserve(jobs.size());
+            for (const auto& job : jobs) {
+                publication_generations.emplace_back(job.command_list->GetSealGeneration());
+            }
         }
         try {
             // Publication is an admission-only phase. The producers have not
@@ -738,10 +706,10 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             if (publish_frontend_sources) {
                 publish_frontend_sources(std::move(frontend_sources));
             } else {
-                RHIExecutor::Get().SubmitRecording(
-                    std::move(frontend_sources),
-                    ERHIExecSubmitFlags::None
-                );
+                if (!recording_batch) {
+                    recording_batch = RHIExecutor::Get().ReserveRecording();
+                }
+                recording_batch->AddSources(std::move(frontend_sources));
             }
         } catch (const std::exception& exception) {
             compile_error =
@@ -752,7 +720,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             compile_error = "failed to publish frontend sources";
             return false;
         }
-        for (size_t index = 0; index < jobs.size(); ++index) {
+        for (size_t index = 0; index < publication_generations.size(); ++index) {
             const auto& job = jobs[index];
             const bool expected_gpu_profile_recorder =
                 job.gpu_profile_requested &&
@@ -771,8 +739,8 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     expected_legacy_profile_suppression ||
                 job.command_list->GetTranslateExecutionClass() !=
                     job.translate_execution_class ||
-                (active_recording_commit &&
-                 active_recording_commit->Status() !=
+                (recordings.observer &&
+                 recordings.observer->Status() !=
                      ERHIRecordingStatus::Pending)) {
                 compile_error =
                     "frontend source publisher mutated pending source state for pass '" +
@@ -887,11 +855,14 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         }
         pending_gate_guard.Disarm();
     }
-    // Make the already-published active graph consumable only after every
-    // producer has succeeded.
-    if (!active_transaction_guard.Commit()) {
+    // All workers have joined. Release leases before sealing the complete graph.
+    if (!recordings.Finish()) {
         compile_error =
             "active recording transaction gate completed before graph commit";
+        return false;
+    }
+    if (recording_batch && !recording_batch->Publish()) {
+        compile_error = "failed to publish the completed graph recording";
         return false;
     }
     timings.Commit(*this);

@@ -17,14 +17,6 @@ struct PreparedCommandListRejection {
     std::optional<CmdSubmit> payload{};
 };
 
-// Per-source cancellation progress: acquire the producer generation, reject its
-// metadata and payload signals, then allow callback notification.
-enum class ERecordingRejectionState : uint8 {
-    ProducerOwned,
-    SignalRejectionPending,
-    SignalRejectionComplete,
-};
-
 void ReportExecutorFailure(
     std::string_view          operation,
     std::string_view          stage,
@@ -51,21 +43,11 @@ void FinalizeRejectedCommandListGroup(
     std::string_view                                   reason
 ) noexcept;
 
-void FinalizeCancelledRecordingSources(
-    Array<RHIRecordingSource>&& sources,
-    std::string_view            reason,
-    Array<CommandList::RecordingRejectionPreparation>&
-                                         rejection_preparations,
-    Array<PreparedCommandListRejection>& prepared,
-    Array<ERecordingRejectionState>&     rejection_states
-) noexcept;
-
 void FinalizeFailedRecordingSources(
     Array<RHIRecordingSource>&&                        sources,
     std::string_view                                   reason,
     Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
     Array<PreparedCommandListRejection>&               prepared,
-    Array<ERecordingRejectionState>&                   rejection_states,
     Array<CmdSubmit>                        materialized_submits              = {},
     std::span<const size_t>                            metadata_signal_transfer_prefixes = {}
 ) noexcept;

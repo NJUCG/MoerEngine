@@ -21,9 +21,6 @@ struct RHIRecordingSubmitMetadata {
     float4                                     debug_label_color{GpuMarkerPalette::Pass()};
     std::optional<ERHIProfilingPhase>          profiling_phase{};
     std::optional<ERHITranslateExecutionClass> translate_execution_class{};
-    // Shutdown leaves this metadata untouched while either the producer or
-    // optional commit gate is Pending. Those fences remain with the opaque
-    // graph owner until the complete ownership boundary becomes terminal.
     Array<RHIRecordingFencePoint> wait_fences{};
     Array<RHIRecordingFencePoint> signal_fences{};
     /**
@@ -33,29 +30,35 @@ struct RHIRecordingSubmitMetadata {
     uint64 async_queue_scope{0};
 };
 
-// One independently recorded source. completion must be signalled only after
-// the producer has stopped mutating command_list. An optional commit gate adds
-// a graph-wide transaction boundary: the RHI worker may observe completed
-// producers early, but cannot seal any source until the owner commits the
-// complete graph. submit_metadata is immutable at publication and deliberately
-// contains data rather than an arbitrary Executor-thread callback, so
-// finalization cannot recursively Flush/Sync. The producer owns the only
-// mutable reference until it calls Signal()/Fail(). It must not call
-// RHIExecutor::Flush, Sync or ShutDown while recording; those are
-// ordering/lifecycle boundaries owned by the submitting thread.
+// Producer-side description. Only the graph and its recording hooks observe
+// per-range progress. The executor receives a complete immutable batch.
 struct RHIRecordingSource {
     SharedPtr<CommandList>     command_list{};
     RHIRecordingGateView       completion{};
     RHIRecordingGateView       commit{};
     RHIRecordingSubmitMetadata submit_metadata{};
-    // Stable, thread-safe cancellation seam for the CommandList generation
-    // being recorded. Shutdown may cancel pending host futures through these
-    // views without reading or destroying a producer-owned command stream.
-    // Publishing Error only bounds host waiters: it neither completes the
-    // completion/commit gates nor transfers CommandList ownership. An opaque
-    // producer must still stop mutation and Signal()/Fail() its gate.
+    // Refreshed when the graph registers this command generation.
     GpuCompletionCancellationView gpu_completion_cancellation{};
     QueryCancellationView         query_cancellation{};
+};
+
+// One FIFO position for an entire graph. The producer owns this object, adds
+// ranges before dispatch and joins every worker before publishing or abandoning
+// it. Shutdown can cancel host waits without acquiring any mutable command list.
+class RENDER_API RHIRecordingBatch final {
+public:
+    RHIRecordingBatch(const RHIRecordingBatch&) = delete;
+    RHIRecordingBatch& operator=(const RHIRecordingBatch&) = delete;
+    ~RHIRecordingBatch();
+
+    void AddSources(Array<RHIRecordingSource>&& sources);
+    [[nodiscard]] bool Publish();
+
+private:
+    friend class RHIExecutor;
+    RHIRecordingBatch();
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 class RENDER_API RHIExecutor {
@@ -80,29 +83,10 @@ public:
         RHIPresentRequest*   present = nullptr
     );
 
-    // Submit asynchronously recorded sources. They remain shared and mutable
-    // until their recording and optional commit gates complete; the Executor
-    // worker then seals them into CmdSubmit payloads in input order. A batch
-    // may use one common gate or a distinct gate per source through the
-    // RHIRecordingSource overload. If any producer or transaction fails, the
-    // whole group waits for all prerequisites, runs ordinary CommandList
-    // cleanup callbacks once, skips success callbacks, and never reaches a GPU
-    // queue. Shutdown cancellation remains non-blocking and does not inspect
-    // CommandLists whose producers may still be active.
-    void SubmitRecording(
-        SharedPtr<CommandList> command_list,
-        RHIRecordingGateRef    completion,
-        ERHIExecSubmitFlags    flags = ERHIExecSubmitFlags::FlushGPU
+    [[nodiscard]] std::unique_ptr<RHIRecordingBatch> ReserveRecording(
+        ERHIExecSubmitFlags flags = ERHIExecSubmitFlags::None
     );
-    void SubmitRecording(
-        Array<SharedPtr<CommandList>>&& command_lists,
-        RHIRecordingGateRef             batch_completion,
-        ERHIExecSubmitFlags             flags = ERHIExecSubmitFlags::FlushGPU
-    );
-    void SubmitRecording(
-        Array<RHIRecordingSource>&& sources,
-        ERHIExecSubmitFlags         flags = ERHIExecSubmitFlags::FlushGPU
-    );
+
     void Present(RHIPresentRequest&& present, bool flush = true);
 
     // Request publication of preceding pending submissions in Executor FIFO
@@ -139,10 +123,6 @@ private:
     // _backend_to_cancel is valid only when a generation is returned.
     std::optional<uint64>                  BeginShutdown(std::shared_ptr<RHIBackendExecutor>& backend_to_cancel);
     void                                  FinishShutdown(uint64 generation);
-    static std::vector<RHIRecordingGateRef> CollectRecordingPrerequisites(
-        const Array<RHIRecordingSource>& sources
-    );
-
     // Run on the Executor worker after preceding work has been processed.
     void ProcessSubmissionRequests(
         Array<CmdSubmit>&& submits,
