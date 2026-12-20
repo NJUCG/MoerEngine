@@ -257,22 +257,14 @@ void RHIExecutor::Submit(
     }
 
     try {
-        RHIExecutorWork work{
-            .prerequisites = {},
-            .callback      = [this, payload](ERHIExecutorWorkAction action) {
-                RHIPresentRequest* present = payload->GetPresent();
-                if (action != ERHIExecutorWorkAction::Execute) {
-                    FinalizeRejectedSubmissions(
-                        std::move(payload->submits),
-                        "executor work queue is stopped",
-                        present
-                    );
-                    return;
-                }
-                ProcessSubmissionRequests(std::move(payload->submits), payload->flags, present);
-            },
-        };
-        work_queue.Enqueue(std::move(work));
+        work_queue.Enqueue([this, payload](ERHIExecutorWorkAction action) {
+            RHIPresentRequest* present = payload->GetPresent();
+            if (action == ERHIExecutorWorkAction::Cancel) {
+                FinalizeRejectedSubmissions(std::move(payload->submits), "executor work queue is stopped", present);
+                return;
+            }
+            ProcessSubmissionRequests(std::move(payload->submits), payload->flags, present);
+        });
     } catch (...) {
         RHIPresentRequest* present = payload->GetPresent();
         FinalizeRejectedSubmissions(
@@ -378,13 +370,10 @@ void RHIExecutor::Present(RHIPresentRequest&& present, bool flush) {
 }
 
 void RHIExecutor::Flush() {
-    work_queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {},
-        .callback      = [this](ERHIExecutorWorkAction action) {
-            if (action == ERHIExecutorWorkAction::Execute) {
-                ProcessFlushRequest();
-            }
-        },
+    work_queue.Enqueue([this](ERHIExecutorWorkAction action) {
+        if (action == ERHIExecutorWorkAction::Execute) {
+            ProcessFlushRequest();
+        }
     });
 }
 
@@ -415,20 +404,17 @@ void RHIExecutor::Sync(ERHISyncDepth depth) {
     }
     JoinOpenRecordings();
     auto completion = std::make_shared<ExecutorSyncCompletion>();
-    work_queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {},
-        .callback      = [this, depth, completion](ERHIExecutorWorkAction action) {
-            try {
-                if (action == ERHIExecutorWorkAction::Execute) {
-                    ProcessSyncRequest(depth);
-                } else {
-                    throw std::runtime_error("Sync cancelled before backend publication");
-                }
-                completion->Signal();
-            } catch (...) {
-                completion->Signal(std::current_exception());
+    work_queue.Enqueue([this, depth, completion](ERHIExecutorWorkAction action) {
+        try {
+            if (action == ERHIExecutorWorkAction::Execute) {
+                ProcessSyncRequest(depth);
+            } else {
+                throw std::runtime_error("Sync cancelled before backend publication");
             }
-        },
+            completion->Signal();
+        } catch (...) {
+            completion->Signal(std::current_exception());
+        }
     });
     completion->Wait();
 }
@@ -541,11 +527,8 @@ void RHIExecutor::ShutDown() {
         backend_to_cancel->BeginShutdown();
     }
 
-    // Stop accepting work before taking the final pending batch. The
-    // worker's stop token interrupts an unfinished recording gate, rejects it
-    // and every later FIFO operation, and joins without depending on producer
-    // progress. Any callback already inside ProcessSubmissionRequests/ProcessSyncRequest is allowed
-    // to finish before backend ownership is detached below.
+    // Release host observers of producer-owned graphs, then drain the sealed
+    // FIFO before detaching the backend. Only a producer may drain its lists.
     executor.CancelOpenRecordings();
     executor.work_queue.ShutDown();
 

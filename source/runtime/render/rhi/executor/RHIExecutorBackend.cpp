@@ -255,6 +255,11 @@ private:
 } // namespace
 
 std::shared_ptr<RHIBackendExecutor> CreateBackendExecutor(uint32 submission_batch_window) {
+    // A ready graph can reach publication while the executor is running
+    // without a device. Reject through the normal batch failure path.
+    if (!RenderDevice::IsInitialized()) {
+        throw std::runtime_error("RHI submission requires an initialized render device");
+    }
     switch (RenderDevice::Get().GetRHIType()) {
         case ERHIType::Vulkan:
 #if !defined(__APPLE__)
