@@ -484,7 +484,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
     }
 
     bool              skip_present = false;
-    bool              split_graph_profiling_frame = false;
+    RenderGraph::GraphicsExecution graphics_execution{.profile_frame = true};
     PresentReceiptRef main_present_receipt{};
     if (!main_presentation_current ||
         !frame_packet.window.IsDrawable() ||
@@ -847,8 +847,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                             LOG_INFO("[RenderGraph][DebugDump]\n{}", dump);
                         }
                     }
-                    // Preserve one native frame submission while RDG owns every
-                    // application-resource barrier and the complete command order.
+                    // Close the caller's marker before any external pass can seal this stream.
                     if (renderer_marker) {
                         renderer_marker->Close();
                     }
@@ -868,11 +867,11 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                         };
                         // The caller-owned frame stream is the first logical
                         // profiling source. Per-pass frontend sources follow
-                        // it while still sharing the final native submit.
+                        // it in compiled order, including across external work.
                         gpu_profiling.source_order_base = graph_source_order_base + 1;
                     }
-                    const bool graph_recorded = graph.RecordAndMergeFrontendCommands(
-                        cmd_list, parallel_recording_enabled, gpu_profiling, nullptr,
+                    const bool graph_recorded = graph.ExecuteGraphicsPlan(
+                        cmd_list, graphics_execution, parallel_recording_enabled, gpu_profiling,
                         parallel_recording_enabled ? &recording_profile : nullptr
                     );
                     if (!graph_recorded) {
@@ -1155,24 +1154,21 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             }
 
 #if WITH_CUDA
-            const bool run_cuda = tensor_rt_pass && has_meshes && raster_config.ai_is_cuda_enabled;
-            if (run_cuda) {
-                compile_and_record(graph);
-                const auto prefix_accepted = device.CreateFence();
-                cmd_list.Signal(prefix_accepted, 1);
-                RHIExecutor::Get().Submit(
-                    cmd_list.FinishRecording().SetProfilingPhase(ERHIProfilingPhase::Begin),
-                    ERHIExecSubmitFlags::FlushGPU
+            if (tensor_rt_pass && has_meshes && raster_config.ai_is_cuda_enabled) {
+                graph.AddExternalPass(
+                    "TensorRT",
+                    [&](RenderGraph::PassBuilder& pass) {
+                        using Access = RenderGraph::TextureAccessType;
+                        pass.Read(graph_resources.ao_final, Access::External)
+                            .Read(graph_resources.ao_history_read, Access::External)
+                            .Read(graph_resources.depth, Access::External)
+                            .Read(graph_resources.camera_motion_vector, Access::External)
+                            .ReadWrite(graph_resources.lighting_output, Access::External);
+                    },
+                    tensor_rt_pass->PrepareExternalPass(raster_context, raster_config, *raster_ao_frame)
                 );
-                RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-                if (!prefix_accepted->WaitSubmitted(1)) {
-                    throw std::runtime_error("Raster pre-CUDA graph submission was rejected");
-                }
-                split_graph_profiling_frame = true;
-                // The interop owner releases Sampled images to CUDA in
-                // GENERAL, waits for CUDA, then reacquires them as Sampled.
-                processing_image =
-                    tensor_rt_pass->Process(raster_context, raster_config, *raster_ao_frame);
+                processing_image          = raster_context.textures.lighting_output;
+                processing_image_resource = graph_resources.lighting_output;
             }
 #endif
             auto add_postprocess = [&](RenderGraph& graph) {
@@ -1372,19 +1368,8 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                     graph.Export(graph_resources.window_framebuffer);
                 }
             };
-#if WITH_CUDA
-            if (run_cuda) {
-                RenderGraph postprocess_graph("RasterAfterCUDA", RenderGraph::DeviceQueueTopology());
-                import_graph_resources(postprocess_graph);
-                processing_image_resource = graph_resources.lighting_output;
-                add_postprocess(postprocess_graph);
-                compile_and_record(postprocess_graph);
-            } else
-#endif
-            {
-                add_postprocess(graph);
-                compile_and_record(graph);
-            }
+            add_postprocess(graph);
+            compile_and_record(graph);
             raster_pipeline_recorded = true;
         }
 
@@ -1444,18 +1429,12 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
     {
         MOER_PROFILE_SCOPE("Raster.SubmitFrame");
         CmdSubmit frame_submit =
-            cmd_list.FinishRecording()
+            graphics_execution.FinishRecording(cmd_list)
                 .DebugLabel(
                     std::format("Raster Frame {}", frame_packet.frame_id),
                     GpuMarkerPalette::Frame()
                 )
                 .Signal(timeline, time);
-        if (split_graph_profiling_frame) {
-            frame_submit.SetProfilingPhase(ERHIProfilingPhase::End);
-        } else {
-            frame_submit.TickProfiling();
-        }
-
         std::optional<RHIPresentRequest> present_request{};
 
         if (!skip_present) {

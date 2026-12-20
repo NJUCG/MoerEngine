@@ -15,14 +15,13 @@
 #include "misc/STL.h"
 #include "misc/Traits.h"
 #include "platform/Platform.h"
-#include "rhi/executor/RHIExecutor.h"
+#include "rendergraph/RenderGraph.h"
 #include "rhi/backends/vulkan/VulkanDevice.h"
 #include "rhi/backends/vulkan/VulkanTimeline.h"
 #include <cuda_runtime.h>
 #include <cusolverDn.h>
-#include <initializer_list>
+#include <functional>
 #include <stdexcept>
-#include <unordered_set>
 #include <vector>
 
 #include "RasterResource.h"
@@ -401,32 +400,14 @@ private:
     }
 }; // namespace Moer::Render::Raster
 
-// A synchronous interop boundary between two compiled graphics graphs.
-// Public images enter and leave in Sampled; CUDA owns them in GENERAL while
-// its stream runs. RHI owns every Vulkan submit, including semaphore waits.
+// CUDA owns its stream and imported semaphores. RDG owns image transitions and Vulkan submission.
 struct CudaInteropBoundary {
     cudaStream_t stream_to_run{};
 
-    CudaInteropBoundary(RasterContext& context, std::initializer_list<TextureRef> resources) :
-        CudaInteropBoundary(context.device, resources) {}
-
-    CudaInteropBoundary(RenderDevice& device, std::initializer_list<TextureRef> resources) :
+    explicit CudaInteropBoundary(RenderDevice& device) :
         vulkan_device(CudaVulkanTools::getVulkanDevice(device)),
         before(device.CreateFence()),
-        after(device.CreateFence()),
-        acquired(device.CreateFence()) {
-        std::unordered_set<Texture*> unique;
-        for (const auto& texture : resources) {
-            if (!texture) {
-                throw std::invalid_argument("CUDA interop requires physical textures");
-            }
-            if (unique.emplace(texture.Get()).second) {
-                textures.push_back(texture);
-            }
-        }
-        if (textures.empty()) {
-            throw std::invalid_argument("CUDA interop requires a nonempty resource set");
-        }
+        after(device.CreateFence()) {
         try {
             ImportTimeline(before, cuda_before);
             ImportTimeline(after, cuda_after);
@@ -443,8 +424,7 @@ struct CudaInteropBoundary {
     }
 
     ~CudaInteropBoundary() {
-        // AcquireFromCuda() normally drains the boundary. Also drain on exceptional exit
-        // before imported textures or CUDA engine buffers can be destroyed.
+        // An exception during launch can leave CUDA work using the imported images.
         if (stream_to_run) {
             cudaStreamSynchronize(stream_to_run);
         }
@@ -462,54 +442,39 @@ struct CudaInteropBoundary {
     CudaInteropBoundary(const CudaInteropBoundary&)            = delete;
     CudaInteropBoundary& operator=(const CudaInteropBoundary&) = delete;
 
-    void ReleaseToCuda() {
-        ++value;
-        CommandList commands(EQueueType::Graphics);
-        RecordTransfer(commands, true);
-        commands.Signal(before, value);
-        RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
-        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-        if (!before->WaitSubmitted(value)) {
-            throw std::runtime_error("CUDA release submission was rejected");
-        }
-        cudaExternalSemaphoreWaitParams wait{};
-        wait.params.fence.value = value;
-        Require(
-            cudaWaitExternalSemaphoresAsync(&cuda_before, &wait, 1, stream_to_run), "wait for Vulkan release"
-        );
-    }
-
-    void AcquireFromCuda() {
-        cudaExternalSemaphoreSignalParams signal{};
-        signal.params.fence.value = value;
-        Require(
-            cudaSignalExternalSemaphoresAsync(&cuda_after, &signal, 1, stream_to_run), "signal Vulkan acquire"
-        );
-        // A failed CUDA operation must not publish a Vulkan wait on a signal
-        // that will never execute. This also bounds reuse of TensorRT buffers.
-        Require(cudaStreamSynchronize(stream_to_run), "complete CUDA work before Vulkan acquire");
-        auto& external_timeline = CudaVulkanTools::getVulkanTimeline(after);
-        external_timeline.MarkSubmitted(value);
-        external_timeline.RecordGpuCompletion(value);
-
-        CommandList commands(EQueueType::Graphics);
-        RecordTransfer(commands, false);
-        commands.Signal(acquired, value);
-        RHIExecutor::Get().Submit(
-            commands.FinishRecording().Wait(after.Get(), value), ERHIExecSubmitFlags::FlushGPU
-        );
-        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-        if (!acquired->WaitSubmitted(value) || !acquired->Wait(value)) {
-            throw std::runtime_error("CUDA acquire submission did not complete");
-        }
+    RenderGraph::ExternalPass MakeExternalPass(std::function<void()> launch) {
+        const uint64 point = ++value;
+        return {
+            .release = {before, point},
+            .acquire = {after, point},
+            .execute = [this, point, launch = std::move(launch)] {
+                cudaExternalSemaphoreWaitParams wait{};
+                wait.params.fence.value = point;
+                Require(
+                    cudaWaitExternalSemaphoresAsync(&cuda_before, &wait, 1, stream_to_run),
+                    "wait for Vulkan release"
+                );
+                launch();
+                cudaExternalSemaphoreSignalParams signal{};
+                signal.params.fence.value = point;
+                Require(
+                    cudaSignalExternalSemaphoresAsync(&cuda_after, &signal, 1, stream_to_run),
+                    "signal Vulkan acquire"
+                );
+                // Surface asynchronous errors before publishing a wait. Scratch buffers and
+                // imported images can also be reused as soon as the graph returns.
+                Require(cudaStreamSynchronize(stream_to_run), "complete CUDA work before Vulkan acquire");
+                auto& timeline = CudaVulkanTools::getVulkanTimeline(after);
+                timeline.MarkSubmitted(point);
+                timeline.RecordGpuCompletion(point);
+            }
+        };
     }
 
 private:
-    VulkanDevice&           vulkan_device;
-    FenceRef                before;
-    FenceRef                after;
-    FenceRef                acquired;
-    std::vector<TextureRef> textures;
+    VulkanDevice& vulkan_device;
+    FenceRef      before;
+    FenceRef      after;
     cudaExternalSemaphore_t cuda_before{};
     cudaExternalSemaphore_t cuda_after{};
     uint64                  value{};
@@ -540,37 +505,6 @@ private:
         const auto result        = cudaImportExternalSemaphore(&imported, &desc);
         CudaVulkanTools::CloseWin32Handle(handle);
         Require(result);
-    }
-
-    void RecordTransfer(CommandList& commands, bool release) const {
-        const auto sampled = BarrierState::Texture(
-            ERHIPipelineStageFlags::PS_ALL_COMMANDS,
-            // Export all preceding Vulkan writes, including writes made
-            // available by the graph's transition back to Sampled.
-            release ? ERHIAccessFlags::MEMORY_READ | ERHIAccessFlags::MEMORY_WRITE :
-                      ERHIAccessFlags::SHADER_READ,
-            ETextureLayout::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-        );
-        const auto external = BarrierState::Texture(
-            ERHIPipelineStageFlags::PS_ALL_COMMANDS,
-            ERHIAccessFlags::MEMORY_READ | ERHIAccessFlags::MEMORY_WRITE,
-            ETextureLayout::TEXTURE_LAYOUT_COMMON
-        );
-        std::vector<BarrierCreateInfo> barriers;
-        for (const auto& texture : textures) {
-            TextureView view(texture);
-            view.num_mips  = texture->GetNumMips();
-            view.num_array = texture->GetNumArray();
-            auto barrier   = BarrierCreateInfo::Transition(
-                view, release ? sampled : external, release ? external : sampled, texture->GetAspectFlags()
-            );
-            barrier.queue_transfer = release ?
-                                         BarrierQueueTransfer::ReleaseToExternal(EQueueType::Graphics) :
-                                         BarrierQueueTransfer::AcquireFromExternal(EQueueType::Graphics);
-            barriers.push_back(barrier);
-        }
-        commands.Barriers(barriers);
-        commands.AddCallback([owners = textures, incoming = before, outgoing = after] {});
     }
 };
 

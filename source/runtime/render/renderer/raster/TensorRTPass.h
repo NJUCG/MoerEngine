@@ -63,10 +63,7 @@ struct TensorRTResource {
         color(context, color_tex),
         motion(context, motion_tex),
         prev_ao(context, prev_ao_tex),
-        interop(context, {ao_tex, depth_tex, color_tex, motion_tex, prev_ao_tex}) {
-
-        ;
-    };
+        interop(context.device) {}
     ~TensorRTResource() = default;
 
     TensorRTResource(const TensorRTResource&)            = delete;
@@ -831,17 +828,17 @@ public:
 
     */
 
-    RasterTexture Process(RasterContext& context, const RasterConfig& ui_config, const AoFrameResources& frame) {
+    RenderGraph::ExternalPass PrepareExternalPass(
+        RasterContext& context, const RasterConfig& ui_config, const AoFrameResources& frame
+    ) {
         assert(ui_config.ai_is_cuda_enabled);
-        if (!context.cmd_list.IsEmpty()) {
-            throw std::logic_error("TensorRT requires a submitted compiled graphics prefix");
-        }
-
         const auto& ao = frame.final_ao[0].tex;
         const auto& previous_ao = frame.final_ao[1].tex;
         const auto& motion = frame.camera_motion.tex;
         if (res->ao.moer_texture != ao || res->prev_ao.moer_texture != previous_ao ||
-            res->motion.moer_texture != motion) {
+            res->motion.moer_texture != motion ||
+            res->color.moer_texture.Get() != context.textures.lighting_output.tex.Get() ||
+            res->depth.moer_texture.Get() != context.textures.depth->CastToTextureRef().Get()) {
             RecreateResource(
                 context,
                 ao,
@@ -852,26 +849,22 @@ public:
             );
         }
 
-        // log
-
         LogTips(ui_config);
+        return res->interop.MakeExternalPass(
+            [this, index = frame.write_index, history = frame.has_previous_output,
+             ldr = ui_config.ai_trt_force_ldr, feature = ui_config.ai_trt_visualize_buffer] {
+                RunInference(index, history, ldr, feature);
+            }
+        );
+    }
 
-        // signal
-
-        res->interop.ReleaseToCuda();
-
-        // cuda
-
-        // TODO: 优化一下 cudaStreamSynchronize(res->interop.stream_to_run)
+private:
+    void RunInference(uint32 index, bool history, bool force_ldr, const std::string& feature) {
         auto sync = [&]() {
             checkCudaErrors(cudaStreamSynchronize(res->interop.stream_to_run));
         };
 
-        // engine1->LoadRandomValueToBuffers(*res);
-        // engine1->LoadZeroToBuffers();
-        engine1->Engine1_LoadTexturesToBuffers(
-            *res, frame.write_index, frame.has_previous_output, false, ui_config.ai_trt_force_ldr
-        );
+        engine1->Engine1_LoadTexturesToBuffers(*res, index, history, false, force_ldr);
         sync();
 
         engine1->Run(res->interop.stream_to_run);
@@ -886,26 +879,15 @@ public:
         // CheckBuf();
 
         VisualizeFeature(
-            (ui_config.ai_trt_visualize_buffer.starts_with("Engine1") ? *engine1 : *engine2),
+            feature.starts_with("Engine1") ? *engine1 : *engine2,
             res->color,
-            ui_config.ai_trt_visualize_buffer.substr(8).c_str(),
+            feature.substr(8).c_str(),
             res->interop.stream_to_run,
             1.0f,
-            ui_config.ai_trt_force_ldr
+            force_ldr
         );
-
-        sync();
-
-        // wait
-
-        res->interop.AcquireFromCuda();
-
-        // return
-
-        return context.textures.lighting_output;
     }
 
-private:
     void LogTips(const RasterConfig& ui_config) {
         if (ui_config.ao_mode != EAoMode::RTAO) {
             static LoopedTimer timer(2.0);
