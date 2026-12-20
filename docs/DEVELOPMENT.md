@@ -355,9 +355,11 @@ Vulkan 校验声明覆盖范围及提交顺序，并把屏障翻译到原生命�
 同状态只读访问无需屏障；buffer 字节区间和 texture aspect/mip/layer 范围直接保留。
 新增入口应补充 RDG 资源声明或明确的私有同步协议。
 
-Raster 和光追由 `RenderGraph::RecordPlan` 统一划分录制区间。任务在区间内顺序记录命令与屏障，
-随后立即翻译能独立录制的 Graphics 和 Compute 命令。同一次提交内，任务可以持有一个 Context 连续录制多个 CB。
-各区间的 CPU 录制与翻译耗时用于估算后续负载。具体所有权见[渲染帧的数据与资源边界](RENDERER_FRAME_OWNERSHIP.md)。
+Raster 和光追主图都通过 `RenderGraph::ExecuteGraphicsPlan` 录制。启用并行录制后，`RecordPlan` 按历史 CPU 耗时划分连续区间。
+任务顺序写入命令和屏障，随即翻译能独立录制的区间。同一份提交中，每个任务可以用一个 Context 录制多个主命令缓冲。
+所有任务汇合后，RDG 按编译顺序合并区间。渲染器补齐帧尾，由 `GraphicsExecution::FinishRecording` 封闭命令，
+`Renderer::SubmitGraphicsFrame` 统一附加帧时间线信号和可选的主窗口 Present 请求。
+普通帧的主图只需一次 Graphics 提交。外部工作和导出读回的边界见[渲染帧的数据与资源边界](RENDERER_FRAME_OWNERSHIP.md)。
 
 Vulkan 提交统一由 `RHIExecutor` 调度。Translate 接收整份原生录制结果，或完整翻译一份 RHI 命令流。
 Submission 独占原生提交，Completion 在 GPU 完成后发布结果、执行回调和回收资源。
@@ -375,12 +377,13 @@ Executor 模块集中在 `source/runtime/render/rhi/executor/`，调用方通过
 `RHIExecutorRejection.cpp` 负责失败、取消时的结果通知和清理；
 `RHIExecutorBackend.cpp` 负责后端工厂及非 Vulkan 队列适配。
 `RHIExecutorWorkQueue` 持有 Executor 工作线程，所有操作统一通过 `Enqueue` 入队。
-`ExecuteFrontendRecordingPlan` 的生产者持有可变的命令列表。`RHIRecordingBatch` 只向执行器登记汇合和取消通知，
-以便 `Sync` 等待已开始的批次，关闭时唤醒等待查询和 GPU 完成结果的线程。普通提交无需等待录制中的图。
-调用方直接持有的 Graphics 命令列表由调用方负责封闭并提交，`Sync` 不会代为交付。
-全部任务结束、录制租约释放后，`RHIRecordingBatch::Publish` 封闭列表，按编译顺序将整批提交一次性送入 FIFO。
-任一组失败时，图的所有者负责拒绝信号和清理回调。关闭期间执行器先取消主机等待，
-录制任务停下后再由图的所有者清理可变命令。FIFO 按顺序处理已接收的工作，停止接收后到达的新请求在调用线程取消。
+调用方持有的 Graphics 命令列表由调用方封闭并提交，`Sync` 不会代为交付。
+`ExecuteFrontendRecordingPlan` 保留独立的队列提交。例如，运行时资源先经 Copy 上传，再由 Graphics 接管。
+RDG 持有各区间的命令列表，在派发任务前通过 `ObserveRecording` 登记汇合点和当前代的取消通知。
+`Sync` 等待此前登记的录制，其他已准备好的提交可以先进入 FIFO。
+全部任务结束、录制租约释放后，`SubmitRecorded` 封闭各列表，按编译顺序一次性交付。
+关停时执行器先唤醒等待查询和 GPU 完成结果的线程。生产者停止后，图的所有者通过 `DiscardRecording`
+拒绝未交付的信号并清理回调。FIFO 按顺序处理已接收的工作，停止接收后到达的新请求在调用线程取消。
 如果此时尚未创建设备，已封闭的提交走后端创建失败的拒绝路径，信号和清理回调仍会收到结果。
 `RHIExecutorInternal.h` 只声明实现文件间共享的辅助函数。
 测试钩子放在模块内的 `executor/testing/`，不再由公共 `RHIExecutor.h` 暴露。
@@ -444,5 +447,7 @@ GPU 资源依赖、Token 与 `DependsOn` 仍约束命令执行顺序，不隐含
 UI frame packet 状态推进和 Culling 共享读回槽仍保留串行约束。D3D12 和 Vulkan 的 bindless 注册可直接取得描述符索引，命令保留录制时的注册快照。
 不可变上传、已准备的 AS 命令及仅声明 GPU 边界的 pass 可以并行录制。CPU 准备使用 Setup pass，
 接受/完成后的状态更新继续归提交回调所有；原来的 MainThread、CpuPrepare、ExternalControl
-执行模型及 caller-owned CommandList 衔接已经移除。原生翻译策略保持独立，NRD 的前端录制
-可以并行，而 NRI 可变缓存仍由后端 `SerialControl` 保护。
+执行模型及 caller-owned CommandList 衔接已经移除。
+NRD 的前端录制可以并行，操作 NRI 可变缓存的原生命令保持 `SerialControl`。
+Vulkan 为它预留命令缓冲，等整份提交确定采用原生录制结果后再由封闭线程执行。
+若需要完整回退，预留的命令缓冲直接丢弃，SDK 调用只在后端执行一次。
