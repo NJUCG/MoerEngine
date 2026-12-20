@@ -477,7 +477,13 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     recording_pass.references = std::move(pass_state.references);
                     recording_pass.accesses  = std::move(pass_state.accesses);
                 }
-                job.callbacks->emplace_back(std::move(member.record));
+                // Logical-only recording has no GPU handoff. Its graph still
+                // owns the declared parameters even if the observer drops the stream.
+                if (active_recording.enabled) {
+                    job.callbacks->emplace_back(std::move(member.record));
+                } else {
+                    job.callbacks->emplace_back(member.record);
+                }
                 job.passes.emplace_back(std::move(recording_pass));
                 if (configure_recording_source) {
                     source_passes.emplace_back(MakeExecutedPassInfo(member_unit.pass));
