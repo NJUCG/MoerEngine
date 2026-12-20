@@ -13429,7 +13429,8 @@ void RunMultiviewCubeAttachmentDraw(ShaderManager& shader_manager) {
         ERHIAccessFlags::COLOR_ATTACHMENT_WRITE, ETextureLayout::TEXTURE_LAYOUT_COLOR_ATTACHMENT);
     const auto depth = BarrierState::Texture(
         ERHIPipelineStageFlags::PS_EARLY_FRAGMENT_TESTS | ERHIPipelineStageFlags::PS_LATE_FRAGMENT_TESTS,
-        ERHIAccessFlags::DEPTH_STENCIL_WRITE, ETextureLayout::TEXTURE_LAYOUT_DEPTH_STENCIL_WRITE);
+        ERHIAccessFlags::DEPTH_STENCIL_READ | ERHIAccessFlags::DEPTH_STENCIL_WRITE,
+        ETextureLayout::TEXTURE_LAYOUT_DEPTH_STENCIL_WRITE);
     draw_commands.Barriers({
         BarrierCreateInfo::Transition(cube->GetView().Slice(0, view_count), undefined, color, ETextureAspectFlags::COLOR),
         BarrierCreateInfo::Transition(depth_array->GetView().Slice(0, view_count), undefined, depth, ETextureAspectFlags::DEPTH_SLICE)});
