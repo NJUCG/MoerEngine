@@ -349,9 +349,9 @@ NRD 的公共纹理依赖也由图声明：RELAX 读取 motion，REBLUR 还可�
 并依据实际结束状态将公共纹理恢复到声明状态，再交回 RDG；插件不再访问后端资源 tracker。
 其串行 native 录制约束来自 NRI 的可变 descriptor 和 command-buffer 缓存，与资源依赖分析无关。
 
-Vulkan 只接受 `Compiled` 命令流；任何非空的非 compiled 提交和推断式 barrier 都在 native
-录制之前被拒绝。旧 reorderer、状态 tracker、preferred-state 恢复、StateSeed 和分层 native
-并行录制器已经移除。后端仅将完整屏障翻译为 Vulkan 屏障，并校验范围与队列端点。
+所有 RHI 命令流使用显式资源状态。RDG 在录制前生成依赖计划，录制时将访问声明和完整屏障
+写进命令流。直接调用 RHI 的代码通过 `CommandList::Barriers` 指定前后状态、资源范围和队列端点。
+Vulkan 校验声明覆盖范围及提交顺序，并把屏障翻译到原生命令缓冲。
 同状态只读访问无需屏障；buffer 字节区间和 texture aspect/mip/layer 范围直接保留。
 新增入口应补充 RDG 资源声明或明确的私有同步协议。
 
@@ -362,10 +362,12 @@ Vulkan 只接受 `Compiled` 命令流；任何非空的非 compiled 提交和推
 Vulkan 提交统一由 `RHIExecutor` 调度：Translate 只录制并交接拥有资源的提交包，Submission
 独占原生提交，Completion 在 GPU 完成后发布结果并回收。Queue 不再保存另一套 RHI 工作队列；
 直接调用 Queue 的 `Execute/Present/Wait` 会被拒绝，依赖随提交包交给 Executor。
-RHI 层的 `RHISubmissionRequest` 表示一份带逻辑队列选择的 `CmdSubmit`，
-`RHISubmissionBatch` 将一组请求、拓扑和可选 Present 一起交给后端。
-`Submit` 接管请求并排入 Executor 工作队列，`ProcessSubmissionRequests` 在该线程暂存或发布请求；
-`ProcessFlushRequest` 和 `ProcessSyncRequest` 分别处理发布与同步边界。
+调用方使用 `CommandList::FinishRecording()` 封闭一代命令。`CmdSubmit` 携带唯一的目标队列，
+`RHIExecutor::Submit` 接收单份命令或一组有序命令。跨队列依赖由 RDG 生成的等待和信号表达。
+`RHISubmissionBatch` 可以包含多条队列的提交以及一次可选的 Present。一次提交内部的翻译区间
+只决定如何录制多个命令缓冲，所有区间共用同一个原生提交结果和完成点。
+`ProcessSubmissionRequests` 在执行器线程暂存或发布命令，`ProcessFlushRequest` 和
+`ProcessSyncRequest` 分别处理发布与同步边界。
 Executor 模块集中在 `source/runtime/render/rhi/executor/`，调用方通过
 `rhi/executor/RHIExecutor.h` 使用公共入口。实现按责任分开：
 `RHIExecutor.cpp` 保留入口、批次发布和生命周期；
@@ -373,8 +375,11 @@ Executor 模块集中在 `source/runtime/render/rhi/executor/`，调用方通过
 `RHIExecutorRejection.cpp` 负责失败、取消时的结果通知和清理；
 `RHIExecutorBackend.cpp` 负责后端工厂及非 Vulkan 队列适配。
 `RHIExecutorWorkQueue` 持有 Executor 工作线程，所有操作统一通过 `Enqueue` 入队。
-任务的 `prerequisites` 表示需要等待的 CPU 录制条件；即使为空也遵循 FIFO 顺序。
-回调接收 `Execute`、`Reject` 或 `Cancel`，分别执行正常处理、录制失败收尾或关闭取消收尾。
+通过 `ExecuteFrontendRecordingPlan` 交付命令时，RDG 用 `ReserveRecording` 为整图预留一个 FIFO 位置。
+生产者持有命令列表并等待所有录制任务结束。执行器在这个位置只等待一次发布结果。
+生产者释放录制租约并封闭全部列表后，`RHIRecordingBatch::Publish` 一次性交付有序提交包。
+任一组失败时，图的所有者负责拒绝信号和清理回调。关闭期间执行器可以先取消主机等待，
+录制任务停下后再由图的所有者清理可变命令。已经交付的包由执行器按正常拒绝路径清理。
 `RHIExecutorInternal.h` 只声明实现文件间共享的辅助函数。
 测试钩子放在模块内的 `executor/testing/`，不再由公共 `RHIExecutor.h` 暴露。
 各图形 API 的实现统一放在 `rhi/backends/` 下的 `vulkan/`、`metal/`、`d3d12/`，
@@ -395,8 +400,6 @@ Vulkan 的 `RunTranslateThread` 和 `RunSubmissionThread` 对应后端的两条�
 同一份完成记录仍先发布全部 Query / GPU completion 终态，再依次执行 GPU completion、Query、普通和成功通知；
 资源保活覆盖自身回调，单个队列 Sync 等待本队列 CPU 退役，全局 Sync 逐一排空所有队列。
 RHI 阶段线程禁止通过 Query / GPU completion Future 阻塞等待尚未终态的结果，避免回调阻塞结果生产者。
-一个逻辑请求拆成多个原生提交时，原请求的普通和成功回调仍由源级多段聚合统一收尾；
-这个边界只覆盖同一请求，不扩展到同批其他独立请求。录制事务的提交门和批次失败收尾继续保护原有接纳与所有权约束。
 
 原生提交成功后先保存结果，再发布其他状态，后续 CPU bookkeeping 异常不能把已接受的工作误当作未提交。
 
