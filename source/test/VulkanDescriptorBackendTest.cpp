@@ -127,7 +127,7 @@ void CheckIndexedTlasReadback() {
     const auto write = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE);
     const auto read = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ);
     const auto submit = [](CommandList& list) {
-        list.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+        list.RecordNativeCommands(CommandList::CreateTranslationWorker().get());
         auto packet = list.FinishRecording();
         if (packet.recordings.size() != 1 || !packet.recordings.front() || !packet.cmds.empty())
             throw std::runtime_error("BLAS/TLAS range did not translate on its producer");

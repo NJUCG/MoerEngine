@@ -877,10 +877,10 @@ public:
      * publishes it to RHI.
      */
     RENDER_API void AppendRecorded(CommandList&& source);
-    static RENDER_API std::shared_ptr<RHITranslationBatch> CreateTranslationBatch();
+    static RENDER_API std::shared_ptr<RHITranslationWorker> CreateTranslationWorker(EQueueType queue = EQueueType::Graphics);
     size_t GetRecordedCommandCount() const noexcept { return commands.size(); }
-    RENDER_API void FinishTranslationRange(
-        RHITranslationBatch* batch = nullptr, std::span<RHIPassRecordingSample> samples = {}
+    RENDER_API void RecordNativeCommands(
+        RHITranslationWorker* batch = nullptr, std::span<RHIPassRecordingSample> samples = {}
     );
 
     // CommandList must remain at a stable address for the lifetime of the
@@ -985,7 +985,7 @@ private:
     Array<std::unique_ptr<RHIRecordedCommands>> recordings;
     size_t recorded_prefix = 0;
     CmdSubmit SealRecording(bool for_merge);
-    bool RecordPendingCommands(RHITranslationBatch& translator, std::span<RHIPassRecordingSample> samples);
+    bool RecordPendingCommands(RHITranslationWorker& translator, std::span<RHIPassRecordingSample> samples);
     TCachedArgArray                     cached_args;
 
     // Host callbacks, GPU completions, queries, and timeline signals owned by this generation.

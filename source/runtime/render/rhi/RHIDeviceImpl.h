@@ -42,7 +42,7 @@ public:
     virtual void PostInit() {}
 
     // Optional optimization for immutable graphics commands at the end of an RDG job.
-    virtual std::shared_ptr<RHITranslationBatch> CreateGraphicsTranslationBatch() { return {}; }
+    virtual std::shared_ptr<RHITranslationWorker> CreateTranslationWorker(EQueueType) { return {}; }
 
 public:
     virtual FenceRef  CreateFence() = 0;

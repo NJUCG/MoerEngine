@@ -1723,7 +1723,7 @@ void CheckResourceProgramAssembly() {
     parent.BeginResourceAccesses({}, "ParentWithoutUpload");
     CommandList child(queue);
     child.CopyFrom(OwnedBytes(value), buffer->GetView(), "NestedUpload");
-    child.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+    child.RecordNativeCommands(CommandList::CreateTranslationWorker().get());
     parent.AppendRecorded(std::move(child));
     parent.EndResourceAccesses();
     auto outer = parent.FinishRecording();
@@ -1802,9 +1802,9 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
     upload.Barriers(std::array{BarrierCreateInfo::Transition(source_range, undefined, write)}, queue, queue);
     upload.CopyFrom(OwnedBytes(values), source_range, "CompiledPartialUpload");
     upload.Barriers(std::array{BarrierCreateInfo::Transition(source_range, write, read)}, queue, queue);
-    auto batch = merged ? CommandList::CreateTranslationBatch() : nullptr;
+    auto batch = merged ? CommandList::CreateTranslationWorker() : nullptr;
     if (merged) {
-        upload.FinishTranslationRange(batch.get());
+        upload.RecordNativeCommands(batch.get());
     } else {
         auto first = upload.FinishRecording();
         RHIExecutor::Get().Submit(std::move(first), ERHIExecSubmitFlags::FlushGPU);
@@ -1820,11 +1820,11 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
     consume.Barriers(std::array{BarrierCreateInfo::Transition(destination_range, write, read)}, queue, queue);
     ReadbackFuture future;
     if (merged) {
-        consume.FinishTranslationRange(batch.get());
+        consume.RecordNativeCommands(batch.get());
         upload.AppendRecorded(std::move(consume));
         CommandList readback(queue);
         future = readback.Readback(destination_range);
-        readback.FinishTranslationRange(batch.get());
+        readback.RecordNativeCommands(batch.get());
         upload.AppendRecorded(std::move(readback));
     } else {
         future = consume.Readback(destination_range);
@@ -11682,7 +11682,7 @@ void RunPrivateTranslationContracts() {
         CommandList part(EQueueType::Graphics);
         future = part.Readback(buffer->GetView());
         future.Then([&](const ReadbackResult&) { ++callbacks; });
-        part.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+        part.RecordNativeCommands(CommandList::CreateTranslationWorker().get());
         auto packet = part.FinishRecording();
         if (packet.recordings.empty() || !packet.recordings.front() ||
             callbacks != 0 || future.Status() != ReadbackStatus::Pending)
@@ -11705,7 +11705,7 @@ void RunPrivateTranslationContracts() {
         CommandList list(EQueueType::Graphics);
         if (opted_in) list.AddCustomCommand(MakeUnique<PrivateDispatch>(), "Private");
         else list.AddCustomCommand(MakeUnique<TranslateProbeCommand>(&executed), "Serial");
-        list.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+        list.RecordNativeCommands(CommandList::CreateTranslationWorker().get());
         auto packet = list.FinishRecording();
         if ((!packet.recordings.empty()) != opted_in || (!packet.cmds.empty()) == opted_in ||
             executed.try_acquire())
@@ -11772,7 +11772,7 @@ void RunOrderedCommandBufferBatch() {
         const auto query = part.BeginTimestampQuery("AbandonedRange");
         abandoned = query.GetFuture();
         part.EndTimestampQuery(query);
-        part.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+        part.RecordNativeCommands(CommandList::CreateTranslationWorker().get());
         auto packet = part.FinishRecording();
         if (packet.recordings.empty() || !packet.recordings.front())
             throw std::runtime_error("missing native recording before cancellation");
@@ -11785,7 +11785,7 @@ void RunOrderedCommandBufferBatch() {
         ERHIProfilingPhase::Complete, ERHIProfilingPhase::Begin, ERHIProfilingPhase::Continue, ERHIProfilingPhase::End
     };
     for (uint32 iteration = 0; iteration < phases.size(); ++iteration) {
-        auto batch = iteration == 0 ? nullptr : CommandList::CreateTranslationBatch();
+        auto batch = iteration == 0 ? nullptr : CommandList::CreateTranslationWorker();
         CommandList merged(EQueueType::Graphics);
         std::array<QueryFuture, 3> results{};
         for (auto& result : results) {
@@ -11797,7 +11797,7 @@ void RunOrderedCommandBufferBatch() {
             // context. Query pools must still be private to each of the three.
             if (iteration != 2 || &result == &results[1]) {
                 RHIPassRecordingSample sample{part.GetRecordedCommandCount()};
-                part.FinishTranslationRange(batch.get(), std::span(&sample, 1));
+                part.RecordNativeCommands(batch.get(), std::span(&sample, 1));
             }
             merged.AppendRecorded(std::move(part));
         }

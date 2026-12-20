@@ -467,15 +467,15 @@ CmdSubmit CommandList::SealRecording(bool for_merge) {
     return std::move(submit);
 }
 
-std::shared_ptr<RHITranslationBatch> CommandList::CreateTranslationBatch() {
-    return RenderDevice::IsInitialized() ? RenderDevice::Get().GetImpl()->CreateGraphicsTranslationBatch() : nullptr;
+std::shared_ptr<RHITranslationWorker> CommandList::CreateTranslationWorker(EQueueType queue) {
+    return RenderDevice::IsInitialized() ? RenderDevice::Get().GetImpl()->CreateTranslationWorker(queue) : nullptr;
 }
 
 bool CommandList::RecordPendingCommands(
-    RHITranslationBatch& translator, std::span<RHIPassRecordingSample> samples
+    RHITranslationWorker& translator, std::span<RHIPassRecordingSample> samples
 ) {
     if (recorded_prefix == commands.size()) return true;
-    if (!scope_stack.empty() || HasOpenQueries() || queue_type != EQueueType::Graphics) return false;
+    if (!scope_stack.empty() || HasOpenQueries() || queue_type != translator.queue) return false;
     const auto remaining = std::span<const UniquePtr<Command>>(commands).subspan(recorded_prefix);
     RHIThreadRoleScope translate(ERHIThreadRole::Translate);
     auto native = translator.TryTranslate(remaining, cached_args, samples);
@@ -485,7 +485,7 @@ bool CommandList::RecordPendingCommands(
     return true;
 }
 
-void CommandList::FinishTranslationRange(RHITranslationBatch* worker, std::span<RHIPassRecordingSample> samples) {
+void CommandList::RecordNativeCommands(RHITranslationWorker* worker, std::span<RHIPassRecordingSample> samples) {
     if (worker && recordings.empty()) RecordPendingCommands(*worker, samples);
 }
 

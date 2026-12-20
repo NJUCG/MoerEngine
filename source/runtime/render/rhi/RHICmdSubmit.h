@@ -42,10 +42,10 @@ struct RHICommandLifetime {
 
 // Owns a private, unsubmitted native recording. Discarding the stream must
 // release its storage without publishing any GPU work or completion results.
-struct RHITranslationBatch;
+struct RHITranslationWorker;
 struct RHIRecordedCommands {
     virtual ~RHIRecordedCommands() = default;
-    virtual RHITranslationBatch& Translator() const = 0;
+    virtual RHITranslationWorker& Translator() const = 0;
 };
 
 // Optional timing boundaries for a single producer. Only the synchronous
@@ -58,8 +58,10 @@ struct RHIPassRecordingSample {
 
 // One exclusive translator per recording task. Ranges of a single submission
 // share its workspace. The native outputs keep it alive through handoff.
-struct RHITranslationBatch {
-    virtual ~RHITranslationBatch() = default;
+struct RHITranslationWorker {
+    explicit RHITranslationWorker(EQueueType queue) : queue(queue) {}
+    virtual ~RHITranslationWorker() = default;
+    const EQueueType queue;
     virtual std::unique_ptr<RHIRecordedCommands> TryTranslate(
         std::span<const UniquePtr<Command>> commands,
         const TCachedArgArray&              arguments,

@@ -528,7 +528,15 @@ private:
 
     struct SetupBatchState;
     struct RecordingTimings;
-    class FrontendRecordMergeExecutor;
+    bool RecordPlan(
+        CommandList* destination,
+        const RecordingSourceSetupCallback& configure_recording_source,
+        bool parallel_recording_enabled,
+        const FrontendSourcePublisher& publish_frontend_sources,
+        const ActiveRecordingOptions& active_recording,
+        const GpuProfilingOptions& gpu_profiling,
+        RenderGraphRecordingProfile* recording_profile
+    );
 
     // Internal declaration and boundary helpers.
     ResourceHandle ImportInternal(

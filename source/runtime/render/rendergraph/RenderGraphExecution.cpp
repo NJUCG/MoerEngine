@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
-#include <condition_variable>
+#include <latch>
 #include <exception>
 #include <limits>
 #include <mutex>
@@ -46,13 +46,41 @@ struct MaterializedPassState {
     uint64                                            async_queue_scope{0};
 };
 
+// Workers retain their slots for the duration of a group. Always join even
+// after a partial launch. The caller owns every referenced job and stream.
+template<typename Run>
+void DispatchRanges(size_t count, size_t width, Run&& run) {
+    std::atomic<size_t> next{width};
+    std::latch joined(static_cast<std::ptrdiff_t>(width));
+    GraphEventArray events;
+    events.reserve(width);
+    size_t launched = 0;
+    try {
+        for (; launched < width; ++launched) {
+            events.emplace_back(LambdaTask::Dispatch([&, slot = launched] {
+                for (size_t i = slot; i < count; i = next.fetch_add(1, std::memory_order_relaxed)) {
+                    run(i, slot);
+                }
+                joined.count_down();
+            }));
+        }
+    } catch (...) {
+        joined.count_down(static_cast<std::ptrdiff_t>(width - launched));
+        joined.wait();
+        throw;
+    }
+    joined.wait();
+}
+
+void MergeRecordings(CommandList& destination, Array<SharedPtr<CommandList>>& streams) {
+    if (streams.empty()) return;
+    auto& assembled = *streams.front();
+    for (size_t i = 1; i < streams.size(); ++i) assembled.AppendRecorded(std::move(*streams[i]));
+    destination.AppendRecorded(std::move(assembled));
+}
+
 } // namespace
 
-/**
- * Publishes ordered frontend CommandLists before their producers run. Serial
- * recording joins each neighboring group; native translation and submission
- * remain owned by RHI.
- */
 bool RenderGraph::ExecuteFrontendRecordingPlan(
     const RecordingSourceSetupCallback& configure_recording_source,
     bool                                parallel_recording_enabled,
@@ -60,6 +88,19 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
     const ActiveRecordingOptions&       active_recording,
     const GpuProfilingOptions&          gpu_profiling,
     RenderGraphRecordingProfile*        recording_profile
+) {
+    return RecordPlan(nullptr, configure_recording_source, parallel_recording_enabled, publish_frontend_sources,
+                      active_recording, gpu_profiling, recording_profile);
+}
+
+bool RenderGraph::RecordPlan(
+    CommandList* destination,
+    const RecordingSourceSetupCallback& configure_recording_source,
+    bool parallel_recording_enabled,
+    const FrontendSourcePublisher& publish_frontend_sources,
+    const ActiveRecordingOptions& active_recording,
+    const GpuProfilingOptions& gpu_profiling,
+    RenderGraphRecordingProfile* recording_profile
 ) {
     if (!compiled) {
         compile_error =
@@ -162,6 +203,10 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 return batch.queue.queue != QueueRole::Graphics;
             }
         );
+        if (destination && (active_uses_non_graphics_queue || !lowered_plan.queue_syncs.empty())) {
+            compile_error = "merged recording only supports Graphics passes without queue synchronization";
+            return false;
+        }
         if (active_uses_non_graphics_queue) {
             if (!RenderDevice::IsInitialized()) {
                 compile_error =
@@ -292,6 +337,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         std::vector<RHIResource*>                        references{};
     };
     struct RecordingJob {
+        std::span<RHIPassRecordingSample> samples{};
         Array<RecordingPass> passes{};
         std::shared_ptr<Array<RecordCallback>> callbacks{};
         SharedPtr<CommandList> command_list{};
@@ -368,6 +414,8 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
     // drains its command lists. Only custom publishers observe a separate gate.
     std::unique_ptr<RHIRecordingBatch> recording_batch;
     ManagedRecordings recordings;
+    Array<SharedPtr<CommandList>> merged_streams;
+    Array<std::shared_ptr<RHITranslationWorker>> translators;
     try {
         if (active_recording.enabled && publish_frontend_sources) {
             recordings.observer = RHIRecordingGate::Create();
@@ -436,6 +484,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             }
 
             RecordingJob job{
+                .samples = samples,
                 .command_list = MakeShared<CommandList>(queue),
                 .completion   = RHIRecordingGate::Create(),
                 .gpu_profile_queue_binding =
@@ -623,7 +672,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         const auto error = std::make_shared<RecordingError>();
         auto run_job =
             [error, store_error,
-             owns_explicit_state = active_recording.enabled](RecordingJob job) mutable {
+             owns_explicit_state = active_recording.enabled](RecordingJob job, RHITranslationWorker* worker) noexcept {
             RHIThreadRoleScope record_owner(ERHIThreadRole::RecordWorker);
             ProducerGateGuard producer_gate_guard{.gate = job.completion};
             std::string_view pass_name = job.passes.front().pass_name;
@@ -680,6 +729,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     }
                     if (!pass.after.empty()) { job.command_list->Barriers(pass.after); }
                 }
+                if (worker) job.command_list->RecordNativeCommands(worker, job.samples);
                 if (!job.completion->Signal()) {
                     throw std::logic_error(
                         "recording completion gate was completed before its producer"
@@ -711,6 +761,8 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             );
             if (publish_frontend_sources) {
                 publish_frontend_sources(std::move(frontend_sources));
+            } else if (destination) {
+                for (auto& source : frontend_sources) merged_streams.push_back(std::move(source.command_list));
             } else {
                 if (!recording_batch) {
                     recording_batch = RHIExecutor::Get().ReserveRecording();
@@ -755,71 +807,40 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             }
         }
 
-        // Dispatch only inside the compiler-approved group; serial modes use
-        // the same recording body inline.
-        const bool can_dispatch_parallel =
-            dispatch_group.parallel && jobs.size() > 1;
-        std::exception_ptr dispatch_error;
-        if (!can_dispatch_parallel) {
-            for (size_t index = 0; index < jobs.size(); ++index) {
-                run_job(std::move(jobs[index]));
-                if (producer_gates[index]->Status() != ERHIRecordingStatus::Succeeded) {
-                    for (size_t pending = index + 1; pending < jobs.size(); ++pending) {
-                        producer_gates[pending]->Fail();
-                    }
-                    break;
-                }
-            }
-        } else {
-            GraphEventArray record_task_events{};
-            record_task_events.reserve(jobs.size());
-            size_t dispatched_count = 0;
-            try {
-                for (; dispatched_count < jobs.size(); ++dispatched_count) {
-                    record_task_events.emplace_back(LambdaTask::Dispatch(
-                        [job = std::move(jobs[dispatched_count]), run_job]() mutable {
-                            run_job(std::move(job));
-                        }
-                    ));
-                }
-            } catch (...) {
-                // Allocation failure must not bypass the join or release leases
-                // while already dispatched producers are still writing.
-                dispatch_error = std::current_exception();
-                for (size_t index = dispatched_count; index < jobs.size(); ++index) {
-                    producer_gates[index]->Fail();
-                }
-            }
-            if (!record_task_events.empty()) {
-                // Do not use TaskGraph::WaitUntilTasksComplete here. On a named Render Thread that
-                // wait is allowed to pump the same named queue, which can execute the next
-                // RenderFrame re-entrantly while this frame still owns mutable renderer state.
-                // The producer gate is the handoff contract: Signal/Fail happens only after the
-                // worker has stopped mutating its CommandList, and its condition variable gives the
-                // caller the required happens-before edge without processing unrelated RT work.
-                // Keep record_task_events alive until every producer is terminal so the task/event
-                // ownership also remains explicit across the blocking join.
-                for (const auto& gate : producer_gates) {
-                    (void)gate->Wait();
-                }
+        const bool can_dispatch_parallel = dispatch_group.parallel && jobs.size() > 1;
+        const size_t width = can_dispatch_parallel ? std::min<size_t>(jobs.size(), worker_count) : 1;
+        // Merged lists share a single GPU retirement point. Independent submissions
+        // need separate workspaces even when the same task records both of them.
+        const bool native = active_recording.enabled && !publish_frontend_sources &&
+                            GetCurrentRHIThreadRole() != ERHIThreadRole::RecordWorker &&
+                            (!destination || !destination->HasManagedRecordingLease());
+        if (native) {
+            const size_t needed = destination ? width : jobs.size();
+            if (!destination) translators.clear();
+            while (translators.size() < needed) {
+                const auto queue = destination ? destination->GetQueueType() :
+                                   jobs[translators.size()].command_list->GetQueueType();
+                translators.push_back(CommandList::CreateTranslationWorker(queue));
             }
         }
-
-        bool group_succeeded = true;
-        for (const auto& gate : producer_gates) {
-            group_succeeded =
-                gate->Wait() == ERHIRecordingStatus::Succeeded && group_succeeded;
-        }
-        if (dispatch_error) {
+        const auto run = [&](size_t i, size_t slot) noexcept {
+            run_job(std::move(jobs[i]), native ? translators[destination ? slot : i].get() : nullptr);
+        };
+        if (can_dispatch_parallel) {
             try {
-                std::rethrow_exception(dispatch_error);
-            } catch (const std::exception& exception) {
-                compile_error = std::string("failed to dispatch recording task: ") + exception.what();
+                DispatchRanges(jobs.size(), width, run);
             } catch (...) {
                 compile_error = "failed to dispatch recording task";
+                return false;
             }
-            return false;
+        } else {
+            for (size_t i = 0; i < jobs.size(); ++i) {
+                run(i, 0);
+                if (producer_gates[i]->Status() != ERHIRecordingStatus::Succeeded) break;
+            }
         }
+        const bool group_succeeded = std::all_of(producer_gates.begin(), producer_gates.end(),
+            [](const auto& gate) { return gate->Status() == ERHIRecordingStatus::Succeeded; });
         if (!group_succeeded) {
             std::lock_guard lock(error->mutex);
             compile_error =
@@ -867,6 +888,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             "active recording transaction gate completed before graph commit";
         return false;
     }
+    if (destination) MergeRecordings(*destination, merged_streams);
     if (recording_batch && !recording_batch->Publish()) {
         compile_error = "failed to publish the completed graph recording";
         return false;

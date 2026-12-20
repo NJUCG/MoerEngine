@@ -381,7 +381,7 @@ void PrepareQueryPools(
 }
 
 // Restrict speculative recording to commands that only mutate private storage.
-bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands) {
+bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands, EQueueType queue) {
     size_t access_depth = 0;
     for (const auto& cmd : commands) {
         if (!cmd) return false;
@@ -396,7 +396,7 @@ bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands) {
             case Command::EType::Custom: {
                 const auto* custom = dynamic_cast<const VulkanCustomDispatchCmd*>(cmd.get());
                 if (!custom || custom->TranslationClass() != ERHITranslateExecutionClass::Parallel ||
-                    custom->GetQueueType() != EQueueType::Graphics || !custom->PreservesCompiledResourceStates())
+                    custom->GetQueueType() != queue || !custom->PreservesCompiledResourceStates())
                     return false;
                 break;
             }
@@ -415,10 +415,13 @@ bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands) {
             // slices are private or synchronized by PrepareBuildBuffers.
             case Command::EType::CopyBackBuffer:
             case Command::EType::CopyBackTexture:
+                break;
             case Command::EType::BuildAccel:
             case Command::EType::BuildTLAS:
             case Command::EType::SetDrawState:
             case Command::EType::MultiDraw:
+                if (queue != EQueueType::Graphics) return false;
+                break;
             case Command::EType::ClearResource:
             case Command::EType::Query:
             case Command::EType::BufferToBuffer:
@@ -440,10 +443,10 @@ bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands) {
 } // namespace
 
 // One writer per task. Each translated range retains the same workspace until handoff.
-class VulkanTranslationBatch final : public RHITranslationBatch,
-                                     public std::enable_shared_from_this<VulkanTranslationBatch> {
+class VulkanTranslationWorker final : public RHITranslationWorker,
+                                     public std::enable_shared_from_this<VulkanTranslationWorker> {
 public:
-    explicit VulkanTranslationBatch(VulkanDevice& device) : device(device) {}
+    VulkanTranslationWorker(VulkanDevice& device, EQueueType queue) : RHITranslationWorker(queue), device(device) {}
 
     std::unique_ptr<RHIRecordedCommands> TryTranslate(
         std::span<const UniquePtr<Command>> commands,
@@ -460,7 +463,7 @@ public:
 private:
     VulkanCommandContext& Acquire() {
         if (sealed) throw std::logic_error("translation workspace already submitted");
-        if (!workspace) workspace = device.GetCommandRecorder(EQueueType::Graphics).AcquireContext();
+        if (!workspace) workspace = device.GetCommandRecorder(queue).AcquireContext();
         return *workspace;
     }
 
@@ -469,8 +472,9 @@ private:
     bool sealed = false;
 };
 
-std::shared_ptr<RHITranslationBatch> VulkanDevice::CreateGraphicsTranslationBatch() {
-    return std::make_shared<VulkanTranslationBatch>(*this);
+std::shared_ptr<RHITranslationWorker> VulkanDevice::CreateTranslationWorker(EQueueType queue) {
+    if (queue != EQueueType::Graphics && queue != EQueueType::Compute) return {};
+    return std::make_shared<VulkanTranslationWorker>(*this, queue);
 }
 
 // An unpublished range has no queue timeline or externally visible side effects.
@@ -481,23 +485,23 @@ struct VulkanRecordedCommands final : RHIRecordedCommands {
         if (lease) device.GetGlobalDescriptorHeap().RecycleDescriptorBufferLease(std::move(lease));
     }
     VulkanDevice&                          device;
-    std::shared_ptr<VulkanTranslationBatch> batch;
+    std::shared_ptr<VulkanTranslationWorker> batch;
     VulkanCommandList*                     list = nullptr;
     VulkanDescriptorBufferLease            lease;
     VulkanResourceStateValidator::Program  resource_program;
-    RHITranslationBatch& Translator() const override { return *batch; }
+    RHITranslationWorker& Translator() const override { return *batch; }
 };
 
-std::unique_ptr<RHIRecordedCommands> VulkanTranslationBatch::TryTranslate(
+std::unique_ptr<RHIRecordedCommands> VulkanTranslationWorker::TryTranslate(
     std::span<const UniquePtr<Command>> commands,
     const TCachedArgArray&              arguments,
     std::span<RHIPassRecordingSample>   samples
 ) {
-    if (device.IsFaulted() || commands.empty() || !CanRecordIndependently(commands)) return {};
+    if (device.IsFaulted() || commands.empty() || !CanRecordIndependently(commands, queue)) return {};
     MOER_PROFILE_SCOPE("Vulkan.TranslateReadyRange");
     auto result = std::make_unique<VulkanRecordedCommands>(device);
     result->resource_program = VulkanResourceStateValidator::Compile(commands, arguments);
-    const auto queries = ValidateRecordingRequest(device, commands, EQueueType::Graphics);
+    const auto queries = ValidateRecordingRequest(device, commands, queue);
     result->batch            = shared_from_this();
     if (device.GetDescriptorMode() == VulkanDescriptorMode::Heap)
         result->lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
@@ -517,7 +521,7 @@ std::unique_ptr<RHIRecordedCommands> VulkanTranslationBatch::TryTranslate(
             throw std::logic_error("invalid per-pass recording interval");
         const auto start = std::chrono::steady_clock::now();
         RecordCompiledCommands(
-            device, context, commands.subspan(first, sample.command_end - first), visitor, EQueueType::Graphics
+            device, context, commands.subspan(first, sample.command_end - first), visitor, queue
         );
         sample.translation_us = std::chrono::duration<double, std::micro>(
             std::chrono::steady_clock::now() - start
@@ -525,7 +529,7 @@ std::unique_ptr<RHIRecordedCommands> VulkanTranslationBatch::TryTranslate(
         first = sample.command_end;
     }
     if (first < commands.size())
-        RecordCompiledCommands(device, context, commands.subspan(first), visitor, EQueueType::Graphics);
+        RecordCompiledCommands(device, context, commands.subspan(first), visitor, queue);
     if (native.End() != VK_SUCCESS) throw std::runtime_error("early command buffer end failed");
     return result;
 }
@@ -566,7 +570,7 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
             auto& program = pending.resource_state_program;
             for (auto& recording : submit.recordings) {
                 auto* native = dynamic_cast<VulkanRecordedCommands*>(recording.get());
-                if (!native || &native->device != &device || queue_type != EQueueType::Graphics) {
+                if (!native || &native->device != &device || native->batch->queue != queue_type) {
                     throw std::logic_error("native recording targets a different device or queue");
                 }
                 auto& part = native->resource_program;
@@ -680,7 +684,7 @@ void VulkanCommandRecorder::PrepareRecordingBatch(
 ) {
     auto& batch = pending.recordings;
     batch.lists.reserve(ranges.size());
-    Array<VulkanTranslationBatch*> adopted;
+    Array<VulkanTranslationWorker*> adopted;
     for (auto& range : ranges) {
         if (!range.prepared) continue;
         auto& early = *range.prepared;
