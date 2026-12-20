@@ -10,14 +10,38 @@
 
 namespace Moer::Render {
 using namespace RHIExecutorDetail;
-namespace {
+// The registry never owns a CommandList or takes a position in the submission
+// queue. Sync observes producers already active at its call boundary.
+struct RHIRecordingObservers {
+    std::mutex mutex;
+    RHIRecordingGateRef joined = RHIRecordingGate::Create();
+    Array<RecordingWaiters> waiters;
+    bool cancelled = false;
 
-struct RecordingSourcePayload {
-    Array<RHIRecordingSource> sources{};
-    Array<CommandList::RecordingRejectionPreparation>
-        rejection_preparations{};
-    Array<PreparedCommandListRejection> prepared_rejections{};
+    // Reserved before dispatch so the producer can drain all generations on
+    // failure without allocating. Sync and shutdown never access this storage.
+    Array<CommandList::RecordingRejectionPreparation> rejection_preparations;
+    Array<PreparedCommandListRejection> prepared_rejections;
+
+    ~RHIRecordingObservers() {
+        if (!joined->IsComplete()) joined->Fail();
+    }
+
+    void Cancel() noexcept {
+        std::lock_guard lock(mutex);
+        if (joined->IsComplete()) return;
+        cancelled = true;
+        const auto completions = GpuCompletionBackendAccess::BeginPublishBatch();
+        const auto queries = QueryBackendAccess::BeginPublishBatch();
+        for (const auto& waiter : waiters) {
+            (void)waiter.completion.PublishCancellation("recording cancelled by shutdown", completions);
+            (void)waiter.query.PublishCancellation("recording cancelled by shutdown", queries);
+        }
+        joined->Fail();
+    }
 };
+
+namespace {
 
 void ApplyRecordingExecutionMetadata(
     CmdSubmit&                        submit,
@@ -126,32 +150,34 @@ void ValidateRecordedSources(const Array<RHIRecordingSource>& sources) {
 
 // The producer seals all sources together. On failure the partial prefix and
 // remaining lists are rejected in a single notification transaction.
-std::optional<Array<CmdSubmit>> MaterializeRecordingSources(RecordingSourcePayload& payload) {
+std::optional<Array<CmdSubmit>> MaterializeRecordingSources(
+    Array<RHIRecordingSource>& sources, RHIRecordingObservers& observers
+) {
     Array<CmdSubmit> submits{};
     Array<size_t>               materialized_source_indices{};
     Array<size_t>               metadata_signal_transfer_prefixes{};
     try {
-        submits.reserve(payload.sources.size());
+        submits.reserve(sources.size());
         materialized_source_indices.reserve(
-            payload.sources.size()
+            sources.size()
         );
         metadata_signal_transfer_prefixes.resize(
-            payload.sources.size(), size_t{0}
+            sources.size(), size_t{0}
         );
         // Validate the entire immutable group before transferring the
         // first source. An unclosed query must not run rejection
         // callbacks while a later source in the transaction is still
         // Pending.
-        ValidateRecordedSources(payload.sources);
+        ValidateRecordedSources(sources);
 
         // First seal every source. Only after the whole recording
         // group owns immutable CmdSubmit payloads may metadata be
         // applied. If a later metadata copy fails, the existing
         // frontend rejection path can then terminalize callbacks and
         // rollback payload for the complete materialized group.
-        for (size_t source_index = 0; source_index < payload.sources.size();
+        for (size_t source_index = 0; source_index < sources.size();
              ++source_index) {
-            RHIRecordingSource& source = payload.sources[source_index];
+            RHIRecordingSource& source = sources[source_index];
             const bool          metadata_queue_work =
                 !source.submit_metadata.wait_fences.empty() ||
                 !source.submit_metadata.signal_fences.empty();
@@ -164,7 +190,7 @@ std::optional<Array<CmdSubmit>> MaterializeRecordingSources(RecordingSourcePaylo
 
         for (size_t submit_index = 0; submit_index < submits.size(); ++submit_index) {
             RHIRecordingSource& source =
-                payload.sources[materialized_source_indices[submit_index]];
+                sources[materialized_source_indices[submit_index]];
             ApplyRecordingExecutionMetadata(submits[submit_index], source.submit_metadata);
             AppendRecordingFenceEvents(
                 submits[submit_index],
@@ -174,14 +200,14 @@ std::optional<Array<CmdSubmit>> MaterializeRecordingSources(RecordingSourcePaylo
         }
     } catch (...) {
         FinalizeFailedRecordingSources(
-            std::move(payload.sources),
+            std::move(sources), observers.waiters,
             "recording source finalization failed",
-            payload.rejection_preparations,
-            payload.prepared_rejections,
+            observers.rejection_preparations,
+            observers.prepared_rejections,
             std::move(submits),
             metadata_signal_transfer_prefixes
         );
-        ReportExecutorFailure("RHIRecordingBatch::Publish", "source materialization", std::current_exception());
+        ReportExecutorFailure("SubmitRecorded", "source materialization", std::current_exception());
         return std::nullopt;
     }
 
@@ -304,32 +330,6 @@ void RHIExecutor::Submit(
     Submit(std::move(preparation.submits), flags, present);
 }
 
-// The registry never owns a CommandList or takes a position in the submission
-// queue. Sync observes producers already active at its call boundary.
-struct RHIRecordingObservers {
-    struct Waiters {
-        GpuCompletionCancellationView completion;
-        QueryCancellationView query;
-    };
-    std::mutex mutex;
-    RHIRecordingGateRef joined = RHIRecordingGate::Create();
-    Array<Waiters> waiters;
-    bool cancelled = false;
-
-    void Cancel() noexcept {
-        std::lock_guard lock(mutex);
-        if (joined->IsComplete()) return;
-        cancelled = true;
-        const auto completions = GpuCompletionBackendAccess::BeginPublishBatch();
-        const auto queries = QueryBackendAccess::BeginPublishBatch();
-        for (const auto& waiter : waiters) {
-            (void)waiter.completion.PublishCancellation("recording cancelled by shutdown", completions);
-            (void)waiter.query.PublishCancellation("recording cancelled by shutdown", queries);
-        }
-        joined->Fail();
-    }
-};
-
 void RHIExecutor::JoinOpenRecordings() {
     Array<RHIRecordingGateRef> joins;
     {
@@ -352,93 +352,89 @@ void RHIExecutor::CancelOpenRecordings() noexcept {
     }
 }
 
-struct RHIRecordingBatch::Impl {
-    std::shared_ptr<RHIRecordingObservers> observers = std::make_shared<RHIRecordingObservers>();
-    RecordingSourcePayload        payload;
-
-    ~Impl() {
-        if (!payload.sources.empty()) {
-            RHIThreadRoleScope owner(ERHIThreadRole::RecordWorker);
-            FinalizeFailedRecordingSources(
-                std::move(payload.sources), "graph recording abandoned",
-                payload.rejection_preparations, payload.prepared_rejections
-            );
-        }
-        if (!observers->joined->IsComplete()) observers->joined->Fail();
-    }
-};
-
-RHIRecordingBatch::RHIRecordingBatch() : impl(std::make_unique<Impl>()) {
-    auto& executor = RHIExecutor::Get();
-    std::lock_guard lock(executor.submit_mutex);
-    if (executor.lifecycle_state != RHIExecutor::ELifecycleState::Running) {
-        throw std::runtime_error("cannot start graph recording on a stopped executor");
-    }
-    std::erase_if(executor.open_recordings, [](const auto& entry) { return entry.expired(); });
-    executor.open_recordings.emplace_back(impl->observers);
-}
-RHIRecordingBatch::~RHIRecordingBatch() = default;
-
-void RHIRecordingBatch::AddSources(Array<RHIRecordingSource>&& sources) {
-    if (!impl) { throw std::logic_error("recording batch already published"); }
-    auto& payload = impl->payload;
-    auto& observers = *impl->observers;
-    for (auto& source : sources) {
+void RHIExecutor::ObserveRecording(RHIRecordingObserverRef& observers, std::span<const RHIRecordingSource> sources) {
+    for (const auto& source : sources) {
         if (!source.command_list || !IsSubmissionQueue(source.command_list->GetQueueType())) {
             throw std::invalid_argument("invalid graph recording source");
         }
-        source.gpu_completion_cancellation = source.command_list->GetGpuCompletionCancellationView();
-        source.query_cancellation = source.command_list->GetQueryCancellationView();
+    }
+    if (!observers) {
+        auto entry = std::make_shared<RHIRecordingObservers>();
+        std::lock_guard lock(submit_mutex);
+        if (lifecycle_state != ELifecycleState::Running) {
+            throw std::runtime_error("cannot start graph recording on a stopped executor");
+        }
+        std::erase_if(open_recordings, [](const auto& weak) { return weak.expired(); });
+        open_recordings.emplace_back(entry);
+        observers = std::move(entry);
     }
 
-    // Allocate rejection scratch before handing the first list to a producer.
-    const auto total = payload.sources.size() + sources.size();
-    payload.sources.reserve(total);
-    payload.rejection_preparations.resize(total);
-    payload.prepared_rejections.resize(total);
-    std::lock_guard lock(observers.mutex);
-    if (observers.cancelled) { throw std::runtime_error("recording cancelled by shutdown"); }
-    observers.waiters.reserve(total);
-    for (auto& source : sources) {
-        observers.waiters.push_back({source.gpu_completion_cancellation, source.query_cancellation});
-        payload.sources.emplace_back(std::move(source));
+    std::lock_guard lock(observers->mutex);
+    if (observers->cancelled) throw std::runtime_error("recording cancelled by shutdown");
+    const size_t total = observers->waiters.size() + sources.size();
+    observers->rejection_preparations.resize(total);
+    observers->prepared_rejections.resize(total);
+    observers->waiters.reserve(total);
+    for (const auto& source : sources) {
+        observers->waiters.push_back({
+            source.command_list->GetGpuCompletionCancellationView(),
+            source.command_list->GetQueryCancellationView()
+        });
     }
 }
 
-bool RHIRecordingBatch::Publish() {
-    if (!impl) { throw std::logic_error("recording batch already published"); }
-    for (const auto& source : impl->payload.sources) {
+void RHIExecutor::DiscardRecording(RHIRecordingObserverRef& observers, Array<RHIRecordingSource>& sources) noexcept {
+    if (!observers) return;
+    RHIThreadRoleScope owner(ERHIThreadRole::RecordWorker);
+    if (!sources.empty()) {
+        FinalizeFailedRecordingSources(
+            std::move(sources), observers->waiters, "graph recording abandoned",
+            observers->rejection_preparations, observers->prepared_rejections
+        );
+        sources.clear();
+    }
+    observers->joined->Fail();
+    observers.reset();
+}
+
+bool RHIExecutor::SubmitRecorded(RHIRecordingObserverRef& observers, Array<RHIRecordingSource>& sources) {
+    if (!observers || sources.size() != observers->waiters.size()) {
+        throw std::logic_error("recorded sources do not match the observed group");
+    }
+    bool failed = false;
+    for (const auto& source : sources) {
         if (source.command_list->HasManagedRecordingLease() ||
             (source.completion && !source.completion.IsComplete()) ||
             (source.commit && !source.commit.IsComplete())) {
-            throw std::logic_error("recording batch still has an active producer");
+            throw std::logic_error("recorded source still has an active producer");
         }
+        failed |= (source.completion && source.completion.Status() == ERHIRecordingStatus::Failed) ||
+                  (source.commit && source.commit.Status() == ERHIRecordingStatus::Failed);
     }
-    auto owner = std::move(impl);
-    for (const auto& source : owner->payload.sources) {
-        if ((source.completion && source.completion.Status() == ERHIRecordingStatus::Failed) ||
-            (source.commit && source.commit.Status() == ERHIRecordingStatus::Failed)) {
-            return false;
-        }
-    }
-    auto& observers = *owner->observers;
     {
-        std::lock_guard lock(observers.mutex);
-        if (observers.cancelled) { return false; }
+        std::lock_guard lock(observers->mutex);
+        failed |= observers->cancelled;
+    }
+    if (failed) {
+        DiscardRecording(observers, sources);
+        return false;
     }
 
     RHIThreadRoleScope recording_owner(ERHIThreadRole::RecordWorker);
-    auto submits = MaterializeRecordingSources(owner->payload);
-    owner->payload.sources.clear(); // Failure already drained the whole group.
-    if (!submits) { return false; }
-
+    auto entry = std::move(observers);
+    auto submits = MaterializeRecordingSources(sources, *entry);
+    sources.clear(); // Failure already drained the whole group.
+    if (!submits) {
+        entry->joined->Fail();
+        return false;
+    }
     {
-        std::lock_guard lock(observers.mutex);
-        if (!observers.cancelled) {
-            // CancelOpenRecordings takes the same lock before the work queue
-            // can stop. No producer from an earlier device can enter a new one.
-            RHIExecutor::Get().Submit(std::move(*submits), ERHIExecSubmitFlags::None);
-            return observers.joined->Signal();
+        std::lock_guard lock(entry->mutex);
+        if (!entry->cancelled) {
+            // Shutdown takes the same lock before the queue can stop. Work
+            // recorded on an earlier device cannot enter a new one.
+            Submit(std::move(*submits), ERHIExecSubmitFlags::None);
+            return entry->joined->Signal();
         }
     }
     FinalizeRejectedSubmissions(std::move(*submits), "shutdown during graph publication");

@@ -11675,8 +11675,9 @@ void CheckRecordingDoesNotBlockPublishedWork() {
     using namespace std::chrono_literals;
     auto gate = RHIRecordingGate::Create();
     auto stream = MakeShared<CommandList>(EQueueType::Graphics);
-    RHIRecordingBatch open_graph;
-    open_graph.AddSources({RHIRecordingSource{.command_list = stream, .completion = gate}});
+    Moer::Array<RHIRecordingSource> sources{{.command_list = stream, .completion = gate}};
+    RHIRecordingObserverRef observers;
+    RHIExecutor::Get().ObserveRecording(observers, sources);
 
     auto done = std::make_shared<std::binary_semaphore>(0);
     CommandList independent(EQueueType::Graphics);
@@ -11684,7 +11685,7 @@ void CheckRecordingDoesNotBlockPublishedWork() {
     RHIExecutor::Get().Submit(independent.FinishRecording());
     const bool retired = done->try_acquire_for(5s);
     gate->Signal();
-    if (!open_graph.Publish() || !retired) {
+    if (!RHIExecutor::Get().SubmitRecorded(observers, sources) || !retired) {
         throw std::runtime_error("an unsealed graph blocked an independent GPU submission");
     }
 }

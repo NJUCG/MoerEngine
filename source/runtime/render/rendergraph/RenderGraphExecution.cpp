@@ -472,10 +472,22 @@ bool RenderGraph::RecordPlan(
     struct ManagedRecordings {
         Array<ManagedRecordingOwner> owners;
         RHIRecordingGateRef          observer;
+        Array<RHIRecordingSource>    sources;
+        RHIRecordingObserverRef      executor_observers;
+
+        void Track(Array<RHIRecordingSource>&& ranges) {
+            // Registration captures this generation's waiters. The remaining
+            // handoff must not strand an observed range outside the owner.
+            static_assert(std::is_nothrow_move_constructible_v<RHIRecordingSource>);
+            sources.reserve(sources.size() + ranges.size());
+            RHIExecutor::Get().ObserveRecording(executor_observers, ranges);
+            for (auto& range : ranges) sources.emplace_back(std::move(range));
+        }
 
         ~ManagedRecordings() {
             owners.clear();
             if (observer) { observer->Fail(); }
+            if (executor_observers) RHIExecutor::Get().DiscardRecording(executor_observers, sources);
         }
 
         bool Finish() noexcept {
@@ -485,9 +497,6 @@ bool RenderGraph::RecordPlan(
         }
     };
 
-    // Destruction order releases the managed leases before an abandoned batch
-    // drains its command lists. Only custom publishers observe a separate gate.
-    std::optional<RHIRecordingBatch> recording_batch;
     ManagedRecordings recordings;
     Array<GraphicsSection> sections;
     if (destination) sections.emplace_back();
@@ -857,10 +866,7 @@ bool RenderGraph::RecordPlan(
                     sections.back().streams.push_back(std::move(source.command_list));
                 }
             } else {
-                if (!recording_batch) {
-                    recording_batch.emplace();
-                }
-                recording_batch->AddSources(std::move(frontend_sources));
+                recordings.Track(std::move(frontend_sources));
             }
         } catch (const std::exception& exception) {
             compile_error =
@@ -997,7 +1003,8 @@ bool RenderGraph::RecordPlan(
         if (!section.streams.empty()) destination->AppendRecorded(std::move(*section.streams.front()));
         if (section.external) graphics_execution->SubmitBeforeExternal(*destination, *section.external);
     }
-    if (recording_batch && !recording_batch->Publish()) {
+    if (recordings.executor_observers &&
+        !RHIExecutor::Get().SubmitRecorded(recordings.executor_observers, recordings.sources)) {
         compile_error = "failed to publish the completed graph recording";
         return false;
     }

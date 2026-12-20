@@ -13,6 +13,11 @@ inline bool IsSubmissionQueue(EQueueType queue) {
     return queue == EQueueType::Graphics || queue == EQueueType::Compute || queue == EQueueType::Copy;
 }
 
+struct RecordingWaiters {
+    GpuCompletionCancellationView completion;
+    QueryCancellationView         query;
+};
+
 struct PreparedCommandListRejection {
     std::optional<CmdSubmit> payload{};
 };
@@ -45,6 +50,7 @@ void FinalizeRejectedCommandListGroup(
 
 void FinalizeFailedRecordingSources(
     Array<RHIRecordingSource>&&                        sources,
+    std::span<const RecordingWaiters>                  waiters,
     std::string_view                                   reason,
     Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
     Array<PreparedCommandListRejection>&               prepared,

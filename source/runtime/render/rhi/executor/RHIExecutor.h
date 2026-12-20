@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace Moer::Render {
@@ -39,28 +40,12 @@ struct RHIRecordingSource {
     RHIRecordingGateView       completion{};
     RHIRecordingGateView       commit{};
     RHIRecordingSubmitMetadata submit_metadata{};
-    // Refreshed when the graph registers this command generation.
-    GpuCompletionCancellationView gpu_completion_cancellation{};
-    QueryCancellationView         query_cancellation{};
 };
 
-// A graph owns its mutable streams. Only shutdown cancellation views and the
-// host join point are visible until the complete graph is published.
+// Only the join point and cancellation views are visible to Sync / shutdown.
+// The graph keeps its own mutable streams until all their producers join.
 struct RHIRecordingObservers;
-class RENDER_API RHIRecordingBatch final {
-public:
-    RHIRecordingBatch();
-    RHIRecordingBatch(const RHIRecordingBatch&) = delete;
-    RHIRecordingBatch& operator=(const RHIRecordingBatch&) = delete;
-    ~RHIRecordingBatch();
-
-    void AddSources(Array<RHIRecordingSource>&& sources);
-    [[nodiscard]] bool Publish();
-
-private:
-    struct Impl;
-    std::unique_ptr<Impl> impl;
-};
+using RHIRecordingObserverRef = std::shared_ptr<RHIRecordingObservers>;
 
 class RENDER_API RHIExecutor {
 public:
@@ -84,6 +69,12 @@ public:
         RHIPresentRequest*   present = nullptr
     );
 
+    // Independent queues only. Register each range before dispatch, then
+    // submit or discard the complete ordered group after releasing its leases.
+    void ObserveRecording(RHIRecordingObserverRef& observers, std::span<const RHIRecordingSource> sources);
+    [[nodiscard]] bool SubmitRecorded(RHIRecordingObserverRef& observers, Array<RHIRecordingSource>& sources);
+    void DiscardRecording(RHIRecordingObserverRef& observers, Array<RHIRecordingSource>& sources) noexcept;
+
     void Present(RHIPresentRequest&& present, bool flush = true);
 
     // Request publication of preceding pending submissions in Executor FIFO
@@ -100,7 +91,6 @@ public:
     static void ShutDown();
 
 private:
-    friend class RHIRecordingBatch;
     void JoinOpenRecordings();
     void CancelOpenRecordings() noexcept;
     Array<std::weak_ptr<RHIRecordingObservers>> open_recordings;

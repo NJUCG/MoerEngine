@@ -374,6 +374,7 @@ void FinalizeRejectedBackendBatch(RHISubmissionBatch&& batch, std::string_view r
 
 void FinalizeFailedRecordingSources(
     Array<RHIRecordingSource>&&                        sources,
+    std::span<const RecordingWaiters>                  waiters,
     std::string_view                                   reason,
     Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
     Array<PreparedCommandListRejection>&               prepared,
@@ -383,6 +384,7 @@ void FinalizeFailedRecordingSources(
     // The graph has joined every producer and released all managed leases.
     // Detach every generation before publishing errors or invoking observers.
     const size_t source_count = sources.size();
+    assert(waiters.size() == source_count);
     assert(rejection_preparations.size() >= source_count && prepared.size() >= source_count);
     size_t cleanup_callback_count = 0;
     for (size_t source_index = 0; source_index < sources.size();
@@ -407,8 +409,8 @@ void FinalizeFailedRecordingSources(
     // synchronously wait on every sibling without depending on callback order.
     const GpuCompletionPublishBatch completion_batch =
         GpuCompletionBackendAccess::BeginPublishBatch();
-    for (RHIRecordingSource& source : sources) {
-        (void)source.gpu_completion_cancellation.PublishCancellation(
+    for (const auto& waiter : waiters) {
+        (void)waiter.completion.PublishCancellation(
             reason, completion_batch
         );
     }
@@ -416,8 +418,8 @@ void FinalizeFailedRecordingSources(
 
     const QueryPublishBatch query_batch =
         QueryBackendAccess::BeginPublishBatch();
-    for (RHIRecordingSource& source : sources) {
-        (void)source.query_cancellation.PublishCancellation(
+    for (const auto& waiter : waiters) {
+        (void)waiter.query.PublishCancellation(
             reason, query_batch
         );
     }
@@ -436,16 +438,16 @@ void FinalizeFailedRecordingSources(
     }
     RejectPayloadSignals(materialized_submits, prepared);
 
-    for (RHIRecordingSource& source : sources) {
-        source.gpu_completion_cancellation.NotifyCancellation(
+    for (const auto& waiter : waiters) {
+        waiter.completion.NotifyCancellation(
             completion_batch
         );
-        source.gpu_completion_cancellation.NotifyPublishedCancellation();
+        waiter.completion.NotifyPublishedCancellation();
     }
     NotifyPayloadCompletions(materialized_submits, prepared, completion_batch);
-    for (RHIRecordingSource& source : sources) {
-        source.query_cancellation.NotifyCancellation(query_batch);
-        source.query_cancellation.NotifyPublishedCancellation();
+    for (const auto& waiter : waiters) {
+        waiter.query.NotifyCancellation(query_batch);
+        waiter.query.NotifyPublishedCancellation();
     }
     NotifyPayloadQueries(materialized_submits, prepared, query_batch);
 
