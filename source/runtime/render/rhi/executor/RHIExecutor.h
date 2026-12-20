@@ -42,11 +42,12 @@ struct RHIRecordingSource {
     QueryCancellationView         query_cancellation{};
 };
 
-// One FIFO position for an entire graph. The producer owns this object, adds
-// ranges before dispatch and joins every worker before publishing or abandoning
-// it. Shutdown can cancel host waits without acquiring any mutable command list.
+// A graph owns its mutable streams. Only shutdown cancellation views and the
+// host join point are visible until the complete graph is published.
+struct RHIRecordingObservers;
 class RENDER_API RHIRecordingBatch final {
 public:
+    RHIRecordingBatch();
     RHIRecordingBatch(const RHIRecordingBatch&) = delete;
     RHIRecordingBatch& operator=(const RHIRecordingBatch&) = delete;
     ~RHIRecordingBatch();
@@ -55,8 +56,6 @@ public:
     [[nodiscard]] bool Publish();
 
 private:
-    friend class RHIExecutor;
-    RHIRecordingBatch();
     struct Impl;
     std::unique_ptr<Impl> impl;
 };
@@ -83,10 +82,6 @@ public:
         RHIPresentRequest*   present = nullptr
     );
 
-    [[nodiscard]] std::unique_ptr<RHIRecordingBatch> ReserveRecording(
-        ERHIExecSubmitFlags flags = ERHIExecSubmitFlags::None
-    );
-
     void Present(RHIPresentRequest&& present, bool flush = true);
 
     // Request publication of preceding pending submissions in Executor FIFO
@@ -103,6 +98,11 @@ public:
     static void ShutDown();
 
 private:
+    friend class RHIRecordingBatch;
+    void JoinOpenRecordings();
+    void CancelOpenRecordings() noexcept;
+    Array<std::weak_ptr<RHIRecordingObservers>> open_recordings;
+
     enum class ELifecycleState : uint8 {
         Stopped,
         Running,

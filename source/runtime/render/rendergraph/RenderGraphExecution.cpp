@@ -412,7 +412,7 @@ bool RenderGraph::RecordPlan(
 
     // Destruction order releases the managed leases before an abandoned batch
     // drains its command lists. Only custom publishers observe a separate gate.
-    std::unique_ptr<RHIRecordingBatch> recording_batch;
+    std::optional<RHIRecordingBatch> recording_batch;
     ManagedRecordings recordings;
     Array<SharedPtr<CommandList>> merged_streams;
     Array<std::shared_ptr<RHITranslationWorker>> translators;
@@ -765,7 +765,7 @@ bool RenderGraph::RecordPlan(
                 for (auto& source : frontend_sources) merged_streams.push_back(std::move(source.command_list));
             } else {
                 if (!recording_batch) {
-                    recording_batch = RHIExecutor::Get().ReserveRecording();
+                    recording_batch.emplace();
                 }
                 recording_batch->AddSources(std::move(frontend_sources));
             }

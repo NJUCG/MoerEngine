@@ -1923,7 +1923,7 @@ bool RecordingPreflightFailureTerminalizesEveryQueryGeneration() {
             .completion   = RHIRecordingGate::Create(true),
         });
     }
-    auto recording = RHIExecutor::Get().ReserveRecording();
+    auto recording = std::make_unique<RHIRecordingBatch>();
     recording->AddSources(std::move(sources));
     if (recording->Publish()) { return false; }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -2066,7 +2066,7 @@ bool RecordingPreflightFailureTerminalizesEveryCompletionGeneration() {
             .completion   = RHIRecordingGate::Create(true),
         });
     }
-    auto recording = RHIExecutor::Get().ReserveRecording();
+    auto recording = std::make_unique<RHIRecordingBatch>();
     recording->AddSources(std::move(sources));
     if (recording->Publish()) { return false; }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -2177,7 +2177,7 @@ bool RecordingBatchRefreshesAStaleQueryCancellationView() {
         .completion         = pending_gate,
         .query_cancellation = stale_cancellation,
     });
-    auto recording = RHIExecutor::Get().ReserveRecording();
+    auto recording = std::make_unique<RHIRecordingBatch>();
     recording->AddSources(std::move(sources));
 
     // The pending producer remains opaque during shutdown. Only the refreshed
@@ -2245,7 +2245,7 @@ bool RecordingBatchRefreshesAStaleCompletionCancellationView() {
         .completion   = pending_gate,
         .gpu_completion_cancellation = stale_cancellation,
     });
-    auto recording = RHIExecutor::Get().ReserveRecording();
+    auto recording = std::make_unique<RHIRecordingBatch>();
     recording->AddSources(std::move(sources));
     RHIExecutor::ShutDown();
 
@@ -2591,7 +2591,7 @@ bool FailedRecordingDrainsCleanupExactlyOnce() {
 
     auto failed_gate = RHIRecordingGate::Create();
     auto later_gate  = RHIRecordingGate::Create();
-    auto recording = RHIExecutor::Get().ReserveRecording();
+    auto recording = std::make_unique<RHIRecordingBatch>();
     recording->AddSources({RHIRecordingSource{.command_list = first_list, .completion = failed_gate}});
     recording->AddSources({RHIRecordingSource{.command_list = second_list, .completion = later_gate}});
     failed_gate->Fail();
@@ -2668,7 +2668,7 @@ bool FailedCommitRejectsCompletedSources() {
         .completion   = producer_complete,
         .commit       = graph_commit,
     });
-    auto recording = RHIExecutor::Get().ReserveRecording();
+    auto recording = std::make_unique<RHIRecordingBatch>();
     recording->AddSources(std::move(sources));
 
     std::atomic<bool> sync_returned{false};
@@ -2764,7 +2764,7 @@ bool ShutdownPreservesACompletedSourceUntilCommitHandoff() {
             },
         },
     });
-    auto recording = RHIExecutor::Get().ReserveRecording();
+    auto recording = std::make_unique<RHIRecordingBatch>();
     recording->AddSources(std::move(sources));
     RHIExecutor::ShutDown();
 
@@ -2915,7 +2915,7 @@ bool MetadataFailureRejectsEveryProducerSignal() {
             },
         },
     });
-    auto recording = RHIExecutor::Get().ReserveRecording();
+    auto recording = std::make_unique<RHIRecordingBatch>();
     recording->AddSources(std::move(sources));
     if (recording->Publish()) { return false; }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -2974,7 +2974,7 @@ bool MetadataFailureRejectsEveryProducerSignal() {
             },
         },
     });
-    auto failed_batch = RHIExecutor::Get().ReserveRecording();
+    auto failed_batch = std::make_unique<RHIRecordingBatch>();
     failed_batch->AddSources(std::move(failed_sources));
     failed_gate->Fail();
     okay &= Expect(!failed_batch->Publish(), "a failed graph became executable");
@@ -3002,7 +3002,7 @@ bool MetadataFailureRejectsEveryProducerSignal() {
             },
         },
     });
-    auto cancelled_batch = RHIExecutor::Get().ReserveRecording();
+    auto cancelled_batch = std::make_unique<RHIRecordingBatch>();
     cancelled_batch->AddSources(std::move(cancelled_sources));
     RHIExecutor::ShutDown();
     okay &= Expect(
@@ -3074,9 +3074,9 @@ bool ShutdownDrainsTerminalSourceBehindPendingHead() {
 
     auto pending_gate  = RHIRecordingGate::Create();
     auto terminal_gate = RHIRecordingGate::Create(true);
-    auto pending_batch = RHIExecutor::Get().ReserveRecording();
+    auto pending_batch = std::make_unique<RHIRecordingBatch>();
     pending_batch->AddSources({RHIRecordingSource{.command_list = pending_list, .completion = pending_gate}});
-    auto terminal_batch = RHIExecutor::Get().ReserveRecording();
+    auto terminal_batch = std::make_unique<RHIRecordingBatch>();
     terminal_batch->AddSources({RHIRecordingSource{.command_list = terminal_list, .completion = terminal_gate}});
     if (!terminal_batch->Publish()) { return false; }
 
@@ -3172,7 +3172,7 @@ bool ShutdownDefersAllGraphSignalsUntilProducerCleanup() {
         .command_list = terminal_list,
         .completion   = RHIRecordingGate::Create(true),
     });
-    auto recording = RHIExecutor::Get().ReserveRecording();
+    auto recording = std::make_unique<RHIRecordingBatch>();
     recording->AddSources(std::move(sources));
     RHIExecutor::ShutDown();
     if (!Expect(query_callbacks.load() == 0 && ordinary_callbacks.load() == 0 &&

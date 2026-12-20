@@ -114,7 +114,7 @@ struct RHIExecutorWork {
     std::function<void(ERHIExecutorWorkAction)> callback{};
 };
 
-// Owns the Executor worker and its FIFO. Submit, ReserveRecording, Present, Flush
+// Owns the Executor worker and its FIFO. Submit, Present, Flush
 // and Sync share this queue so ready work cannot overtake pending recording.
 // A failed group waits for every prerequisite before receiving Reject.
 // Shutdown drains ready work; an interrupted prerequisite wait cancels that

@@ -304,47 +304,56 @@ void RHIExecutor::Submit(
     Submit(std::move(preparation.submits), flags, present);
 }
 
-namespace {
-
-// Shared with the FIFO worker. Until publication it holds only cancellation
-// views. No command list, mutable metadata or recording callback crosses over.
-struct RecordingSlot {
+// The registry never owns a CommandList or takes a position in the submission
+// queue. Sync observes producers already active at its call boundary.
+struct RHIRecordingObservers {
     struct Waiters {
         GpuCompletionCancellationView completion;
-        QueryCancellationView         query;
+        QueryCancellationView query;
     };
-
-    std::mutex              mutex;
-    RHIRecordingGateRef     ready = RHIRecordingGate::Create();
-    Array<Waiters>          waiters;
-    Array<CmdSubmit>        submits;
-    bool                    cancelled = false;
+    std::mutex mutex;
+    RHIRecordingGateRef joined = RHIRecordingGate::Create();
+    Array<Waiters> waiters;
+    bool cancelled = false;
 
     void Cancel() noexcept {
-        Array<CmdSubmit> rejected;
-        {
-            std::lock_guard lock(mutex);
-            cancelled = true;
-            // Publishing errors wakes host waiters. Only the producer may run
-            // callbacks while a list is still being recorded.
-            const auto completions = GpuCompletionBackendAccess::BeginPublishBatch();
-            const auto queries     = QueryBackendAccess::BeginPublishBatch();
-            for (const auto& waiter : waiters) {
-                (void)waiter.completion.PublishCancellation("recording cancelled by shutdown", completions);
-                (void)waiter.query.PublishCancellation("recording cancelled by shutdown", queries);
-            }
-            rejected = std::move(submits);
+        std::lock_guard lock(mutex);
+        if (joined->IsComplete()) return;
+        cancelled = true;
+        const auto completions = GpuCompletionBackendAccess::BeginPublishBatch();
+        const auto queries = QueryBackendAccess::BeginPublishBatch();
+        for (const auto& waiter : waiters) {
+            (void)waiter.completion.PublishCancellation("recording cancelled by shutdown", completions);
+            (void)waiter.query.PublishCancellation("recording cancelled by shutdown", queries);
         }
-        if (!rejected.empty()) {
-            FinalizeRejectedSubmissions(std::move(rejected), "recording cancelled by shutdown");
-        }
+        joined->Fail();
     }
 };
 
-} // namespace
+void RHIExecutor::JoinOpenRecordings() {
+    Array<RHIRecordingGateRef> joins;
+    {
+        std::lock_guard lock(submit_mutex);
+        for (auto& weak : open_recordings) {
+            if (auto observers = weak.lock()) joins.push_back(observers->joined);
+        }
+    }
+    for (const auto& joined : joins) (void)joined->Wait();
+}
+
+void RHIExecutor::CancelOpenRecordings() noexcept {
+    Array<std::weak_ptr<RHIRecordingObservers>> pending;
+    {
+        std::lock_guard lock(submit_mutex);
+        pending.swap(open_recordings);
+    }
+    for (auto& weak : pending) {
+        if (auto observers = weak.lock()) observers->Cancel();
+    }
+}
 
 struct RHIRecordingBatch::Impl {
-    std::shared_ptr<RecordingSlot> slot = std::make_shared<RecordingSlot>();
+    std::shared_ptr<RHIRecordingObservers> observers = std::make_shared<RHIRecordingObservers>();
     RecordingSourcePayload        payload;
 
     ~Impl() {
@@ -355,17 +364,25 @@ struct RHIRecordingBatch::Impl {
                 payload.rejection_preparations, payload.prepared_rejections
             );
         }
-        if (!slot->ready->IsComplete()) { slot->ready->Fail(); }
+        if (!observers->joined->IsComplete()) observers->joined->Fail();
     }
 };
 
-RHIRecordingBatch::RHIRecordingBatch() : impl(std::make_unique<Impl>()) {}
+RHIRecordingBatch::RHIRecordingBatch() : impl(std::make_unique<Impl>()) {
+    auto& executor = RHIExecutor::Get();
+    std::lock_guard lock(executor.submit_mutex);
+    if (executor.lifecycle_state != RHIExecutor::ELifecycleState::Running) {
+        throw std::runtime_error("cannot start graph recording on a stopped executor");
+    }
+    std::erase_if(executor.open_recordings, [](const auto& entry) { return entry.expired(); });
+    executor.open_recordings.emplace_back(impl->observers);
+}
 RHIRecordingBatch::~RHIRecordingBatch() = default;
 
 void RHIRecordingBatch::AddSources(Array<RHIRecordingSource>&& sources) {
     if (!impl) { throw std::logic_error("recording batch already published"); }
     auto& payload = impl->payload;
-    auto& slot    = *impl->slot;
+    auto& observers = *impl->observers;
     for (auto& source : sources) {
         if (!source.command_list || !IsSubmissionQueue(source.command_list->GetQueueType())) {
             throw std::invalid_argument("invalid graph recording source");
@@ -379,11 +396,11 @@ void RHIRecordingBatch::AddSources(Array<RHIRecordingSource>&& sources) {
     payload.sources.reserve(total);
     payload.rejection_preparations.resize(total);
     payload.prepared_rejections.resize(total);
-    std::lock_guard lock(slot.mutex);
-    if (slot.cancelled) { throw std::runtime_error("recording cancelled by shutdown"); }
-    slot.waiters.reserve(total);
+    std::lock_guard lock(observers.mutex);
+    if (observers.cancelled) { throw std::runtime_error("recording cancelled by shutdown"); }
+    observers.waiters.reserve(total);
     for (auto& source : sources) {
-        slot.waiters.push_back({source.gpu_completion_cancellation, source.query_cancellation});
+        observers.waiters.push_back({source.gpu_completion_cancellation, source.query_cancellation});
         payload.sources.emplace_back(std::move(source));
     }
 }
@@ -404,10 +421,10 @@ bool RHIRecordingBatch::Publish() {
             return false;
         }
     }
-    auto& slot = *owner->slot;
+    auto& observers = *owner->observers;
     {
-        std::lock_guard lock(slot.mutex);
-        if (slot.cancelled) { return false; }
+        std::lock_guard lock(observers.mutex);
+        if (observers.cancelled) { return false; }
     }
 
     RHIThreadRoleScope recording_owner(ERHIThreadRole::RecordWorker);
@@ -416,31 +433,16 @@ bool RHIRecordingBatch::Publish() {
     if (!submits) { return false; }
 
     {
-        std::lock_guard lock(slot.mutex);
-        if (!slot.cancelled) {
-            slot.waiters.clear();
-            slot.submits = std::move(*submits);
-            return slot.ready->Signal();
+        std::lock_guard lock(observers.mutex);
+        if (!observers.cancelled) {
+            // CancelOpenRecordings takes the same lock before the work queue
+            // can stop. No producer from an earlier device can enter a new one.
+            RHIExecutor::Get().Submit(std::move(*submits), ERHIExecSubmitFlags::None);
+            return observers.joined->Signal();
         }
     }
     FinalizeRejectedSubmissions(std::move(*submits), "shutdown during graph publication");
     return false;
-}
-
-std::unique_ptr<RHIRecordingBatch> RHIExecutor::ReserveRecording(ERHIExecSubmitFlags flags) {
-    auto batch = std::unique_ptr<RHIRecordingBatch>(new RHIRecordingBatch());
-    auto slot  = batch->impl->slot;
-    work_queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {slot->ready},
-        .callback = [this, slot, flags](ERHIExecutorWorkAction action) {
-            if (action == ERHIExecutorWorkAction::Cancel) {
-                slot->Cancel();
-            } else if (action == ERHIExecutorWorkAction::Execute) {
-                ProcessSubmissionRequests(std::move(slot->submits), flags, nullptr);
-            }
-        },
-    });
-    return batch;
 }
 
 } // namespace Moer::Render

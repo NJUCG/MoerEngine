@@ -413,6 +413,7 @@ void RHIExecutor::Sync(ERHISyncDepth depth) {
     if (RejectOwnedThreadBlockingCall("Sync")) {
         throw std::logic_error("Sync cannot block on an RHI owner thread");
     }
+    JoinOpenRecordings();
     auto completion = std::make_shared<ExecutorSyncCompletion>();
     work_queue.Enqueue(RHIExecutorWork{
         .prerequisites = {},
@@ -545,6 +546,7 @@ void RHIExecutor::ShutDown() {
     // and every later FIFO operation, and joins without depending on producer
     // progress. Any callback already inside ProcessSubmissionRequests/ProcessSyncRequest is allowed
     // to finish before backend ownership is detached below.
+    executor.CancelOpenRecordings();
     executor.work_queue.ShutDown();
 
     {
