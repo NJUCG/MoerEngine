@@ -37,19 +37,6 @@ public:
     // Translation can assemble a single program from ordinary commands and
     // closed, independently compiled ranges. The program only contains views
     // and explicit states. Accepted GPU state is still owned by Submission.
-    class RENDER_API Compiler {
-    public:
-        explicit Compiler(const TCachedArgArray& arguments) : cached_args(arguments) {}
-        void Append(std::span<const UniquePtr<Command>> commands, Program* prepared = nullptr);
-        Program Finish() &&;
-
-    private:
-        const TCachedArgArray&               cached_args;
-        Program                              program;
-        const ResourceAccessScopeCmd*        scope = nullptr;
-        Array<const ResourceAccessScopeCmd*> parents;
-    };
-
     static Program Compile(const CmdSubmit& submit);
     static Program Compile(std::span<const UniquePtr<Command>> commands, const TCachedArgArray& cached_args);
     VulkanResourceStateValidator(VulkanDevice& device, EQueueType queue, const Program& program, const CmdSubmit* submit = nullptr, VulkanTimeline* timeline = nullptr, uint64 point = 0);

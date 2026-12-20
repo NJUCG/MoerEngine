@@ -982,7 +982,10 @@ private:
     // Recorded command stream, resource lifetime, and cached arguments for the current generation.
     std::shared_ptr<RHICommandLifetime> lifetime;
     Array<UniquePtr<Command>>           commands;
-    Array<RHITranslationRange>          translation_ranges;
+    Array<std::unique_ptr<RHIRecordedCommands>> recordings;
+    size_t recorded_prefix = 0;
+    CmdSubmit SealRecording(bool for_merge);
+    bool RecordPendingCommands(RHITranslationBatch& translator, std::span<RHIPassRecordingSample> samples);
     TCachedArgArray                     cached_args;
 
     // Host callbacks, GPU completions, queries, and timeline signals owned by this generation.

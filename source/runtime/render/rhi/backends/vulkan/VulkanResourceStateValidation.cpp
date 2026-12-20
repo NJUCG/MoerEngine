@@ -530,27 +530,9 @@ VulkanResourceStateValidator::Program VulkanResourceStateValidator::Compile(cons
 VulkanResourceStateValidator::Program VulkanResourceStateValidator::Compile(
     std::span<const UniquePtr<Command>> commands, const TCachedArgArray& cached_args
 ) {
-    Compiler compiler(cached_args);
-    compiler.Append(commands);
-    return std::move(compiler).Finish();
-}
-
-void VulkanResourceStateValidator::Compiler::Append(
-    std::span<const UniquePtr<Command>> commands, Program* prepared
-) {
-    // The worker validated its own closed scopes. A surrounding parent may
-    // contribute additional declarations, so replay that case with the stack.
-    if (prepared && !scope) {
-        if (program.empty()) {
-            program.swap(*prepared);
-        } else {
-            program.insert(program.end(), std::make_move_iterator(prepared->begin()),
-                           std::make_move_iterator(prepared->end()));
-            prepared->clear();
-        }
-        return;
-    }
-
+    Program program;
+    const ResourceAccessScopeCmd* scope = nullptr;
+    Array<const ResourceAccessScopeCmd*> parents;
     for (const auto& owner : commands) {
         if (!owner) {
             throw std::logic_error("resource-state validation encountered a null command");
@@ -594,13 +576,10 @@ void VulkanResourceStateValidator::Compiler::Append(
                 break;
         }
     }
-}
-
-VulkanResourceStateValidator::Program VulkanResourceStateValidator::Compiler::Finish() && {
     if (scope) {
         throw std::logic_error("unclosed resource-access scope");
     }
-    return std::move(program);
+    return program;
 }
 
 VulkanResourceStateValidator::VulkanResourceStateValidator(VulkanDevice& value, EQueueType role, const Program& program, const CmdSubmit* submit, VulkanTimeline* timeline, uint64 submission_point) :

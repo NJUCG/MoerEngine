@@ -20,7 +20,7 @@ void CmdSubmit::MoveFrom(CmdSubmit&& other, bool clear_all_source) noexcept {
     cmds                         = std::move(other.cmds);
     cached_args                  = std::move(other.cached_args);
     queue                        = std::exchange(other.queue, EQueueType::Ignore);
-    translation_ranges           = std::move(other.translation_ranges);
+    recordings           = std::move(other.recordings);
     callbacks                    = std::move(other.callbacks);
     success_callbacks            = std::move(other.success_callbacks);
     gpu_completion_tokens        = std::move(other.gpu_completion_tokens);

@@ -477,11 +477,17 @@ private:
     [[nodiscard]] bool RecordFrontendDispatchGroup(const Detail::RecordingDispatch& dispatch) {
         Array<FrontendRecordJob> jobs{};
         if (!CreateFrontendRecordJobs(dispatch, jobs)) { return false; }
+        if (jobs.empty()) return true;
+        // A nested graph may draw attachments declared only by its parent. Compile
+        // the complete parent scope once, after its callback has returned.
+        const bool independent = GetCurrentRHIThreadRole() != ERHIThreadRole::RecordWorker &&
+                                 !destination.HasManagedRecordingLease();
+        if (translators.empty()) translators.push_back(independent ? CommandList::CreateTranslationBatch() : nullptr);
         const bool can_dispatch_parallel = dispatch.parallel && jobs.size() > 1;
         // Serial regions share a private stream and need neither a task nor a completion mutex.
         if (!can_dispatch_parallel) {
             for (auto& job : jobs) {
-                auto error = RecordFrontendRange(std::move(job));
+                auto error = RecordFrontendRange(std::move(job), translators.front().get());
                 if (!error.empty()) { return Fail(std::move(error)); }
             }
             return true;
@@ -490,7 +496,7 @@ private:
         // A task owns its translator until it exhausts the group's ranges. Reuse the
         // same slots in later groups only after their previous writers have joined.
         const size_t count = std::min<size_t>(jobs.size(), TaskGraph::GetInterface().GetWorkerThreadCount());
-        while (translators.size() < count) translators.push_back(CommandList::CreateTranslationBatch());
+        while (translators.size() < count) translators.push_back(independent ? CommandList::CreateTranslationBatch() : nullptr);
         auto completion = std::make_shared<FrontendGroupCompletion>(count);
         std::atomic<size_t> next{count};
         GraphEventArray record_task_events{};

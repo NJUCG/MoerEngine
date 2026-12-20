@@ -127,6 +127,10 @@ BatchPreflightResult ValidateBatch(const RHISubmissionBatch& batch) {
             }
         }
 
+        if (!submit.recordings.empty() && (submit.queue == EQueueType::Copy || !submit.cmds.empty() ||
+                                           !submit.cached_args.empty())) {
+            return RejectPreflight("invalid native recording payload", source_index);
+        }
         if (submit.queue == EQueueType::Copy) {
             if (!submit.cached_args.empty()) {
                 return RejectPreflight("Copy submit contains cached arguments", source_index);

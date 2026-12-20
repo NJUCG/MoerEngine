@@ -1710,36 +1710,31 @@ void CheckResourceProgramAssembly() {
     list.CopyFrom(OwnedBytes(value), buffer->GetView(), "AssembledUpload");
     list.Barriers({BarrierCreateInfo::Transition(buffer->GetView(), write, read)});
     auto submit = list.FinishRecording();
-    const std::span<const UniquePtr<Command>> commands(submit.cmds);
-    const auto middle = commands.subspan(1, 1);
-    auto cached = Validator::Compile(middle, submit.cached_args);
-    Validator::Compiler compiler(submit.cached_args);
-    compiler.Append(commands.first(1));
-    compiler.Append(middle, &cached);
-    compiler.Append(commands.last(1));
-    auto program = std::move(compiler).Finish();
-    if (!cached.empty() || program.size() != 3 ||
+    const auto program = Validator::Compile(submit);
+    if (program.size() != 3 ||
         std::get<BarrierCreateInfo>(program[0]).dst_state != write ||
         std::get<RHIResourceAccess>(program[1]).state != write ||
         std::get<BarrierCreateInfo>(program[2]).dst_state != read) {
-        throw std::runtime_error("mixed resource program did not consume the cached range in command order");
+        throw std::runtime_error("resource program changed barrier and upload order");
     }
 
     // An enclosing scope must not let a locally valid upload bypass its declarations.
     CommandList parent(queue);
     parent.BeginResourceAccesses({}, "ParentWithoutUpload");
+    CommandList child(queue);
+    child.CopyFrom(OwnedBytes(value), buffer->GetView(), "NestedUpload");
+    child.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+    parent.AppendRecorded(std::move(child));
     parent.EndResourceAccesses();
     auto outer = parent.FinishRecording();
-    Validator::Compiler nested(submit.cached_args);
-    nested.Append(std::span<const UniquePtr<Command>>(outer.cmds).first(1));
-    cached = Validator::Compile(middle, submit.cached_args);
+    if (!outer.recordings.empty()) throw std::runtime_error("nested scope retained an isolated recording");
     bool rejected = false;
     try {
-        nested.Append(middle, &cached);
+        (void)Validator::Compile(outer);
     } catch (const std::logic_error& error) {
         rejected = std::string_view(error.what()).find("undeclared resource") != std::string_view::npos;
     }
-    if (!rejected || cached.empty()) {
+    if (!rejected) {
         throw std::runtime_error("nested range bypassed parent resource validation");
     }
 }
@@ -1835,8 +1830,8 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
         future = consume.Readback(destination_range);
     }
     auto packet = (merged ? upload : consume).FinishRecording();
-    if (merged && (packet.translation_ranges.size() != 3 ||
-        std::ranges::any_of(packet.translation_ranges, [](const auto& range) { return !range.recording; }) ||
+    if (merged && (packet.recordings.size() != 3 ||
+        std::ranges::any_of(packet.recordings, [](const auto& recording) { return !recording; }) ||
         future.Status() != ReadbackStatus::Pending))
         throw std::runtime_error("upload, copy and pending readback must all be translated before submission");
     RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
@@ -11689,7 +11684,7 @@ void RunPrivateTranslationContracts() {
         future.Then([&](const ReadbackResult&) { ++callbacks; });
         part.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
         auto packet = part.FinishRecording();
-        if (packet.translation_ranges.empty() || !packet.translation_ranges.front().recording ||
+        if (packet.recordings.empty() || !packet.recordings.front() ||
             callbacks != 0 || future.Status() != ReadbackStatus::Pending)
             throw std::runtime_error("early readback published before submission");
     }
@@ -11712,7 +11707,7 @@ void RunPrivateTranslationContracts() {
         else list.AddCustomCommand(MakeUnique<TranslateProbeCommand>(&executed), "Serial");
         list.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
         auto packet = list.FinishRecording();
-        if (packet.translation_ranges.empty() || bool(packet.translation_ranges.front().recording) != opted_in ||
+        if ((!packet.recordings.empty()) != opted_in || (!packet.cmds.empty()) == opted_in ||
             executed.try_acquire())
             throw std::runtime_error("custom translation ignored its opt-in policy");
         RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
@@ -11745,8 +11740,8 @@ void RunProfiledRangeWorkers() {
     if (!graph.Compile() || !graph.RecordAndMergeFrontendCommands(merged, true, {}, nullptr, &profile))
         throw std::runtime_error("profiled graph failed: " + graph.GetCompileError());
     auto packet = merged.FinishRecording();
-    if (packet.translation_ranges.size() != 2 || !packet.translation_ranges.front().recording ||
-        !packet.translation_ranges.back().recording)
+    if (packet.recordings.size() != 2 || !packet.recordings.front() ||
+        !packet.recordings.back())
         throw std::runtime_error("expected both edge ranges to translate on their producers");
     NativeSubmissionCapture capture;
     ScopedNativeSubmissionObserver observer(capture);
@@ -11779,7 +11774,7 @@ void RunOrderedCommandBufferBatch() {
         part.EndTimestampQuery(query);
         part.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
         auto packet = part.FinishRecording();
-        if (packet.translation_ranges.empty() || !packet.translation_ranges.front().recording)
+        if (packet.recordings.empty() || !packet.recordings.front())
             throw std::runtime_error("missing native recording before cancellation");
     }
     if (!abandoned.WaitFor(5s) || abandoned.Status() != QueryStatus::Error || capture.Count() != 0)
@@ -11809,14 +11804,11 @@ void RunOrderedCommandBufferBatch() {
         auto packet = merged.FinishRecording();
         batch.reset();
         packet.SetProfilingPhase(phases[iteration]);
-        const auto extra = iteration == 2 ? 0 : int(packet.BeginsProfilingFrame()) + int(packet.EndsProfilingFrame());
-        for (const auto& range : packet.translation_ranges) {
-            if (bool(range.recording) != (iteration != 0))
-                throw std::runtime_error("early command buffer not preserved by frontend merge");
-        }
-        if (packet.queue != EQueueType::Graphics || packet.translation_ranges.size() != (iteration == 2 ? 1 : results.size()) ||
-            !merged.FinishRecording().translation_ranges.empty()) {
-            throw std::runtime_error("recording boundaries crossed submission generations");
+        const bool native = iteration != 0;
+        const auto extra = native ? int(packet.BeginsProfilingFrame()) + int(packet.EndsProfilingFrame()) : 0;
+        if (packet.queue != EQueueType::Graphics || packet.recordings.size() != (native ? results.size() : 0) ||
+            packet.cmds.empty() != native || !merged.FinishRecording().recordings.empty()) {
+            throw std::runtime_error("generation must contain a complete native or portable recording");
         }
         RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -11824,7 +11816,7 @@ void RunOrderedCommandBufferBatch() {
             if (!result.WaitFor(5s) || result.Status() != QueryStatus::Ready)
                 throw std::runtime_error("recording batch lost query completion");
         }
-        if (capture.Count() != iteration + 1 || capture.Event(iteration).command_buffer_count != results.size() + extra)
+        if (capture.Count() != iteration + 1 || capture.Event(iteration).command_buffer_count != (native ? results.size() : 1) + extra)
             throw std::runtime_error("unexpected number of profiling control buffers or submissions");
         if (iteration != 0 && capture.Event(iteration).command_pool_count != 1)
             throw std::runtime_error("three sequential command buffers did not share one command pool");

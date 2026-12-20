@@ -42,8 +42,10 @@ struct RHICommandLifetime {
 
 // Owns a private, unsubmitted native recording. Discarding the stream must
 // release its storage without publishing any GPU work or completion results.
+struct RHITranslationBatch;
 struct RHIRecordedCommands {
     virtual ~RHIRecordedCommands() = default;
+    virtual RHITranslationBatch& Translator() const = 0;
 };
 
 // Optional timing boundaries for a single producer. Only the synchronous
@@ -65,20 +67,15 @@ struct RHITranslationBatch {
     ) = 0;
 };
 
-struct RHITranslationRange {
-    size_t                               begin;
-    size_t                               end;
-    std::unique_ptr<RHIRecordedCommands> recording{};
-};
-
 struct CmdSubmit {
     // The recording target is fixed when the command list is sealed. A batch
-    // may span queues; ranges within this payload only partition CPU translation.
+    // may span queues. Native buffers here share a single completion point.
     EQueueType queue{EQueueType::Ignore};
     std::shared_ptr<const RHICommandLifetime> lifetime;
     Array<UniquePtr<Command>>                 cmds;
     TCachedArgArray                           cached_args;
-    Array<RHITranslationRange>                translation_ranges;
+    // A sealed submission has either a complete native recording or a portable stream.
+    Array<std::unique_ptr<RHIRecordedCommands>> recordings;
 
     // Completion callbacks, GPU completion tokens, and query tokens.
     Array<std::function<void(void)>> callbacks;
@@ -155,7 +152,7 @@ struct CmdSubmit {
 
     // Empty command streams may still own completion callbacks, queries and synchronization.
     bool HasWork() const noexcept {
-        return lifetime || !cmds.empty() || !callbacks.empty() || !success_callbacks.empty() ||
+        return lifetime || !recordings.empty() || !cmds.empty() || !callbacks.empty() || !success_callbacks.empty() ||
                !gpu_completion_tokens.empty() || !query_tokens.empty() || !wait_events.empty() ||
                !signal_events.empty() || b_sync || EmitsProfilingQueries();
     }

@@ -172,7 +172,8 @@ CommandList& CommandList::operator=(CommandList&& other) {
 
     lifetime                    = std::move(other.lifetime);
     commands                    = std::move(other.commands);
-    translation_ranges          = std::move(other.translation_ranges);
+    recordings                  = std::move(other.recordings);
+    recorded_prefix             = std::exchange(other.recorded_prefix, 0);
     callbacks                   = std::move(other.callbacks);
     success_callbacks           = std::move(other.success_callbacks);
     gpu_completion_tokens       =
@@ -220,7 +221,7 @@ CommandList& CommandList::operator=(CommandList&& other) {
     other.signal_events.clear();
     other.signal_rejection_keepalives.clear();
     other.commands.clear();
-    other.translation_ranges.clear();
+    other.recordings.clear();
     other.callbacks.clear();
     other.success_callbacks.clear();
     other.cached_args.clear();
@@ -333,6 +334,10 @@ void CommandList::EndResourceAccesses() {
 }
 
 CmdSubmit CommandList::FinishRecording() {
+    return SealRecording(false);
+}
+
+CmdSubmit CommandList::SealRecording(bool for_merge) {
     ValidateRHICommandAccess("CommandList::FinishRecording");
     if (managed_recording_lease_count != 0) {
         throw std::logic_error(
@@ -375,6 +380,25 @@ CmdSubmit CommandList::FinishRecording() {
             scope_stack.pop();
         }
     }
+    // Merges are still allowed to enclose a child in a parent's query or access scope.
+    // Only the final seal can retire portable arguments and command storage.
+    if (!recordings.empty() && recorded_prefix != commands.size() &&
+        !RecordPendingCommands(recordings.front()->Translator(), {})) {
+        recordings.clear();
+        recorded_prefix = 0;
+    }
+    if (!for_merge && !recordings.empty()) {
+        // These commands can own plugin resources or acceleration structure inputs
+        // beyond the call to the native recorder.
+        for (auto& command : commands) {
+            if (command->Type() == Command::EType::Custom || command->Type() == Command::EType::BuildAccel ||
+                command->Type() == Command::EType::BuildTLAS) {
+                KeepAlive(std::shared_ptr<Command>(std::move(command)));
+            }
+        }
+        commands.clear();
+        cached_args.clear();
+    }
     CmdSubmit submit(
         std::move(commands),
         std::move(callbacks),
@@ -388,7 +412,7 @@ CmdSubmit CommandList::FinishRecording() {
     submit.signal_rejection_keepalives =
         std::move(signal_rejection_keepalives);
     submit.queue              = queue_type;
-    submit.translation_ranges = std::move(translation_ranges);
+    submit.recordings = std::move(recordings);
     submit.translate_execution_class = translate_execution_class;
     Array<GpuCompletionToken>
         deferred_completion_cancellation_tokens{};
@@ -420,7 +444,8 @@ CmdSubmit CommandList::FinishRecording() {
         submit.query_publish_batch = deferred_cancellation_batch;
     }
     commands.clear();
-    translation_ranges.clear();
+    recordings.clear();
+    recorded_prefix = 0;
     callbacks.clear();
     success_callbacks.clear();
     gpu_completion_tokens.clear();
@@ -446,17 +471,22 @@ std::shared_ptr<RHITranslationBatch> CommandList::CreateTranslationBatch() {
     return RenderDevice::IsInitialized() ? RenderDevice::Get().GetImpl()->CreateGraphicsTranslationBatch() : nullptr;
 }
 
-void CommandList::FinishTranslationRange(RHITranslationBatch* batch, std::span<RHIPassRecordingSample> samples) {
-    if (commands.empty() || !translation_ranges.empty() || !scope_stack.empty() ||
-        HasOpenQueries() || queue_type != EQueueType::Graphics ||
-        translate_execution_class != ERHITranslateExecutionClass::Parallel) {
-        return;
-    }
-    translation_ranges.push_back({0, commands.size()});
-    if (batch) {
-        RHIThreadRoleScope translate(ERHIThreadRole::Translate);
-        translation_ranges.back().recording = batch->TryTranslate(commands, cached_args, samples);
-    }
+bool CommandList::RecordPendingCommands(
+    RHITranslationBatch& translator, std::span<RHIPassRecordingSample> samples
+) {
+    if (recorded_prefix == commands.size()) return true;
+    if (!scope_stack.empty() || HasOpenQueries() || queue_type != EQueueType::Graphics) return false;
+    const auto remaining = std::span<const UniquePtr<Command>>(commands).subspan(recorded_prefix);
+    RHIThreadRoleScope translate(ERHIThreadRole::Translate);
+    auto native = translator.TryTranslate(remaining, cached_args, samples);
+    if (!native) return false;
+    recordings.emplace_back(std::move(native));
+    recorded_prefix = commands.size();
+    return true;
+}
+
+void CommandList::FinishTranslationRange(RHITranslationBatch* worker, std::span<RHIPassRecordingSample> samples) {
+    if (worker && recordings.empty()) RecordPendingCommands(*worker, samples);
 }
 
 void CommandList::AppendRecorded(CommandList&& _source) {
@@ -535,7 +565,7 @@ void CommandList::AppendRecorded(CommandList&& _source) {
     // FinishRecording() is only a frontend sealing operation. It rotates the source's
     // cancellation generation and packages every side payload without
     // publishing anything to RHI.
-    CmdSubmit source = _source.FinishRecording();
+    CmdSubmit source = _source.SealRecording(true);
     if (source.gpu_completion_publish_batch.Valid() ||
         source.query_publish_batch.Valid() || !source.wait_events.empty() ||
         source.b_sync || source.EmitsProfilingQueries() ||
@@ -562,11 +592,16 @@ void CommandList::AppendRecorded(CommandList&& _source) {
             destination.reserve(std::max(required, capacity + growth));
         }
     };
-    // Nested scopes and queries must begin and end in the same native buffer.
-    if (!scope_stack.empty() || HasOpenQueries() || managed_recording_lease_count != 0)
-        source.translation_ranges.clear();
+    // A child inside an open parent scope must stay portable until that scope closes.
+    // Complete any preceding standalone prefix before adopting an independent child.
+    if (!source.recordings.empty()) {
+        if (managed_recording_lease_count || !scope_stack.empty() || HasOpenQueries() ||
+            !RecordPendingCommands(source.recordings.front()->Translator(), {})) {
+            source.recordings.clear();
+        }
+    }
+    reserve_append(recordings, source.recordings);
     reserve_append(commands, source.cmds);
-    reserve_append(translation_ranges, source.translation_ranges);
     reserve_append(callbacks, source.callbacks);
     reserve_append(success_callbacks, source.success_callbacks);
     reserve_append(gpu_completion_tokens, source.gpu_completion_tokens);
@@ -605,11 +640,10 @@ void CommandList::AppendRecorded(CommandList&& _source) {
         );
         input.clear();
     };
-    for (auto& range : source.translation_ranges) {
-        range.begin += commands.size();
-        range.end += commands.size();
+    if (!source.recordings.empty()) {
+        recorded_prefix = commands.size() + source.cmds.size();
+        append_moved(recordings, source.recordings);
     }
-    append_moved(translation_ranges, source.translation_ranges);
     append_moved(commands, source.cmds);
     append_moved(callbacks, source.callbacks);
     append_moved(success_callbacks, source.success_callbacks);
@@ -736,7 +770,8 @@ CmdSubmit CommandList::PrepareRecordingRejectionDrain(
     // local. Mutating the moved-from containers below cannot destroy old
     // payload.
     commands.clear();
-    translation_ranges.clear();
+    recordings.clear();
+    recorded_prefix = 0;
     callbacks.clear();
     success_callbacks.clear();
     gpu_completion_tokens.clear();

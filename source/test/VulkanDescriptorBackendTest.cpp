@@ -129,7 +129,7 @@ void CheckIndexedTlasReadback() {
     const auto submit = [](CommandList& list) {
         list.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
         auto packet = list.FinishRecording();
-        if (packet.translation_ranges.size() != 1 || !packet.translation_ranges.front().recording)
+        if (packet.recordings.size() != 1 || !packet.recordings.front() || !packet.cmds.empty())
             throw std::runtime_error("BLAS/TLAS range did not translate on its producer");
         RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
