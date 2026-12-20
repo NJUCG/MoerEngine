@@ -60,6 +60,9 @@ public:
     auto ByteSize() const {
         return byte_size;
     }
+    bool OwnsData() const noexcept {
+        return std::holds_alternative<Array<byte>>(storage);
+    }
     auto Data() const {
         return std::visit(
             [](const auto& data) -> std::span<const byte> {
@@ -559,6 +562,9 @@ public:
     }
     auto Size() const {
         return size;
+    }
+    bool OwnsData() const noexcept {
+        return std::holds_alternative<Array<byte>>(storage);
     }
     auto Data() const {
         return std::visit(

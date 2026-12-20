@@ -1773,7 +1773,10 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
     upload.Barriers(std::array{BarrierCreateInfo::Transition(source_range, undefined, write)}, queue, queue);
     upload.CopyFrom(OwnedBytes(values), source_range, "CompiledPartialUpload");
     upload.Barriers(std::array{BarrierCreateInfo::Transition(source_range, write, read)}, queue, queue);
-    if (!merged) {
+    auto batch = merged ? CommandList::CreateTranslationBatch() : nullptr;
+    if (merged) {
+        upload.FinishTranslationRange(batch.get());
+    } else {
         auto first = upload.Submit();
         if (first.resource_state_ownership != ERHIResourceStateOwnership::Compiled) {
             throw std::runtime_error("explicit barriers downgraded compiled ownership");
@@ -1782,7 +1785,7 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
     }
 
     // The copy consumes the upload's exported state. Exercise both an earlier
-    // submission and a serial prefix in front of an already recorded buffer.
+    // submission and a single submission with three independently recorded CBs.
     CommandList consume(queue);
     consume.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     consume.Barriers(
@@ -1790,15 +1793,23 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
     );
     consume.CopyFrom(source_range, destination_range, "CompiledPartialCopy");
     consume.Barriers(std::array{BarrierCreateInfo::Transition(destination_range, write, read)}, queue, queue);
+    ReadbackFuture future;
     if (merged) {
-        consume.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+        consume.FinishTranslationRange(batch.get());
         upload.AppendRecorded(std::move(consume));
+        CommandList readback(queue);
+        readback.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+        future = readback.Readback(destination_range);
+        readback.FinishTranslationRange(batch.get());
+        upload.AppendRecorded(std::move(readback));
+    } else {
+        future = consume.Readback(destination_range);
     }
-    auto& output = merged ? upload : consume;
-    auto future = output.Readback(destination_range);
-    auto packet = output.Submit();
-    if (merged && (packet.translation_ranges.size() != 1 || !packet.translation_ranges.front().recording))
-        throw std::runtime_error("early copy was lost between upload and readback");
+    auto packet = (merged ? upload : consume).Submit();
+    if (merged && (packet.translation_ranges.size() != 3 ||
+        std::ranges::any_of(packet.translation_ranges, [](const auto& range) { return !range.recording; }) ||
+        future.Status() != ReadbackStatus::Pending))
+        throw std::runtime_error("upload, copy and pending readback must all be translated before submission");
     RHIExecutor::Get().Submit(queue, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
     const auto result = future.Get();
     const auto actual = result.CopyAs<uint32>();
@@ -12572,6 +12583,55 @@ void RunOcclusionQueryCompletionOwnership() {
     );
 }
 
+void RunPrivateTranslationContracts() {
+    using namespace std::chrono_literals;
+    auto& device = RenderDevice::Get();
+    auto buffer = device.CreateBuffer<uint32>("DiscardedTransfer", 1,
+        EBufferUsageFlags::TRANSFER_SRC | EBufferUsageFlags::TRANSFER_DST);
+    std::atomic<uint32> callbacks{0};
+    ReadbackFuture future;
+    {
+        CommandList part(EQueueType::Graphics);
+        part.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+        future = part.Readback(buffer->GetView());
+        future.Then([&](const ReadbackResult&) { ++callbacks; });
+        part.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+        auto packet = part.Submit();
+        if (packet.translation_ranges.empty() || !packet.translation_ranges.front().recording ||
+            callbacks != 0 || future.Status() != ReadbackStatus::Pending)
+            throw std::runtime_error("early readback published before submission");
+    }
+    if (!future.WaitFor(5s) || future.Status() != ReadbackStatus::Error || callbacks != 1)
+        throw std::runtime_error("discarded readback must cancel exactly once");
+
+    struct PrivateDispatch final : VulkanCustomDispatchCmd {
+        bool PreservesCompiledResourceStates() const override { return true; }
+        ERHITranslateExecutionClass TranslationClass() const noexcept override {
+            return ERHITranslateExecutionClass::Parallel;
+        }
+        EQueueType GetQueueType() const override { return EQueueType::Graphics; }
+        std::span<const ResourceUsage> GetResourceUsages() const override { return {}; }
+        void Execute(const VulkanDispatchContext&) const override {}
+    };
+    std::binary_semaphore executed{0};
+    for (bool opted_in : {false, true}) {
+        CommandList list(EQueueType::Graphics);
+        list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
+        if (opted_in) list.AddCustomCommand(MakeUnique<PrivateDispatch>(), "Private");
+        else list.AddCustomCommand(MakeUnique<TranslateProbeCommand>(&executed), "Serial");
+        list.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+        auto packet = list.Submit();
+        if (packet.translation_ranges.empty() || bool(packet.translation_ranges.front().recording) != opted_in ||
+            executed.try_acquire())
+            throw std::runtime_error("custom translation ignored its opt-in policy");
+        RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
+        if (executed.try_acquire() == opted_in)
+            throw std::runtime_error("custom dispatch executed at the wrong stage");
+    }
+    LOG_INFO("[TESTCASE][PASS] name=PrivateTranslationContracts abandoned_readback=cancelled custom=opt_in");
+}
+
 void RunProfiledRangeWorkers() {
     using namespace std::chrono_literals;
     RenderGraph graph("ProfiledRangeWorkers");
@@ -15487,6 +15547,7 @@ int main(int argc, const char** argv) {
 
         RunOrderedCommandBufferBatch();
         if (parallel) RunProfiledRangeWorkers();
+        RunPrivateTranslationContracts();
         RunCompiledSubrangeSubmission(EQueueType::Graphics, true);
         RunOrderedReadback(parallel);
         RunActiveRdgExplicitBarrierReadback(parallel);

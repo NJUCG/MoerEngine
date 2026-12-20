@@ -126,7 +126,11 @@ void CheckIndexedTlasReadback() {
     const auto write = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE);
     const auto read = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ);
     const auto submit = [](CommandList& list) {
-        RHIExecutor::Get().Submit(EQueueType::Graphics, list.Submit(), ERHIExecSubmitFlags::FlushGPU);
+        list.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
+        auto packet = list.Submit();
+        if (packet.translation_ranges.size() != 1 || !packet.translation_ranges.front().recording)
+            throw std::runtime_error("BLAS/TLAS range did not translate on its producer");
+        RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     };
     const std::array<float3, 3> points{float3{-1, -1, 1}, float3{1, -1, 1}, float3{0, 1, 1}};

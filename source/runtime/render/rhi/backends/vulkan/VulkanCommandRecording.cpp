@@ -396,9 +396,30 @@ bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands, bool l
                 if (legacy_profiling && static_cast<const DispatchCmd&>(*cmd).ProfileSectionName() != "Other")
                     return false;
                 break;
+            case Command::EType::Custom: {
+                const auto* custom = dynamic_cast<const VulkanCustomDispatchCmd*>(cmd.get());
+                if (!custom || custom->TranslationClass() != ERHITranslateExecutionClass::Parallel ||
+                    custom->GetQueueType() != EQueueType::Graphics || !custom->PreservesCompiledResourceStates())
+                    return false;
+                break;
+            }
+            // Borrowed host pointers have no immutable ownership contract.
+            case Command::EType::UploadBuffer:
+                if (!static_cast<const UploadBufferCmd&>(*cmd).OwnsData()) return false;
+                break;
+            case Command::EType::UploadTexture:
+                if (!static_cast<const UploadTextureCmd&>(*cmd).OwnsData()) return false;
+                break;
             case Command::EType::Barrier:
                 if (!static_cast<const BarrierCmd&>(*cmd).HasExplicitBarriers()) return false;
                 break;
+            // Readback callbacks are private to this buffer until Completion.
+            // AS commands retain their geometry and instance snapshots. Scratch
+            // slices are private or synchronized by PrepareBuildBuffers.
+            case Command::EType::CopyBackBuffer:
+            case Command::EType::CopyBackTexture:
+            case Command::EType::BuildAccel:
+            case Command::EType::BuildTLAS:
             case Command::EType::SetDrawState:
             case Command::EType::MultiDraw:
             case Command::EType::ClearResource:
@@ -409,8 +430,6 @@ bool CanRecordIndependently(std::span<const UniquePtr<Command>> commands, bool l
             case Command::EType::TextureToBuffer:
             case Command::EType::TextureToTexture:
                 break;
-            // Upload, readback, acceleration structures and custom commands
-            // may consume CPU payloads or interact with application callbacks.
             default: return false;
         }
     }
