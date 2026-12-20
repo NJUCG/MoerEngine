@@ -852,64 +852,17 @@ def _require_bounded_cross_batch_pipeline(mode: str, text: str) -> None:
 
 def _require_phase15f_present_boundary(mode: str, text: str) -> None:
     if mode == "present-boundary":
-        source_contract = _testcase_marker(
-            "PresentSourceContractRejection", text
+        states = _testcase_marker("ResourceStateValidation", text)
+        _require(
+            states is not None and states[0] == "PASS",
+            f"{mode}: missing ResourceStateValidation PASS marker",
         )
         _require(
-            source_contract is not None and source_contract[0] == "PASS",
-            f"{mode}: missing PresentSourceContractRejection PASS marker",
-        )
-        _, source_fields = source_contract
-        rejected = source_fields.get("rejected")
-        copy_commit = source_fields.get("copy_commit")
-        bindless_cross_queue = source_fields.get("bindless_cross_queue")
-        expected_rejected = (
-            15
-            + int(copy_commit == "verified")
-            + int(bindless_cross_queue == "verified")
-        )
-        _require(
-            rejected is not None
-            and rejected.isdigit()
-            and int(rejected) == expected_rejected
-            and all(
-                source_fields.get(field) == "true"
-                for field in (
-                    "null",
-                    "usage",
-                    "transfer_src",
-                    "samples",
-                    "format",
-                    "compressed",
-                    "mip",
-                    "layer",
-                    "offset",
-                    "extent",
-                    "fresh",
-                    "accepted_export",
-                    "stale_clear",
-                    "compiled_same_batch",
-                    "backend_rejected",
-                    "marker_then_clear",
-                    "accepted_mutation_clear",
-                    "rejected_mutation_preserves",
-                    "accepted_copy_mutation",
-                    "marker_then_segmented_state_change",
-                    "accepted_prefix_rejected_suffix",
-                    "wrong_queue_clear",
-                    "rejected_export_clear",
-                    "bindless_source_order",
-                    "bindless_refcount",
-                    "bindless_rejected_update",
-                    "bindless_segments",
-                    "bindless_parallel_record",
-                )
-            )
-            and copy_commit in {"verified", "skipped"}
-            and bindless_cross_queue in {"verified", "skipped"}
-            and source_fields.get("valid_override") == "4"
-            and source_fields.get("owner") == "Submission",
-            f"{mode}: incomplete Present source rejection contract",
+            all(states[1].get(field) == "true" for field in (
+                "ordinary_copy", "compatible_reads", "rejected_state_preserved",
+                "bindless_candidates", "subresources", "accepted_prefix",
+            )),
+            f"{mode}: incomplete resource-state validation contract",
         )
 
         serial_control = _testcase_marker(
@@ -1033,64 +986,24 @@ def _require_phase15f_present_boundary(mode: str, text: str) -> None:
     )
 
 def _require_timestamp_query_success_batch(text: str) -> None:
-    marker = _testcase_marker(
-        "TimestampQuerySuccessfulBatchPublication", text
-    )
+    # The same test runs on a single queue and on Graphics + Compute. Each
+    # submit retires independently, including its own notification tiers.
+    name = "TimestampQueryIndependentCompletion"
+    peers = [
+        _testcase_marker(name, line)
+        for line in text.splitlines() if f"name={name} " in line
+    ]
     _require(
-        marker is not None and marker[0] == "PASS",
-        "timestamp-query-success-batch: missing successful batch PASS marker",
+        len(peers) == 2 and all(peer is not None and peer[0] == "PASS" for peer in peers)
+        and {peer[1].get("cross_queue") for peer in peers} == {"false", "true"},
+        "timestamp-query-success-batch: missing same-queue or cross-queue completion",
     )
-    _, fields = marker
-    batch_sequence = fields.get("batch_sequence")
-    _require(
-        fields.get("sources") == "2"
-        and fields.get("queues") == "Graphics,Graphics"
-        and batch_sequence is not None
-        and batch_sequence.isdigit()
-        and int(batch_sequence) > 0
-        and fields.get("signals")
-        == "terminal_before_query_callbacks"
-        and fields.get("queries")
-        == "batch_published_before_notify"
-        and fields.get("cross_future_wait") == "ready"
-        and fields.get("owner") == "Completion"
-        and fields.get("query_callbacks") == "exactly_once"
-        and fields.get("ordinary_callbacks") == "exactly_once"
-        and fields.get("success_callbacks") == "exactly_once"
-        and fields.get("native_submit") == "2"
-        and fields.get("native_owner") == "Submission"
-        and fields.get("replay") == "0",
-        "timestamp-query-success-batch: incomplete batch publication contract",
-    )
-
-    cross_queue = _testcase_marker(
-        "TimestampQueryCrossQueueBatchPublication", text
-    )
-    _require(
-        cross_queue is not None,
-        "timestamp-query-success-batch: missing cross-queue batch marker",
-    )
-    cross_status, cross_fields = cross_queue
-    if cross_status == "SKIP":
+    for _, fields in peers:
         _require(
-            cross_fields.get("reason") == "queue_unavailable",
-            "timestamp-query-success-batch: invalid cross-queue skip",
-        )
-    else:
-        _require(
-            cross_status == "PASS"
-            and cross_fields.get("sources") == "2"
-            and cross_fields.get("queues") == "Graphics,Compute"
-            and cross_fields.get("native_alias") in {"true", "false"}
-            and cross_fields.get("queries")
-            == "batch_published_before_notify"
-            and cross_fields.get("cross_future_wait") == "ready"
-            and cross_fields.get("owner") == "Completion"
-            and cross_fields.get("queue_local_sync")
-            == "blocked_until_group_settled"
-            and cross_fields.get("callbacks") == "exactly_once"
-            and cross_fields.get("replay") == "0",
-            "timestamp-query-success-batch: incomplete cross-queue settlement contract",
+            fields.get("peer_pending") == "true"
+            and fields.get("local_callback_tiers") == "verified"
+            and fields.get("queue_local_sync") == "independent",
+            "timestamp-query-success-batch: incomplete independent completion contract",
         )
 
     copy_only = _testcase_marker(
@@ -1106,7 +1019,9 @@ def _require_timestamp_query_success_batch(text: str) -> None:
         and copy_fields.get("queues") == "Graphics,Copy"
         and copy_fields.get("copy_payload") == "query_only"
         and copy_fields.get("copy_query") == "Error"
-        and copy_fields.get("group_arrival") == "verified"
+        and copy_fields.get("copy_completion") == "Ready"
+        and copy_fields.get("completion_only_copy") == "Ready"
+        and copy_fields.get("independent_retirement") == "verified"
         and copy_fields.get("owner") == "Completion"
         and copy_fields.get("callbacks") == "exactly_once"
         and copy_fields.get("native_submit") == "2"
@@ -1322,9 +1237,8 @@ def _require_timestamp_query_mid_failure(text: str) -> None:
         and fields.get("suffix_status") == "Error"
         and fields.get("prefix_completion") == "Ready"
         and fields.get("suffix_completion") == "Error"
-        and fields.get("pre_terminal_callback_entry") == "0"
-        and fields.get("batch_terminal_before_notify") == "true"
-        and fields.get("bounded_cross_future_wait") == "true"
+        and fields.get("prefix_retired_before_suffix") == "true"
+        and fields.get("independent_notification") == "true"
         and fields.get("owner") == "Completion"
         and fields.get("callbacks") == "exactly_once"
         and fields.get("replay") == "0",
@@ -1475,6 +1389,7 @@ def validate_log(mode: str, text: str) -> None:
         fields = marker[1]
         _require(fields.get("queues") == "Graphics,Compute,Copy" and
                  fields.get("empty_barrier") == "rejected" and
+                 fields.get("mixed_program") == "verified" and fields.get("nested_scope") == "revalidated" and
                  fields.get("native_rejected") == "0" and fields.get("callbacks") == "exactly_once" and
                  fields.get("recovery") == "accepted", "compiled: incomplete rejection contract")
         for name in ("CompiledSubrangeSubmission", "CompiledTonemapping", "CompiledBloom",

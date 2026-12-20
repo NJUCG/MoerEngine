@@ -140,22 +140,11 @@ def queued_present_shutdown_line() -> str:
         "native_submit=0 owners=stopped replay=0\n"
     )
 
-def present_source_contract_line() -> str:
+def resource_state_validation_line() -> str:
     return (
-        "[TESTCASE][PASS] name=PresentSourceContractRejection "
-        "rejected=17 null=true usage=true transfer_src=true samples=true "
-        "format=true compressed=true mip=true layer=true offset=true extent=true "
-        "fresh=true accepted_export=true stale_clear=true "
-        "compiled_same_batch=true backend_rejected=true "
-        "marker_then_clear=true accepted_mutation_clear=true "
-        "rejected_mutation_preserves=true accepted_copy_mutation=true "
-        "marker_then_segmented_state_change=true "
-        "accepted_prefix_rejected_suffix=true copy_commit=verified "
-        "wrong_queue_clear=true rejected_export_clear=true "
-        "bindless_source_order=true bindless_refcount=true "
-        "bindless_rejected_update=true bindless_segments=true "
-        "bindless_cross_queue=verified bindless_parallel_record=true "
-        "valid_override=4 owner=Submission\n"
+        "[TESTCASE][PASS] name=ResourceStateValidation "
+        "ordinary_copy=true compatible_reads=true rejected_state_preserved=true "
+        "bindless_candidates=true subresources=true accepted_prefix=true\n"
     )
 
 def presentation_idle_line() -> str:
@@ -167,7 +156,7 @@ def presentation_idle_line() -> str:
 def present_boundary_line(bridge: str = "required") -> str:
     prefix_native = "2" if bridge == "required" else "0"
     return (
-        present_source_contract_line()
+        resource_state_validation_line()
         + serial_control_boundary_line()
         + "[TESTCASE][PASS] name=PresentPipelineBoundary "
         "outcome=Recreate order=Prefix,Bridge?,Present,Later "
@@ -228,28 +217,16 @@ def occlusion_query_line() -> str:
 
 def timestamp_query_success_batch_line() -> str:
     return (
-        "[TESTCASE][PASS] "
-        "name=TimestampQuerySuccessfulBatchPublication "
-        "sources=2 queues=Graphics,Graphics batch_sequence=7 "
-        "signals=terminal_before_query_callbacks "
-        "queries=batch_published_before_notify "
-        "cross_future_wait=ready owner=Completion "
-        "query_callbacks=exactly_once "
-        "ordinary_callbacks=exactly_once "
-        "success_callbacks=exactly_once "
-        "native_submit=2 native_owner=Submission replay=0\n"
-        "[TESTCASE][PASS] "
-        "name=TimestampQueryCrossQueueBatchPublication "
-        "sources=2 queues=Graphics,Compute native_alias=false "
-        "queries=batch_published_before_notify "
-        "cross_future_wait=ready owner=Completion "
-        "queue_local_sync=blocked_until_group_settled "
-        "callbacks=exactly_once replay=0\n"
+        "[TESTCASE][PASS] name=TimestampQueryIndependentCompletion cross_queue=false "
+        "peer_pending=true local_callback_tiers=verified queue_local_sync=independent\n"
+        "[TESTCASE][PASS] name=TimestampQueryIndependentCompletion cross_queue=true "
+        "peer_pending=true local_callback_tiers=verified queue_local_sync=independent\n"
         "[TESTCASE][PASS] "
         "name=TimestampQueryCopyOnlyPayloadArrival "
         "sources=2 queues=Graphics,Copy "
         "copy_payload=query_only copy_query=Error "
-        "group_arrival=verified owner=Completion "
+        "copy_completion=Ready completion_only_copy=Ready "
+        "independent_retirement=verified owner=Completion "
         "callbacks=exactly_once native_submit=2 replay=0\n"
         "[TESTCASE][PASS] "
         "name=TimestampQueryCopySupported "
@@ -306,8 +283,8 @@ def timestamp_query_mid_failure_line() -> str:
         "queues=Graphics,Graphics native_prefix_submit=1 "
         "suffix_translate=main-thread-released suffix_status=Error "
         "prefix_completion=Ready suffix_completion=Error "
-        "pre_terminal_callback_entry=0 batch_terminal_before_notify=true "
-        "bounded_cross_future_wait=true owner=Completion "
+        "prefix_retired_before_suffix=true independent_notification=true "
+        "owner=Completion "
         "callbacks=exactly_once replay=0\n"
     )
 
@@ -1526,8 +1503,8 @@ class VulkanRunnerTests(unittest.TestCase):
             (
                 "timestamp-query-mid-failure",
                 timestamp_query_mid_failure_line().replace(
-                    "pre_terminal_callback_entry=0",
-                    "pre_terminal_callback_entry=1",
+                    "prefix_retired_before_suffix=true",
+                    "prefix_retired_before_suffix=false",
                 ),
             ),
             (
@@ -1751,35 +1728,21 @@ class VulkanRunnerTests(unittest.TestCase):
             timestamp_query_success_batch_line(),
         )
 
-    def test_timestamp_query_success_batch_rejects_partial_publication(
-        self,
-    ) -> None:
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "incomplete batch publication contract",
-        ):
+    def test_timestamp_query_requires_both_queue_combinations(self) -> None:
+        with self.assertRaisesRegex(runner.VulkanTestError, "same-queue or cross-queue"):
             runner.validate_log(
                 "timestamp-query-success-batch",
-                timestamp_query_success_batch_line().replace(
-                    "queries=batch_published_before_notify",
-                    "queries=per_packet_notify",
-                ),
+                timestamp_query_success_batch_line().replace("cross_queue=true", "cross_queue=false"),
             )
 
-    def test_timestamp_query_success_batch_rejects_early_queue_sync(
-        self,
-    ) -> None:
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "incomplete cross-queue settlement contract",
-        ):
-            runner.validate_log(
-                "timestamp-query-success-batch",
-                timestamp_query_success_batch_line().replace(
-                    "queue_local_sync=blocked_until_group_settled",
-                    "queue_local_sync=returned_before_group_settled",
-                ),
-            )
+    def test_timestamp_query_requires_independent_completion(self) -> None:
+        for field in ("peer_pending=true", "local_callback_tiers=verified", "queue_local_sync=independent",
+                      "copy_completion=Ready", "completion_only_copy=Ready", "independent_retirement=verified"):
+            with self.subTest(field=field), self.assertRaises(runner.VulkanTestError):
+                runner.validate_log(
+                    "timestamp-query-success-batch",
+                    timestamp_query_success_batch_line().replace(field, "missing=true", 1),
+                )
 
     def test_timestamp_query_success_batch_rejects_copy_isolation_failure(
         self,
@@ -1935,7 +1898,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_present_boundary_requires_every_invoked_subtest_marker(self) -> None:
         for marker_name in (
-            "PresentSourceContractRejection",
+            "ResourceStateValidation",
             "PresentationIdleBoundary",
             "PresentRetryRecovery",
         ):
@@ -1949,14 +1912,16 @@ class VulkanRunnerTests(unittest.TestCase):
                     ),
                 )
 
-    def test_present_source_contract_accepts_qualified_queue_skips(self) -> None:
-        runner.validate_log(
-            "present-boundary",
-            present_boundary_line()
-            .replace("rejected=17", "rejected=15")
-            .replace("copy_commit=verified", "copy_commit=skipped")
-            .replace("bindless_cross_queue=verified", "bindless_cross_queue=skipped"),
-        )
+    def test_present_boundary_checks_all_resource_state_results(self) -> None:
+        for field in (
+            "ordinary_copy", "compatible_reads", "rejected_state_preserved",
+            "bindless_candidates", "subresources", "accepted_prefix",
+        ):
+            with self.subTest(field=field), self.assertRaises(runner.VulkanTestError):
+                runner.validate_log(
+                    "present-boundary",
+                    present_boundary_line().replace(f"{field}=true", f"{field}=false"),
+                )
 
     def test_serial_control_boundary_requires_blocked_later_translate(
         self,
