@@ -151,7 +151,7 @@ CTest 为这些测试单独配置 SDK 的 DLL 搜索路径。`TestCudaSmoke`、`
 `TestTensorRTSmoke` 都执行 GPU 工作并将结果与 CPU 期望值比较，不以 SDK 检测或模型构建成功代替执行验证。
 
 额外配置 `MOER_VULKAN_TEST_SUPPORT=ON` 后，会构建 `TestCudaInterop` 并注册
-`TestCudaInteropSmoke`，验证 compiled 提交、Vulkan/CUDA timeline 交接、颜色双向读回及深度只读交接。
+`TestCudaInteropSmoke`，验证 RDG 外部 Pass 的 Vulkan/CUDA 时间线交接、颜色双向读写、深度只读、连续外部 Pass 和缺失返回信号时的拒绝行为。
 实际场景的推理生命周期可手动运行（需要上述 DLL 路径）：
 
 ```powershell
