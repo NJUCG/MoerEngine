@@ -158,7 +158,7 @@ void WriteHeapDescriptors(
     const VulkanShaderArguments& args, uint64 allocation_offset
 ) {
     const auto type = binding.reflection.descriptorType;
-    const auto base = allocation_offset + *binding.heap_byte_offset;
+    const auto base = allocation_offset + *binding.descriptor_offset;
     ForEachDescriptor(binding, args, [&]<class T>(const T& value, uint32 element) {
         const auto destination = base + uint64(element) * heap.GetDescriptorSize(type);
         if constexpr (std::is_same_v<T, BufferView>) {
@@ -313,19 +313,19 @@ void VulkanCommandList::BindHeapDescriptors(
     for (const auto& [set_index, set] : pipeline.GetSetLayouts()) {
         if (IsBindlessSet(set_index)) {
             if (set_index != VulkanBindlessTables::samplers)
-                store(set.bindings.front().heap_push_offset, static_cast<uint32>(arguments.GetTable(set_index).byte_offset));
+                store(set.bindings.front().push_data_offset, static_cast<uint32>(arguments.GetTable(set_index).byte_offset));
             continue;
         }
         for (const auto& binding : set.bindings) {
-            if (binding.heap_byte_offset) {
+            if (binding.descriptor_offset) {
                 WriteHeapDescriptors(heap, pipeline, binding, arguments, allocation_offset);
-                store(binding.heap_push_offset, static_cast<uint32>(allocation_offset));
+                store(binding.push_data_offset, static_cast<uint32>(allocation_offset));
             } else if (binding.reflection.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) {
                 const auto& sampler = std::get<Sampler>(arguments.original.args.at(*binding.argument));
-                store(binding.heap_push_offset, device.GetSamplerIndex(sampler));
+                store(binding.push_data_offset, device.GetSamplerIndex(sampler));
             } else {
                 const auto& buffer = arguments.parameters;
-                store(binding.heap_push_offset, ResourceCast(buffer.buffer)->DeviceAddress() + buffer.byte_offset);
+                store(binding.push_data_offset, ResourceCast(buffer.buffer)->DeviceAddress() + buffer.byte_offset);
             }
         }
     }
