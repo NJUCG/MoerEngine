@@ -751,6 +751,11 @@ bool RenderGraph::RecordPlan(
                 job.gpu_profile_bound =
                     bind_outcome == GpuProfileBindOutcome::Bound;
             }
+        } else if (graphics_execution && parallel_recording_enabled) {
+            // The legacy profiler owns one mutable timestamp table for a whole
+            // submission. Keep labels on workers and use per-range queries
+            // only when the caller has explicitly bound a capture source.
+            for (auto& job : jobs) job.command_list->SuppressLegacyGpuProfilingForGeneration();
         }
 
         PendingGateGuard pending_gate_guard{.gates = &producer_gates};

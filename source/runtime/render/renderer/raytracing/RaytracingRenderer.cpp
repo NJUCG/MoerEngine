@@ -117,6 +117,17 @@ std::string_view LocalLightSampleModeName(uint32 mode) {
     }
 }
 
+// Parallel ranges own independent timestamp queries. Keep the last completed
+// frame for the debug panel without waiting for the current GPU submission.
+void CollectPassTimes(const Array<GpuScopeNode>& scopes, Array<ProfileResultEntry>& times) {
+    for (const auto& scope : scopes) {
+        if (scope.status == GpuScopeTerminalStatus::Ready) {
+            times.push_back({scope.name, scope.total_duration_ns / 1e6});
+        }
+        CollectPassTimes(scope.children, times);
+    }
+}
+
 void TickAndLogProfiling(const RaytracingFrameFeedback& feedback) {
     const ProfileData& profile_data = feedback.profiler_data;
     if (!IsProfileLogEnabled() || profile_data.gpu_entries.empty()) {
@@ -215,6 +226,8 @@ struct RaytracingRenderer::RuntimeState {
     bool                         render_graph_debug_dump                = false;
     bool                         render_graph_parallel_recording        = false;
     RenderGraphRecordingProfile  recording_profile;
+    GpuScopeStream               pass_timings;
+    Array<ProfileResultEntry>    last_pass_times;
     bool                         render_graph_recording_failure_latched = false;
     uint8                        gbuffer_initialized_history_mask       = 0;
     std::array<const Buffer*, 3> lighting_working_set{};
@@ -1154,16 +1167,13 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                     }
                 }
 
-                // The unified graph is the first managed transaction on a
-                // steady-state frame. Boundary work normally makes the graph
-                // ineligible, so this prefix is only a defensive ordered
-                // submission for an unexpected caller-side command.
                 close_renderer_marker();
                 // The frame prefix and tail belong to the same graphics stream as the graph.
                 static_cast<void>(ensure_next_profile_source(cmd_list, graphics_profile_binding));
                 const uint64 graph_source_order_base = next_profile_source_order;
                 next_profile_source_order += graph.GetCompiledPlan().execution_order.size();
                 RenderGraph::GpuProfilingOptions gpu_profiling{};
+                GpuScopeFrameHandle debug_frame;
                 if (gpu_profile_frame.Valid()) {
                     gpu_profiling.try_bind_source =
                         [&](const RenderGraph::ExecutedPassInfo&,
@@ -1176,13 +1186,23 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                                 source_order
                             );
                         };
-                    gpu_profiling.source_order_base =
-                        graph_source_order_base;
+                    gpu_profiling.source_order_base = graph_source_order_base;
+                } else if (state.render_graph_parallel_recording) {
+                    debug_frame = state.pass_timings.BeginFrame(frame_packet.frame_id);
+                    gpu_profiling.try_bind_source =
+                        [&](const RenderGraph::ExecutedPassInfo&, CommandList& list, RHIQueueBinding queue, uint64 order) {
+                            auto recorder = debug_frame.CreateRecorder(queue, order);
+                            if (!recorder.Valid()) return false;
+                            list.SetGpuScopeRecorder(std::move(recorder));
+                            return true;
+                        };
                 }
-                if (!graph.ExecuteGraphicsPlan(
-                        cmd_list, graphics_execution, state.render_graph_parallel_recording, gpu_profiling,
-                        state.render_graph_parallel_recording ? &state.recording_profile : nullptr
-                    )) {
+                const bool graph_recorded = graph.ExecuteGraphicsPlan(
+                    cmd_list, graphics_execution, state.render_graph_parallel_recording, gpu_profiling,
+                    state.render_graph_parallel_recording ? &state.recording_profile : nullptr
+                );
+                if (debug_frame.Valid()) static_cast<void>(state.pass_timings.SealFrame(debug_frame));
+                if (!graph_recorded) {
                     // Discard the caller-owned prefix too. No part of this graph was published.
                     static_cast<void>(cmd_list.FinishRecording());
                     throw std::runtime_error("Raytracing compiled recording failed: " + graph.GetCompileError());
@@ -1585,7 +1605,17 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         );
     }
 
-    feedback.profiler_data             = gfx_queue.GetProfilerEntry();
+    feedback.profiler_data = gfx_queue.GetProfilerEntry();
+    if (state.render_graph_parallel_recording) {
+        ResolvedGpuScopeFrame resolved;
+        while (state.pass_timings.TryPopFrame(resolved)) {
+            if (!resolved.valid) continue;
+            state.last_pass_times.clear();
+            for (const auto& roots : resolved.queue_roots) CollectPassTimes(roots, state.last_pass_times);
+        }
+        auto& entries = feedback.profiler_data.gpu_entries;
+        entries.insert(entries.end(), state.last_pass_times.begin(), state.last_pass_times.end());
+    }
     feedback.renderer_tlas_build_count = state.renderer_tlas_build_count;
     feedback.renderer_tlas_skip_count  = state.renderer_tlas_skip_count;
     feedback.scene_tlas_update_count   = state.scene_tlas_update_count;

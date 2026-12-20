@@ -11719,8 +11719,10 @@ void CheckSerialRecordingAtSeal() {
             graph.AddRecordPass(name,
                 [](RenderGraph::PassBuilder& pass) { pass.SideEffect(); },
                 [](CommandList& list) {
+                    list.PushScopeWithTimeScope("ParallelRange");
                     const auto query = list.BeginTimestampQuery("ParallelRange");
                     list.EndTimestampQuery(query);
+                    list.PopScopeWithTimeScope();
                 }, RenderGraph::PassRecordPolicy::ParallelAllowed);
         };
         add_parallel("Before");
