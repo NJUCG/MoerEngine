@@ -16,6 +16,7 @@
 #include "common/UiCombinePass.h"
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace Moer::Render {
 
@@ -58,6 +59,9 @@ Renderer::Renderer(
         time                      = 0ull;
         first_load                = true;
         max_frame_in_flight       = engine_config.rhi.max_frame_in_flight;
+        if (!max_frame_in_flight) {
+            throw std::invalid_argument("engine.rhi.max_frame_in_flight must be positive");
+        }
         if (engine_config.threading.profile_logging) {
             frame_prepare_profile_state = MakeUnique<FramePrepareProfileState>();
         }
@@ -68,6 +72,39 @@ Renderer::Renderer(
 }
 
 Renderer::~Renderer() = default;
+
+PresentReceiptRef Renderer::SubmitGraphicsFrame(CmdSubmit&& submit, const FramePresentation& presentation) {
+    PresentReceiptRef receipt;
+    std::optional<RHIPresentRequest> request;
+    if (presentation.source) {
+        const auto view = presentation.source->GetView();
+        auto& surface = GetMainPresentationSurface();
+        const auto extent = surface.GetExtent();
+        if (presentation.window.transition != EWindowFrameTransition::Stable &&
+            presentation.window.transition != EWindowFrameTransition::LogicalResized) {
+            LOG_INFO(
+                "[Threading][Resize] Main present source={}x{}, swapchain={}x{}, UI platform viewports={}.",
+                view.extent.x, view.extent.y, extent.x, extent.y, presentation.platform_viewports
+            );
+        }
+        PresentReceiptRef candidate;
+        request = surface.CreatePresentRequest(presentation.window, view, &candidate);
+        if (request) {
+            receipt = SelectMainPresentReceipt(presentation.scene_content_ready, candidate);
+        } else {
+            LOG_WARNING(
+                "Skipping stale main-window present: source={}x{}, swapchain={}x{}.",
+                view.extent.x, view.extent.y, extent.x, extent.y
+            );
+        }
+    }
+
+    // A skipped or stale Present still needs a submission result for this frame.
+    submit.Signal(timeline, time + 1);
+    ++time;
+    RHIExecutor::Get().Submit(std::move(submit), ERHIExecSubmitFlags::FlushGPU, request ? &*request : nullptr);
+    return receipt;
+}
 
 PresentReceiptRef Renderer::SelectMainPresentReceipt(
     bool                     scene_content_ready,
@@ -175,8 +212,13 @@ WindowFrameSnapshot Renderer::TickWindowContext() {
 }
 
 bool Renderer::PrepareRenderFrame(const WindowFrameSnapshot& window_frame) {
+    // The next submission signals time + 1. Before recording it, retire the
+    // previous user of that slot (e.g. frame 1 before frame 4 with three slots).
     if (time >= max_frame_in_flight) {
-        timeline->Wait(time - max_frame_in_flight);
+        const uint64 previous = time - max_frame_in_flight + 1;
+        if (!timeline->Wait(previous) && !timeline->IsRejected(previous)) {
+            throw std::runtime_error("could not confirm GPU completion before reusing frame resources");
+        }
     }
     RenderGraphResourcePool::Global().Tick();
 

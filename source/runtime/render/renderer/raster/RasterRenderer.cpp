@@ -1423,63 +1423,16 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
     } else {
         record_frame_tail();
     }
-    time++;
-    // Host 同步的 copy 操作已经完成。此处触发 timeline，向 validation layer 传递执行顺序，
-    // 无需再额外等待 copy queue。
     {
         MOER_PROFILE_SCOPE("Raster.SubmitFrame");
-        CmdSubmit frame_submit =
-            graphics_execution.FinishRecording(cmd_list)
-                .DebugLabel(
-                    std::format("Raster Frame {}", frame_packet.frame_id),
-                    GpuMarkerPalette::Frame()
-                )
-                .Signal(timeline, time);
-        std::optional<RHIPresentRequest> present_request{};
-
-        if (!skip_present) {
-            const auto output_view = default_output_texture->GetView();
-            const Extent2D presentation_extent =
-                main_presentation_surface.GetExtent();
-            if (frame_packet.window.transition != EWindowFrameTransition::Stable &&
-                frame_packet.window.transition != EWindowFrameTransition::LogicalResized) {
-                LOG_INFO(
-                    "[Threading][Resize] Main present source={}x{}, swapchain={}x{}, UI platform viewports={}.",
-                    output_view.extent.x,
-                    output_view.extent.y,
-                    presentation_extent.x,
-                    presentation_extent.y,
-                    frame_packet.ui_draw_frame.platform_viewports.size()
-                );
-            }
-            PresentReceiptRef continuous_present_receipt{};
-            present_request = main_presentation_surface.CreatePresentRequest(
-                frame_packet.window,
-                output_view,
-                &continuous_present_receipt
-            );
-            if (!present_request.has_value()) {
-                main_present_receipt = {};
-                LOG_WARNING(
-                    "Skipping stale main-window present: source={}x{}, swapchain={}x{}.",
-                    output_view.extent.x,
-                    output_view.extent.y,
-                    presentation_extent.x,
-                    presentation_extent.y
-                );
-            } else {
-                main_present_receipt = SelectMainPresentReceipt(
-                    frame_packet.scene_updates.scene_ready,
-                    continuous_present_receipt
-                );
-            }
-        }
-
-        RHIExecutor::Get().Submit(
-            std::move(frame_submit),
-            ERHIExecSubmitFlags::FlushGPU,
-            present_request ? &*present_request : nullptr
-        );
+        auto frame_submit = graphics_execution.FinishRecording(cmd_list);
+        frame_submit.DebugLabel(std::format("Raster Frame {}", frame_packet.frame_id));
+        main_present_receipt = SubmitGraphicsFrame(std::move(frame_submit), {
+            .window              = frame_packet.window,
+            .source              = skip_present ? nullptr : default_output_texture.Get(),
+            .platform_viewports  = frame_packet.ui_draw_frame.platform_viewports.size(),
+            .scene_content_ready = frame_packet.scene_updates.scene_ready,
+        });
     }
     if (render_profile_capture != nullptr && gpu_profile_frame.Valid()) {
         MOER_PROFILE_SCOPE("Raster.SealGpuProfile");

@@ -91,7 +91,15 @@ public:
 
 protected:
     [[nodiscard]] bool PrepareRenderFrame(const WindowFrameSnapshot& window_frame);
-    PresentReceiptRef  SelectMainPresentReceipt(
+    struct FramePresentation {
+        const WindowFrameSnapshot& window;
+        Texture*                   source; // Null when this frame skips main-window presentation.
+        size_t                     platform_viewports;
+        bool                       scene_content_ready;
+    };
+
+    [[nodiscard]] PresentReceiptRef SubmitGraphicsFrame(CmdSubmit&& submit, const FramePresentation& presentation);
+    PresentReceiptRef SelectMainPresentReceipt(
         bool                     scene_content_ready,
         const PresentReceiptRef& candidate
     );

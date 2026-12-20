@@ -295,9 +295,12 @@ struct RaytracingRenderer::RuntimeState {
         antialias_pass = MakeUnique<AntialiasPass>(renderer.device, renderer.manager);
 
 #if WITH_NRD
+        if (renderer.max_frame_in_flight > std::numeric_limits<uint8>::max()) {
+            throw std::invalid_argument("NRD bufferedFramesNum cannot represent max_frame_in_flight");
+        }
         nrd_plugin    = renderer.device.LoadPlugin<Ext::NRDPlugin>();
         nrd_interface = nrd_plugin->CreateInterface(
-            renderer.max_frame_in_flight, scene_extent.x, scene_extent.y
+            static_cast<uint8>(renderer.max_frame_in_flight), scene_extent.x, scene_extent.y
         );
 #endif
 
@@ -1385,62 +1388,19 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
     }
 
     frame_tail_marker->Close();
-    time++;
-    CmdSubmit frame_submit =
-        graphics_execution.FinishRecording(cmd_list)
-            .DebugLabel(std::format("Raytracing Frame {}", frame_packet.frame_id), GpuMarkerPalette::Frame())
-            .Signal(timeline, time);
+    auto frame_submit = graphics_execution.FinishRecording(cmd_list);
+    frame_submit.DebugLabel(std::format("Raytracing Frame {}", frame_packet.frame_id));
     if (export_submission.IsActive()) {
         export_submission.AttachDependentWait(frame_submit);
         frame_submit.SetProfilingPhase(ERHIProfilingPhase::End);
     }
 
-    std::optional<RHIPresentRequest> present_request{};
-    if (!skip_present) {
-        const auto output_view = state.output->GetView();
-        const Extent2D presentation_extent =
-            main_presentation_surface.GetExtent();
-        if (frame_packet.window.transition != EWindowFrameTransition::Stable &&
-            frame_packet.window.transition != EWindowFrameTransition::LogicalResized) {
-            LOG_INFO(
-                "[Threading][Resize] Raytracing main present source={}x{}, swapchain={}x{}, UI platform "
-                "viewports={}.",
-                output_view.extent.x,
-                output_view.extent.y,
-                presentation_extent.x,
-                presentation_extent.y,
-                prepared_ui->GetDrawFrame().platform_viewports.size()
-            );
-        }
-        PresentReceiptRef continuous_present_receipt{};
-        present_request = main_presentation_surface.CreatePresentRequest(
-            frame_packet.window,
-            output_view,
-            &continuous_present_receipt
-        );
-        if (!present_request.has_value()) {
-            feedback.main_present_receipt = {};
-            LOG_WARNING(
-                "Skipping stale raytracing main-window present: source={}x{}, swapchain={}x{}.",
-                output_view.extent.x,
-                output_view.extent.y,
-                presentation_extent.x,
-                presentation_extent.y
-            );
-        } else {
-            feedback.main_present_receipt = SelectMainPresentReceipt(
-                frame_packet.scene_updates.scene_ready &&
-                    frame_packet.runtime_assets_ready,
-                continuous_present_receipt
-            );
-        }
-    }
-
-    RHIExecutor::Get().Submit(
-        std::move(frame_submit),
-        ERHIExecSubmitFlags::FlushGPU,
-        present_request ? &*present_request : nullptr
-    );
+    feedback.main_present_receipt = SubmitGraphicsFrame(std::move(frame_submit), {
+        .window              = frame_packet.window,
+        .source              = skip_present ? nullptr : state.output.Get(),
+        .platform_viewports  = prepared_ui->GetDrawFrame().platform_viewports.size(),
+        .scene_content_ready = frame_packet.scene_updates.scene_ready && frame_packet.runtime_assets_ready,
+    });
     if (render_profile_capture != nullptr && gpu_profile_frame.Valid()) {
         static_cast<void>(
             render_profile_capture->Seal(gpu_profile_frame)
