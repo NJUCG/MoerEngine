@@ -942,11 +942,6 @@ void RenderGuiDrawPacket(
                 ColorAttachment(_framebuffer.GetTexture(), EAttachmentAction::AC_LOAD_STORE)
             );
     };
-    if (_cmd_list.GetResourceStateOwnership() != ERHIResourceStateOwnership::Compiled) {
-        UploadGuiDrawData(_cmd_list, _draw_packet, arguments, render_buffers);
-        record_draw(_cmd_list);
-        return;
-    }
     // The parent pass owns image access. This small graph owns only the UI's
     // private upload-ring buffers and leaves them at their documented read states.
     RenderGraph graph("UI.PrivateBuffers", RenderGraph::DeviceQueueTopology());

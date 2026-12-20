@@ -9,30 +9,6 @@
 
 namespace Moer::Render {
 
-struct ReadTexture {
-    TextureView   texture;
-    ETextureState state;
-    // BackendTracked analogue of an explicit export boundary. The Vulkan
-    // backend may publish the restored external state only after the native
-    // submit containing this terminal read has been accepted.
-    bool publish_external_state{false};
-};
-
-struct WriteTexture {
-    TextureView   texture;
-    ETextureState state;
-};
-
-struct ReadBuffer {
-    BufferView   buffer;
-    EBufferState state;
-};
-
-struct WriteBuffer {
-    BufferView   buffer;
-    EBufferState state;
-};
-
 // Fully specified barrier state used by graph-owned command streams. Texture
 // layouts are explicit instead of being inferred from access bits so present,
 // depth-read and transfer-src/dst transitions remain distinguishable.

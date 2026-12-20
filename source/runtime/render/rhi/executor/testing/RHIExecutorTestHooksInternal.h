@@ -14,7 +14,7 @@ struct RHIDirectCommandListMaterializationOverrideForTesting {
 
 // Narrow deterministic seam for exercising the mixed direct-submit rollback:
 // the callback runs immediately before a non-empty CommandList is sealed. It
-// may throw to emulate CommandList::Submit allocation failure, but must not
+// may throw to emulate CommandList::FinishRecording allocation failure, but must not
 // re-enter RHI or remove its own override. Storage is caller-owned and
 // immutable until successful removal finishes.
 //

@@ -40,7 +40,6 @@ RenderGraph::TextureHandle ImportSampledTexture(RenderGraph& graph, const char* 
 }
 
 void RecordUtilityGraph(RenderGraph& graph, CommandList& commands) {
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     if (!graph.Compile() || !graph.RecordAndMergeFrontendCommands(commands, false)) {
         throw std::runtime_error("Raytracing utility graph: " + graph.GetCompileError());
     }

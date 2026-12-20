@@ -536,7 +536,6 @@ bool UiFrameGraphPass::ProcessCompiled(
     graph.Export(color, RenderGraph::TextureAccessType::Sampled, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
     const auto ready = graph.ImportToken("SceneReady", scene_color.Get());
     GraphPasses passes;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     if (!AddPasses(graph, combine_pass, frame, color, scene_color, main_output, ready, passes) ||
         !graph.Compile() || !graph.RecordAndMergeFrontendCommands(commands, false)) {
         frame->Abandon();

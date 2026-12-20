@@ -660,11 +660,10 @@ void CommandList::Barriers(
                     const bool release  = transfer.phase == EBarrierQueueTransferPhase::Release;
                     const auto managed  = release ? transfer.src_queue : transfer.dst_queue;
                     const auto external = release ? transfer.dst_queue : transfer.src_queue;
-                    if (resource_state_ownership != ERHIResourceStateOwnership::Compiled ||
-                        !is_supported_ownership_queue(managed) || managed != queue_type ||
+                    if (!is_supported_ownership_queue(managed) || managed != queue_type ||
                         external != EQueueType::Ignore) {
                         throw std::invalid_argument(
-                            "external ownership barrier requires a compiled list on its managed endpoint"
+                            "external ownership barrier requires its managed queue endpoint"
                         );
                     }
                     break;
@@ -750,65 +749,6 @@ void CommandList::Barriers(
         barrier_cmd->AddExplicitBarrier(barrier);
     }
     commands.push_back(std::move(barrier_cmd));
-    // Explicit barriers opt into the caller-owned dependency contract.
-    if (!HasExplicitResourceStateOwnership()) {
-        resource_state_ownership = ERHIResourceStateOwnership::Compiled;
-    }
-}
-
-
-void CommandList::BeginBarriers(
-    uint32     read_tex_cnt,
-    uint32     write_tex_cnt,
-    uint32     read_buf_cnt,
-    uint32     write_buf_cnt,
-    EQueueType src_queue,
-    EQueueType dst_queue
-) {
-    ValidateRHICommandAccess("CommandList::Barriers");
-    commands.push_back(
-        MakeUnique<BarrierCmd>(
-            read_tex_cnt, write_tex_cnt, read_buf_cnt, write_buf_cnt, src_queue, dst_queue
-        )
-    );
-    current_barriers = commands.back().get();
-}
-
-void CommandList::InnerReadBuffer(BufferView buffer, EBufferState state, EPassType pass) {
-    Retain(buffer);
-    BarrierCmd* barrier = static_cast<BarrierCmd*>(current_barriers);
-    barrier->ReadBuffer(buffer, state, pass);
-}
-void CommandList::InnerWriteBuffer(BufferView buffer, EBufferState state, EPassType pass) {
-    Retain(buffer);
-    BarrierCmd* barrier = static_cast<BarrierCmd*>(current_barriers);
-    barrier->WriteBuffer(buffer, state, pass);
-}
-
-void CommandList::InnerReadTexture(
-    TextureView   texture,
-    ETextureState state,
-    EPassType     pass,
-    bool          publish_external_state
-) {
-    Retain(texture);
-    BarrierCmd* barrier = static_cast<BarrierCmd*>(current_barriers);
-    barrier->ReadTexture(
-        texture,
-        state,
-        pass,
-        publish_external_state
-    );
-}
-
-void CommandList::InnerWriteTexture(TextureView texture, ETextureState state, EPassType pass) {
-    Retain(texture);
-    BarrierCmd* barrier = static_cast<BarrierCmd*>(current_barriers);
-    barrier->WriteTexture(texture, state, pass);
-}
-
-void CommandList::EndBarriers() {
-    current_barriers = nullptr;
 }
 
 namespace {

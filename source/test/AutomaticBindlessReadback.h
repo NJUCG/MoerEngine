@@ -155,7 +155,6 @@ inline void CheckSharedDescriptors() {
     const uint32                word     = 83;
     const std::array<uint32, 2> texels{0xff00001du, 0xff000047u};
     CommandList                 commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.Barriers({BarrierCreateInfo::Transition(texture->GetView(), initial, transfer, ETextureAspectFlags::COLOR)});
     commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(&word), sizeof(word)), slice);
     commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(texels.data()), sizeof(texels)), texture->GetView());
@@ -225,7 +224,6 @@ inline void CheckAutomaticBindlessReadback() {
     const auto  src      = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ);
     const auto  dst      = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_WRITE);
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.Barriers({BarrierCreateInfo::Transition(color->GetView(), initial, transfer, ETextureAspectFlags::COLOR)});
     commands.CopyFrom(bytes(texel), color->GetView());
     commands.CopyFrom(bytes(values), input->GetView());
@@ -262,7 +260,6 @@ inline void CheckIndexedUniform() {
     using Stage = ERHIPipelineStageFlags;
     using Access = ERHIAccessFlags;
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.CopyFrom({reinterpret_cast<const byte*>(values.data()), sizeof(values)}, source->GetView());
     commands.Barriers({BarrierCreateInfo::Transition(
         source->GetView(), BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_WRITE),
@@ -292,7 +289,6 @@ inline void CheckIndexedFormats() {
     using Stage = ERHIPipelineStageFlags;
     using Access = ERHIAccessFlags;
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const float value = 1.5f;
     commands.CopyFrom({reinterpret_cast<const byte*>(&value), sizeof(value)}, source->GetView());
     commands.Barriers({BarrierCreateInfo::Transition(
@@ -330,7 +326,6 @@ inline void CheckIndexedWrites() {
     const auto sampled = BarrierState::Texture(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ, Layout::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     const auto written = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE);
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.Barriers({BarrierCreateInfo::Transition(
         color->GetView(), BarrierState::Texture(Stage::PS_NONE, Access::UNDEFINED, Layout::TEXTURE_LAYOUT_UNDEFINED),
         storage, ETextureAspectFlags::COLOR
@@ -365,7 +360,6 @@ inline void CheckIndexedSlices() {
         values[i * words] = 1000 + i;
 
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(values.data()), count * stride), input->GetView());
     using Stage  = ERHIPipelineStageFlags;
     using Access = ERHIAccessFlags;
@@ -423,7 +417,6 @@ inline void CheckIndexedGraphicsReadback() {
     const auto     sampled = BarrierState::Texture(Stage::PS_VERTEX_SHADER | Stage::PS_FRAGMENT_SHADER, Access::SHADER_READ, Layout::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     constexpr auto aspect  = ETextureAspectFlags::COLOR;
     CommandList    commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.Barriers({BarrierCreateInfo::Transition(input->GetView(), initial, dst, aspect), BarrierCreateInfo::Transition(output->GetView(), initial, draw, aspect)});
     uint32 texel = 0xff000061u;
     commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(&texel), sizeof(texel)), input->GetView());

@@ -46,7 +46,6 @@ inline void CheckTessellationGeometryReadback() {
     );
 
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const auto upload = [&](BufferView view, const float4& value) {
         commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(&value), sizeof(value)), view);
     };

@@ -1618,7 +1618,6 @@ void RunOrderedReadback(bool _parallel) {
 
         CommandList commands;
 
-        commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         for (uint32 source = 0; source < sources.size(); ++source) {
             CopyTestTransfer(commands,
                 OwnedBytes(values[source]),
@@ -1697,38 +1696,29 @@ void RunOrderedReadback(bool _parallel) {
 
 void RunCompiledSubmissionContract() {
     auto& device = RenderDevice::Get();
-    auto buffer = device.CreateBuffer<uint32>("compiled_contract", 1,
-        EBufferUsageFlags::TRANSFER_SRC | EBufferUsageFlags::TRANSFER_DST);
     for (auto queue : {EQueueType::Graphics, EQueueType::Compute, EQueueType::Copy}) {
         NativeSubmissionCapture native_capture;
         ScopedNativeSubmissionObserver observer(native_capture);
-        for (bool inferred_barrier : {false, true}) {
+        {
             std::atomic<uint32> ordinary{0}, success{0};
             auto done = device.CreateFence();
             CommandList rejected(queue);
-            if (inferred_barrier) {
-                rejected.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-                rejected.BufferBarriers(queue, queue, EPassType::Copy,
-                    Array<ReadBuffer>{{buffer->GetView(), EBufferState::TRANSFER}}, {});
-            } else {
-                rejected.SetResourceStateOwnership(ERHIResourceStateOwnership::BackendTracked);
-                rejected.PushScope("NoncompiledContract");
-                rejected.PopScope();
-            }
+
             rejected.AddCallback([&] { ++ordinary; });
             rejected.AddSuccessCallback([&] { ++success; });
             auto submit = rejected.FinishRecording();
+            // Bypass CommandList's empty-batch check to exercise backend validation.
+            submit.cmds.push_back(MakeUnique<BarrierCmd>(0, queue, queue));
             submit.Signal(done.Get(), 1);
             RHIExecutor::Get().Submit(std::move(submit), ERHIExecSubmitFlags::FlushGPU);
             RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
             if (!ResourceCast(done.Get())->IsRejected(1) || ResourceCast(done.Get())->IsFailed() ||
                 ordinary != 1 || success != 0 || native_capture.Count() != 0) {
-                throw std::runtime_error("noncompiled or inferred submission escaped pre-record rejection");
+                throw std::runtime_error("empty barrier escaped pre-record rejection");
             }
         }
         auto done = device.CreateFence();
         CommandList recovered(queue);
-        recovered.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         recovered.PushScope("CompiledContractRecovery");
         recovered.PopScope();
         auto submit = recovered.FinishRecording();
@@ -1740,7 +1730,7 @@ void RunCompiledSubmissionContract() {
         }
     }
     LOG_INFO("[TESTCASE][PASS] name=CompiledSubmissionContract queues=Graphics,Compute,Copy "
-             "noncompiled=rejected inferred=rejected native_rejected=0 callbacks=exactly_once recovery=accepted");
+             "empty_barrier=rejected native_rejected=0 callbacks=exactly_once recovery=accepted");
 }
 
 void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
@@ -1762,7 +1752,6 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
 
     CommandList upload(queue);
 
-    upload.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     upload.Barriers(std::array{BarrierCreateInfo::Transition(source_range, undefined, write)}, queue, queue);
     upload.CopyFrom(OwnedBytes(values), source_range, "CompiledPartialUpload");
     upload.Barriers(std::array{BarrierCreateInfo::Transition(source_range, write, read)}, queue, queue);
@@ -1771,16 +1760,12 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
         upload.FinishTranslationRange(batch.get());
     } else {
         auto first = upload.FinishRecording();
-        if (first.resource_state_ownership != ERHIResourceStateOwnership::Compiled) {
-            throw std::runtime_error("explicit barriers downgraded compiled ownership");
-        }
         RHIExecutor::Get().Submit(std::move(first), ERHIExecSubmitFlags::FlushGPU);
     }
 
     // The copy consumes the upload's exported state. Exercise both an earlier
     // submission and a single submission with three independently recorded CBs.
     CommandList consume(queue);
-    consume.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     consume.Barriers(
         std::array{BarrierCreateInfo::Transition(destination_range, undefined, write)}, queue, queue
     );
@@ -1791,7 +1776,6 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
         consume.FinishTranslationRange(batch.get());
         upload.AppendRecorded(std::move(consume));
         CommandList readback(queue);
-        readback.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         future = readback.Readback(destination_range);
         readback.FinishTranslationRange(batch.get());
         upload.AppendRecorded(std::move(readback));
@@ -1837,7 +1821,6 @@ void RunCompiledKnownBindlessAccess(ShaderManager& manager, bool parallel, bool 
     if (!publish_in_graph) {
         // Stable-table case: publication is complete before entering the graph.
         CommandList publish;
-        publish.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         publish.UpdateBindlessArray(table);
         RHIExecutor::Get().Submit(publish.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -1935,7 +1918,7 @@ void RunCompiledKnownBindlessAccess(ShaderManager& manager, bool parallel, bool 
                                 parallel,
                                 {},
                                 RenderGraph::ActiveRecordingOptions{
-                                    .enabled = true, .state_ownership = ERHIResourceStateOwnership::Compiled
+                                    .enabled = true
                                 }
                             )) {
         throw std::runtime_error("known bindless graph failed: " + graph.GetCompileError());
@@ -2113,7 +2096,7 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
                 parallel,
                 {},
                 Graph::ActiveRecordingOptions{
-                    .enabled = true, .state_ownership = ERHIResourceStateOwnership::Compiled
+                    .enabled = true
                 }
             )) {
             throw std::runtime_error("compiled bindless candidate graph failed: " + graph.GetCompileError());
@@ -2140,7 +2123,6 @@ void RunCompiledBindlessCandidates(ShaderManager& manager, bool parallel) {
 
 void ExecutePostprocessRegressionGraph(RenderGraph& graph) {
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     if (!graph.Compile() || !graph.RecordAndMergeFrontendCommands(commands, false)) {
         throw std::runtime_error("postprocess regression graph failed: " + graph.GetCompileError());
     }
@@ -2604,7 +2586,6 @@ void RunCompiledBloom(ShaderManager& manager, bool parallel) {
             }
             if (merge) {
                 CommandList commands;
-                commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
                 if (!graph.RecordAndMergeFrontendCommands(commands, parallel)) {
                     throw std::runtime_error("merged bloom graph failed: " + graph.GetCompileError());
                 }
@@ -2614,7 +2595,7 @@ void RunCompiledBloom(ShaderManager& manager, bool parallel) {
                            parallel,
                            {},
                            Graph::ActiveRecordingOptions{
-                               .enabled = true, .state_ownership = ERHIResourceStateOwnership::Compiled}
+                               .enabled = true}
                        )) {
                 throw std::runtime_error("compiled bloom graph failed: " + graph.GetCompileError());
             }
@@ -2818,7 +2799,6 @@ void RunCompiledTonemapping(ShaderManager& manager, bool parallel, bool with_blo
         bool recorded = false;
         if (merged) {
             CommandList commands(EQueueType::Graphics);
-            commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
             recorded = graph.RecordAndMergeFrontendCommands(commands, record_parallel);
             if (recorded)
                 RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
@@ -2865,10 +2845,7 @@ void RunCompiledTonemapping(ShaderManager& manager, bool parallel, bool with_blo
              with_bloom ? "CompiledBloomTonemapping" : "CompiledTonemapping");
 }
 
-void RunActiveRdgExplicitBarrierReadback(
-    bool                       _parallel,
-    ERHIResourceStateOwnership ownership = ERHIResourceStateOwnership::Compiled
-) {
+void RunActiveRdgExplicitBarrierReadback(bool _parallel) {
     auto&                   device    = RenderDevice::Get();
     const EBufferUsageFlags usage     = EBufferUsageFlags::TRANSFER_SRC | EBufferUsageFlags::TRANSFER_DST;
     constexpr uint64        byte_size = sizeof(uint32) * kElementCount;
@@ -2993,7 +2970,7 @@ void RunActiveRdgExplicitBarrierReadback(
             {},
             _parallel,
             {},
-            RenderGraph::ActiveRecordingOptions{.enabled = true, .state_ownership = ownership}
+        RenderGraph::ActiveRecordingOptions{.enabled = true}
         )) {
         throw std::runtime_error(
             "active RDG execution failed: " + graph.GetCompileError()
@@ -3008,9 +2985,8 @@ void RunActiveRdgExplicitBarrierReadback(
     }
     LOG_INFO(
         "[TESTCASE][PASS] name=ActiveRdgExplicitBarrier mode={} "
-        "passes=3 state_owner=rdg compiled={} readback=verified",
-        _parallel ? "parallel" : "serial",
-        ownership == ERHIResourceStateOwnership::Compiled
+        "passes=3 state_owner=rdg compiled=true readback=verified",
+        _parallel ? "parallel" : "serial"
     );
 }
 
@@ -3324,7 +3300,6 @@ void RunActiveRdgAsyncQueueDag(bool _parallel) {
 
         CommandList compute_readback(EQueueType::Compute);
 
-        compute_readback.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         prepare_readback(compute_readback, compute_independent);
         compute_readback.CopyFrom(
             compute_independent.buffer->GetView(),
@@ -3336,7 +3311,6 @@ void RunActiveRdgAsyncQueueDag(bool _parallel) {
             ERHIExecSubmitFlags::FlushGPU
         );
         CommandList graphics_readback(EQueueType::Graphics);
-        graphics_readback.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         prepare_readback(graphics_readback, graphics_independent);
         graphics_readback.CopyFrom(
             graphics_independent.buffer->GetView(),
@@ -3600,7 +3574,6 @@ void RunActiveRdgAsyncQueueDag(bool _parallel) {
             );
         }
         CommandList physical_readback(EQueueType::Compute);
-        physical_readback.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         prepare_readback(physical_readback, shared_destination);
         physical_readback.CopyFrom(
             shared_destination.buffer->GetView(),
@@ -3822,7 +3795,6 @@ void RunActiveRdgAsyncQueueDag(bool _parallel) {
 
     CommandList compute_readback(EQueueType::Compute);
 
-    compute_readback.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     prepare_readback(compute_readback, compute_independent);
     prepare_readback(compute_readback, compute_dependent);
     compute_readback.CopyFrom(
@@ -3842,7 +3814,6 @@ void RunActiveRdgAsyncQueueDag(bool _parallel) {
 
     CommandList graphics_readback(EQueueType::Graphics);
 
-    graphics_readback.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     prepare_readback(graphics_readback, graphics_root);
     prepare_readback(graphics_readback, graphics_independent);
     graphics_readback.CopyFrom(
@@ -4792,7 +4763,6 @@ void RunExplicitTextureArrayRangeShapeChange(bool _parallel) {
 
     CommandList commands(EQueueType::Graphics);
 
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.Barriers({
         BarrierCreateInfo::Transition(
             whole,
@@ -5053,7 +5023,6 @@ void RunContinuousFrameInFlightRetirement() {
 
             CommandList commands(EQueueType::Graphics);
 
-            commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
             if (frame == max_in_flight) {
                 commands.AddCustomCommand(
                     MakeUnique<TranslateProbeCommand>(&fourth_translate_reached),
@@ -5402,7 +5371,6 @@ void RunAsyncQueueParallelTranslateSmoke() {
 
     try {
         CommandList graphics_front(EQueueType::Graphics);
-        graphics_front.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         graphics_front.AddCustomCommand(
             MakeUnique<BlockingTranslateProbeCommand>(
                 EQueueType::Graphics,
@@ -5421,14 +5389,10 @@ void RunAsyncQueueParallelTranslateSmoke() {
         graphics_front_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
         );
-        graphics_front_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
-        );
         graphics_front_submit.async_queue_scope = async_queue_scope;
 
         CommandList graphics_tail(EQueueType::Graphics);
 
-        graphics_tail.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         graphics_tail.AddCustomCommand(
             MakeUnique<TranslateProbeCommand>(
                 &graphics_tail_entered
@@ -5445,14 +5409,10 @@ void RunAsyncQueueParallelTranslateSmoke() {
         graphics_tail_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
         );
-        graphics_tail_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
-        );
         graphics_tail_submit.async_queue_scope = async_queue_scope;
 
         CommandList compute_later(EQueueType::Compute);
 
-        compute_later.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         compute_later.AddCustomCommand(
             MakeUnique<BlockingTranslateProbeCommand>(
                 EQueueType::Compute,
@@ -5471,14 +5431,10 @@ void RunAsyncQueueParallelTranslateSmoke() {
         compute_later_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
         );
-        compute_later_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
-        );
         compute_later_submit.async_queue_scope = async_queue_scope;
 
         CommandList copy(EQueueType::Copy);
 
-        copy.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(copy,
             OwnedBytes(copy_expected),
             copy_buffer->GetView(),
@@ -5502,9 +5458,6 @@ void RunAsyncQueueParallelTranslateSmoke() {
         CmdSubmit copy_submit = copy.FinishRecording();
         copy_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        copy_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         copy_submit.async_queue_scope = async_queue_scope;
         copy_submit.Signal(copy_done.Get(), 1);
@@ -5794,7 +5747,6 @@ void RunParallelTranslateFailureRetirement() {
 
     CommandList graphics(EQueueType::Graphics);
 
-    graphics.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     graphics.AddCustomCommand(
         MakeUnique<ThrowingTranslateProbeCommand>(true), "InjectedOuterTranslateFailure"
     );
@@ -5806,13 +5758,11 @@ void RunParallelTranslateFailureRetirement() {
     });
     CmdSubmit graphics_submit = graphics.FinishRecording();
     graphics_submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
-    graphics_submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     graphics_submit.async_queue_scope = async_queue_scope;
     graphics_submit.Signal(graphics_done.Get(), 1);
 
     CommandList copy(EQueueType::Copy);
 
-    copy.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     CopyTestTransfer(copy,
         OwnedBytes(copy_values),
         copy_destination->GetView(),
@@ -5827,9 +5777,6 @@ void RunParallelTranslateFailureRetirement() {
     CmdSubmit copy_submit = copy.FinishRecording();
     copy_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
-    );
-    copy_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
     );
     copy_submit.async_queue_scope = async_queue_scope;
     copy_submit.Signal(copy_done.Get(), 1);
@@ -5876,7 +5823,6 @@ void RunParallelTranslateFailureRetirement() {
     // source must be terminalized without entering Translate or replaying any
     // earlier packet ownership.
     CommandList later(EQueueType::Graphics);
-    later.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     later.AddCallback([&] {
         ordinary_callbacks[2].fetch_add(1, std::memory_order_relaxed);
     });
@@ -5943,7 +5889,6 @@ void RunParallelTranslateRecoverableRejection() {
 
     CommandList graphics(EQueueType::Graphics);
 
-    graphics.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     graphics.AddCustomCommand(
         MakeUnique<TranslateProbeCommand>(&graphics_translated), "RecoverableGraphicsTranslateProbe"
     );
@@ -5963,14 +5908,12 @@ void RunParallelTranslateRecoverableRejection() {
     });
     CmdSubmit graphics_submit = graphics.FinishRecording();
     graphics_submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
-    graphics_submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     graphics_submit.async_queue_scope = async_queue_scope;
     graphics_submit.Wait(rejected_dependency.Get(), 1);
     graphics_submit.Signal(graphics_done.Get(), 1);
 
     CommandList compute(EQueueType::Compute);
 
-    compute.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     compute.AddCustomCommand(
         MakeUnique<TranslateProbeCommand>(&compute_translated, EQueueType::Compute), "RecoverableComputeRecordedSuffixProbe"
     );
@@ -5982,7 +5925,6 @@ void RunParallelTranslateRecoverableRejection() {
     });
     CmdSubmit compute_submit = compute.FinishRecording();
     compute_submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
-    compute_submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     compute_submit.async_queue_scope = async_queue_scope;
     compute_submit.Signal(compute_done.Get(), 1);
 
@@ -6014,7 +5956,6 @@ void RunParallelTranslateRecoverableRejection() {
     // The rejected dependency is packet-local. A later independent source
     // must still enter Translate, submit, and complete successfully.
     CommandList recovered(EQueueType::Compute);
-    recovered.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     recovered.AddCustomCommand(
         MakeUnique<TranslateProbeCommand>(&recovered_translated, EQueueType::Compute), "ParallelTranslateRecoveryProbe"
     );
@@ -6026,7 +5967,6 @@ void RunParallelTranslateRecoverableRejection() {
     });
     CmdSubmit recovered_submit = recovered.FinishRecording();
     recovered_submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
-    recovered_submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     recovered_submit.async_queue_scope = async_queue_scope;
     recovered_submit.Signal(recovered_done.Get(), 1);
     RHIExecutor::Get().Submit(
@@ -6206,7 +6146,6 @@ void RunRaytracingExportAcceptanceRejection() {
     // identities still have callback-owned strong references after Submission
     // has published terminal rejection.
     CommandList blocker(EQueueType::Graphics);
-    blocker.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     blocker.AddCallback([&] {
         blocker_callbacks.fetch_add(1, std::memory_order_relaxed);
         blocker_entered.release();
@@ -6227,7 +6166,6 @@ void RunRaytracingExportAcceptanceRejection() {
 
     try {
         CommandList attempt1_source(EQueueType::Graphics);
-        attempt1_source.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(attempt1_source,
             OwnedBytes(std::array<uint32, 4>{11, 13, 17, 19}),
             attempt1_source_buffer->GetView(),
@@ -6259,7 +6197,6 @@ void RunRaytracingExportAcceptanceRejection() {
 
         CommandList attempt1_tail(EQueueType::Graphics);
 
-        attempt1_tail.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(attempt1_tail,
             OwnedBytes(std::array<uint32, 4>{23, 29, 31, 37}),
             attempt1_tail_target->GetView(),
@@ -6348,7 +6285,6 @@ void RunRaytracingExportAcceptanceRejection() {
 
         CommandList readback_retry_prefix(EQueueType::Graphics);
 
-        readback_retry_prefix.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(readback_retry_prefix,
             OwnedBytes(readback_retry_expected),
             readback_retry_source->GetView(),
@@ -6382,7 +6318,6 @@ void RunRaytracingExportAcceptanceRejection() {
 
         readback_retry_submission.BeginReadback(device.CreateFence());
         CommandList rejected_readback_commands(EQueueType::Graphics);
-        rejected_readback_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         ReadbackFuture rejected_readback =
             ReadbackTestTransfer(rejected_readback_commands,
             readback_retry_source->GetView(),
@@ -6429,7 +6364,6 @@ void RunRaytracingExportAcceptanceRejection() {
 
         CommandList readback_retry_tail(EQueueType::Graphics);
 
-        readback_retry_tail.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(readback_retry_tail,
             OwnedBytes(std::array<uint32, 4>{73, 79, 83, 89}),
             readback_retry_tail_target->GetView(),
@@ -6530,7 +6464,6 @@ void RunRaytracingExportAcceptanceRejection() {
 
         CommandList recovery_prefix(EQueueType::Graphics);
 
-        recovery_prefix.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(recovery_prefix,
             OwnedBytes(recovery_expected),
             recovery_source->GetView(),
@@ -6556,7 +6489,6 @@ void RunRaytracingExportAcceptanceRejection() {
 
         recovery_submission.BeginReadback(device.CreateFence());
         CommandList recovery_readback_commands(EQueueType::Graphics);
-        recovery_readback_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         ReadbackFuture recovered_readback =
             ReadbackTestTransfer(recovery_readback_commands,
             recovery_source->GetView(),
@@ -6607,7 +6539,6 @@ void RunRaytracingExportAcceptanceRejection() {
 
         CommandList recovery_tail(EQueueType::Graphics);
 
-        recovery_tail.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(recovery_tail,
             OwnedBytes(std::array<uint32, 4>{97, 101, 103, 107}),
             recovery_tail_target->GetView(),
@@ -6734,7 +6665,6 @@ void RunRaytracingAcceptedReadbackMaterializationFailure() {
 
     CommandList source_commands(EQueueType::Graphics);
 
-    source_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     CopyTestTransfer(source_commands,
         OwnedBytes(std::array<uint32, 4>{109, 113, 127, 131}),
         source->GetView(),
@@ -6754,7 +6684,6 @@ void RunRaytracingAcceptedReadbackMaterializationFailure() {
 
     submission.BeginReadback(device.CreateFence());
     CommandList readback_commands(EQueueType::Graphics);
-    readback_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     ReadbackFuture readback = ReadbackTestTransfer(readback_commands,
         source->GetView(),
         "RaytracingExportInjectedMaterializationFailure"
@@ -6870,7 +6799,6 @@ void RunRecoverableCopyDependencyRejection() {
 
     try {
         CommandList blocker(EQueueType::Copy);
-        blocker.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         blocker.AddCallback([&] {
             blocker_callbacks.fetch_add(1, std::memory_order_relaxed);
             blocker_entered.release();
@@ -6891,7 +6819,6 @@ void RunRecoverableCopyDependencyRejection() {
 
     CommandList rejected(EQueueType::Copy);
 
-    rejected.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     CopyTestTransfer(rejected,
         OwnedBytes(std::array<uint32, 4>{1, 2, 3, 4}),
         destination->GetView(),
@@ -6908,7 +6835,6 @@ void RunRecoverableCopyDependencyRejection() {
 
     CommandList recovered(EQueueType::Copy);
 
-    recovered.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     CopyTestTransfer(recovered,
         OwnedBytes(expected),
         destination->GetView(),
@@ -6925,7 +6851,6 @@ void RunRecoverableCopyDependencyRejection() {
 
     CommandList stale_wait(EQueueType::Copy);
 
-    stale_wait.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     CopyTestTransfer(stale_wait,
         OwnedBytes(stale_values),
         destination->GetView(),
@@ -6944,7 +6869,6 @@ void RunRecoverableCopyDependencyRejection() {
 
     CommandList dependent(EQueueType::Copy);
 
-    dependent.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     CopyTestTransfer(dependent,
         destination->GetView(),
         WritableBytes(readback),
@@ -7112,7 +7036,6 @@ void RunDirectCopyExecuteRejected() {
 
     CommandList direct(EQueueType::Copy);
 
-    direct.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     direct.AddCallback([&] {
         ordinary_callbacks.fetch_add(1, std::memory_order_relaxed);
     });
@@ -7194,7 +7117,6 @@ void RunRuntimeRejectCompletionOwnership() {
 
     CommandList graphics(EQueueType::Graphics);
 
-    graphics.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     CopyTestTransfer(graphics,
         OwnedBytes(std::array<uint32, 4>{1, 2, 3, 4}),
         rejected_destination->GetView(),
@@ -7219,7 +7141,6 @@ void RunRuntimeRejectCompletionOwnership() {
 
     CommandList copy(EQueueType::Copy);
 
-    copy.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     copy.AddCallback([&] {
         validate_completion_owner();
         device.GetCommandQueue(EQueueType::Graphics).Sync();
@@ -7396,7 +7317,6 @@ void RunBoundedCrossBatchSubmissionPipeline(uint32 _batch_window) {
 
     try {
         CommandList graphics(EQueueType::Graphics);
-        graphics.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         graphics.AddCustomCommand(
             MakeUnique<PipelineTranslateProbeCommand>(
                 EQueueType::Graphics,
@@ -7420,9 +7340,6 @@ void RunBoundedCrossBatchSubmissionPipeline(uint32 _batch_window) {
         CmdSubmit graphics_submit = graphics.FinishRecording();
         graphics_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        graphics_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         graphics_submit.async_queue_scope = async_queue_scope;
         graphics_submit.Wait(dependency.Get(), 1)
@@ -7452,7 +7369,6 @@ void RunBoundedCrossBatchSubmissionPipeline(uint32 _batch_window) {
 
         CommandList compute(EQueueType::Compute);
 
-        compute.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         compute.AddCustomCommand(
             MakeUnique<PipelineTranslateProbeCommand>(
                 EQueueType::Compute,
@@ -7476,9 +7392,6 @@ void RunBoundedCrossBatchSubmissionPipeline(uint32 _batch_window) {
         CmdSubmit compute_submit = compute.FinishRecording();
         compute_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        compute_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         compute_submit.async_queue_scope = async_queue_scope;
         compute_submit.Signal(compute_done.Get(), 1);
@@ -7739,7 +7652,6 @@ void RunBoundedCrossBatchMalformedPreflightOrdering() {
 
     try {
         CommandList prefix(EQueueType::Graphics);
-        prefix.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         prefix.AddCustomCommand(
             MakeUnique<TranslateProbeCommand>(
                 &prefix_translated, EQueueType::Graphics
@@ -7755,9 +7667,6 @@ void RunBoundedCrossBatchMalformedPreflightOrdering() {
         CmdSubmit prefix_submit = prefix.FinishRecording();
         prefix_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        prefix_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         prefix_submit.async_queue_scope = async_queue_scope;
         prefix_submit.Wait(dependency.Get(), 1)
@@ -7781,7 +7690,6 @@ void RunBoundedCrossBatchMalformedPreflightOrdering() {
 
         CommandList malformed(EQueueType::Graphics);
 
-        malformed.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         malformed.AddCustomCommand(
             MakeUnique<TranslateProbeCommand>(
                 &malformed_translated, EQueueType::Graphics
@@ -7797,9 +7705,6 @@ void RunBoundedCrossBatchMalformedPreflightOrdering() {
         CmdSubmit malformed_submit = malformed.FinishRecording();
         malformed_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        malformed_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         malformed_submit.async_queue_scope = async_queue_scope;
         malformed_submit.Signal(malformed_done.Get(), 1);
@@ -8038,7 +7943,6 @@ void RunBoundedCrossBatchRecoverableRejection() {
 
     try {
         CommandList graphics(EQueueType::Graphics);
-        graphics.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         graphics.AddCustomCommand(
             MakeUnique<TranslateProbeCommand>(
                 &graphics_translated, EQueueType::Graphics
@@ -8058,9 +7962,6 @@ void RunBoundedCrossBatchRecoverableRejection() {
         CmdSubmit graphics_submit = graphics.FinishRecording();
         graphics_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        graphics_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         graphics_submit.async_queue_scope = async_queue_scope;
         graphics_submit.Wait(dependency.Get(), 1)
@@ -8084,7 +7985,6 @@ void RunBoundedCrossBatchRecoverableRejection() {
 
         CommandList copy(EQueueType::Copy);
 
-        copy.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(copy,
             OwnedBytes(expected),
             destination->GetView(),
@@ -8108,9 +8008,6 @@ void RunBoundedCrossBatchRecoverableRejection() {
         CmdSubmit copy_submit = copy.FinishRecording();
         copy_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        copy_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         copy_submit.async_queue_scope = async_queue_scope;
         copy_submit.Signal(copy_done.Get(), 1);
@@ -8355,7 +8252,6 @@ void RunBoundedPipelineShutdownCancellation() {
 
     try {
         CommandList graphics(EQueueType::Graphics);
-        graphics.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         graphics.AddCustomCommand(
             MakeUnique<TranslateProbeCommand>(
                 &graphics_translated, EQueueType::Graphics
@@ -8375,9 +8271,6 @@ void RunBoundedPipelineShutdownCancellation() {
         CmdSubmit graphics_submit = graphics.FinishRecording();
         graphics_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        graphics_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         graphics_submit.async_queue_scope = async_queue_scope;
         graphics_submit.Wait(dependency.Get(), 1)
@@ -8401,7 +8294,6 @@ void RunBoundedPipelineShutdownCancellation() {
 
         CommandList copy(EQueueType::Copy);
 
-        copy.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(copy,
             OwnedBytes(expected),
             destination->GetView(),
@@ -8425,9 +8317,6 @@ void RunBoundedPipelineShutdownCancellation() {
         CmdSubmit copy_submit = copy.FinishRecording();
         copy_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        copy_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         copy_submit.async_queue_scope = async_queue_scope;
         copy_submit.Signal(copy_done.Get(), 1);
@@ -8633,7 +8522,6 @@ void RunShutdownDependencyCancellation() {
 
     CommandList graphics(EQueueType::Graphics);
 
-    graphics.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     graphics.AddCallback([&] {
         callbacks.fetch_add(1, std::memory_order_relaxed);
     });
@@ -8646,7 +8534,6 @@ void RunShutdownDependencyCancellation() {
 
     CommandList copy(EQueueType::Copy);
 
-    copy.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     copy.AddCallback([&] {
         callbacks.fetch_add(1, std::memory_order_relaxed);
     });
@@ -8805,7 +8692,6 @@ void RunSerialControlPipelineBoundary() {
 
     try {
         CommandList prefix(EQueueType::Graphics);
-        prefix.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(prefix,
             OwnedBytes(expected),
             source->GetView(),
@@ -8824,9 +8710,6 @@ void RunSerialControlPipelineBoundary() {
         CmdSubmit prefix_submit = prefix.FinishRecording();
         prefix_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        prefix_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         prefix_submit.async_queue_scope = async_queue_scope;
         prefix_submit.Wait(dependency.Get(), 1)
@@ -8850,12 +8733,8 @@ void RunSerialControlPipelineBoundary() {
 
         CommandList control(EQueueType::Graphics);
 
-        control.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         control.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::SerialControl
-        );
-        control.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         CopyTestTransfer(control,
             source->GetView(),
@@ -8881,7 +8760,6 @@ void RunSerialControlPipelineBoundary() {
 
         CommandList later(EQueueType::Graphics);
 
-        later.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(later,
             destination->GetView(),
             WritableBytes(readback),
@@ -8907,9 +8785,6 @@ void RunSerialControlPipelineBoundary() {
         CmdSubmit later_submit = later.FinishRecording();
         later_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        later_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         later_submit.async_queue_scope = async_queue_scope;
         later_submit.Signal(later_done.Get(), 1);
@@ -9161,7 +9036,6 @@ void RunResourceStateValidation() {
     invalid_view.extent.x = 2;
     present(invalid_view, false);
     CommandList initialize;
-    initialize.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     initialize.Barriers({barrier(source->GetView(), {}, transfer_write), barrier(destination->GetView(), {}, transfer_write)});
     initialize.ClearResource(source->GetView(), 0u);
     initialize.Barriers({barrier(source->GetView(), transfer_write, transfer_read, true)});
@@ -9171,7 +9045,6 @@ void RunResourceStateValidation() {
     // An ordinary copy and Present consume the same state. A compatible read
     // does not invalidate an export simply because another command used it.
     CommandList copy;
-    copy.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     copy.CopyFrom(source->GetView(), destination->GetView());
     submit(copy, true);
     present(source->GetView(), true);
@@ -9180,7 +9053,6 @@ void RunResourceStateValidation() {
     // Prepare state changes, then fail later in the same native packet. None
     // of that packet's candidate states may become observable.
     CommandList rejected;
-    rejected.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     rejected.Barriers({barrier(source->GetView(), transfer_read, sampled)});
     // Exercise the rejected write contract without recording an invalid native
     // clear: Translate cannot inspect Submission's accepted resource history.
@@ -9191,12 +9063,10 @@ void RunResourceStateValidation() {
     present(source->GetView(), true);
 
     CommandList mutation;
-    mutation.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     mutation.Barriers({barrier(source->GetView(), transfer_read, sampled)});
     submit(mutation, true);
     present(source->GetView(), false);
     CommandList invalid_copy;
-    invalid_copy.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     invalid_copy.CopyFrom(source->GetView(), destination->GetView());
     submit(invalid_copy, false);
 
@@ -9204,18 +9074,15 @@ void RunResourceStateValidation() {
     // membership. Missing declarations are a command contract error.
     auto        table = device.CreateBindlessArray(8);
     CommandList undeclared;
-    undeclared.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     undeclared.AddCustomCommand(MakeUnique<BindlessAccessProbeCommand>(table), "UndeclaredBindless");
     submit(undeclared, false);
     CommandList empty_candidates;
-    empty_candidates.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     empty_candidates.BeginResourceAccesses({}, "MissingBindlessCandidates");
     empty_candidates.AddCustomCommand(MakeUnique<BindlessAccessProbeCommand>(table), "EmptyBindlessCandidates");
     empty_candidates.EndResourceAccesses();
     submit(empty_candidates, false);
     RHIResourceAccess candidate{source->GetView(), sampled, ETextureAspectFlags::COLOR};
     CommandList       declared;
-    declared.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     declared.BeginResourceAccesses(std::span<const RHIResourceAccess>(&candidate, 1), "DeclaredBindlessCandidates");
     declared.AddCustomCommand(MakeUnique<BindlessAccessProbeCommand>(table), "DeclaredBindless");
     declared.EndResourceAccesses();
@@ -9226,7 +9093,6 @@ void RunResourceStateValidation() {
     // A descriptor update does not itself access the target texture.
     table->AllocateSampledTexture(source->GetView(), Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE));
     CommandList update;
-    update.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     update.UpdateBindlessArray(table);
     submit(update, true);
     present(source->GetView(), true);
@@ -9238,29 +9104,24 @@ void RunResourceStateValidation() {
     second_mip.mip_level = 1;
     second_mip.extent    = {2, 2, 1};
     CommandList mip_initialize;
-    mip_initialize.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     mip_initialize.Barriers({barrier(first_mip, {}, transfer_read, true)});
     submit(mip_initialize, true);
     present(first_mip, true);
     CommandList invalid_mip;
-    invalid_mip.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const auto invalid_mip_readback = invalid_mip.Readback(second_mip);
     submit(invalid_mip, false);
 
     // Earlier accepted work survives a rejected successor.
     CommandList prefix;
-    prefix.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     prefix.Barriers({barrier(source->GetView(), transfer_read, transfer_write)});
     prefix.ClearResource(source->GetView(), float4{1.0f, 0.0f, 0.0f, 1.0f});
     prefix.Barriers({barrier(source->GetView(), transfer_write, transfer_read, true)});
     submit(prefix, true);
     CommandList suffix;
-    suffix.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     suffix.Barriers({barrier(source->GetView(), sampled, transfer_write)}); // Stale source layout.
     submit(suffix, false);
     present(source->GetView(), true);
     CommandList verify;
-    verify.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const auto pixels = verify.Readback(source->GetView());
     submit(verify, true);
     const auto result = pixels.Get();
@@ -9374,7 +9235,6 @@ void RunPresentPipelineBoundary() {
 
     try {
         CommandList prefix(prefix_queue);
-        prefix.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         CopyTestTransfer(prefix, OwnedBytes(expected), transfer_buffer->GetView(), "PresentBoundaryBlockedPrefix");
         if (ownership_transfer) {
             prefix.Barriers({transfer_barrier(EBarrierQueueTransferPhase::Release)});
@@ -9392,9 +9252,6 @@ void RunPresentPipelineBoundary() {
         CmdSubmit prefix_submit = prefix.FinishRecording();
         prefix_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        prefix_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         prefix_submit.async_queue_scope = async_queue_scope;
         prefix_submit.Wait(dependency.Get(), 1)
@@ -9429,7 +9286,6 @@ void RunPresentPipelineBoundary() {
 
         CommandList later(EQueueType::Graphics);
 
-        later.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         if (ownership_transfer) {
             later.Barriers({transfer_barrier(EBarrierQueueTransferPhase::Acquire)});
         }
@@ -9454,9 +9310,6 @@ void RunPresentPipelineBoundary() {
         CmdSubmit later_submit = later.FinishRecording();
         later_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        later_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         later_submit.async_queue_scope = async_queue_scope;
         later_submit.Signal(later_done.Get(), 1);
@@ -9878,7 +9731,6 @@ void RunDirectQueueEntryRejection() {
         std::weak_ptr<uint32> weak_owner = retained_owner;
         QueryFuture query_future{};
         CommandList commands(EQueueType::Graphics);
-        commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         commands.KeepAlive(retained_owner);
         GpuCompletionFuture completion = commands.TrackGpuCompletion(
             "DirectQueueEntryRejectedCompletion"
@@ -9979,7 +9831,6 @@ void RunDirectQueueEntryRejection() {
     const auto submit_through_executor = [&](uint64 value) {
         const size_t native_before = native_capture.Count();
         CommandList commands(EQueueType::Graphics);
-        commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         GpuCompletionFuture completion = commands.TrackGpuCompletion(
             "DirectQueueEntryRuntimeRecovery"
         );
@@ -10060,7 +9911,6 @@ void RunPresentRetryRecovery() {
             const uint32 expected = 0xC0010000u + index;
             readback.fill(0);
             CommandList recovered(EQueueType::Graphics);
-            recovered.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
             PrepareTestBufferTransfer(recovered, buffer->GetView());
             recovered.ClearResource(buffer->GetView(), expected);
             CopyTestTransfer(recovered, buffer->GetView(), WritableBytes(readback), "PresentRetryRecoveryReadback");
@@ -10107,7 +9957,6 @@ void RunPresentationIdleBoundary() {
 
     CommandList ordinary(EQueueType::Graphics);
 
-    ordinary.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     ordinary.AddCallback([&] {
         completed.store(true, std::memory_order_release);
     });
@@ -10120,7 +9969,6 @@ void RunPresentationIdleBoundary() {
     completed.store(false, std::memory_order_release);
     idle.required_completion = &completed;
     CommandList before_recreate(EQueueType::Graphics);
-    before_recreate.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     before_recreate.AddCallback([&] {
         completed.store(true, std::memory_order_release);
     });
@@ -10197,7 +10045,6 @@ void RunQueuedPresentShutdownBoundary() {
 
     try {
         CommandList prefix(EQueueType::Graphics);
-        prefix.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         prefix.AddCallback([&] {
             ordinary_callbacks.fetch_add(
                 1, std::memory_order_relaxed
@@ -10211,9 +10058,6 @@ void RunQueuedPresentShutdownBoundary() {
         CmdSubmit prefix_submit = prefix.FinishRecording();
         prefix_submit.SetTranslateExecutionClass(
             ERHITranslateExecutionClass::Parallel
-        );
-        prefix_submit.SetResourceStateOwnership(
-            ERHIResourceStateOwnership::Compiled
         );
         prefix_submit.async_queue_scope = async_queue_scope;
         prefix_submit.Wait(dependency.Get(), 1)
@@ -10411,7 +10255,6 @@ void RunPresentHardFailureBoundary() {
 
         CommandList later(EQueueType::Graphics);
 
-        later.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         later.AddCallback([&] {
             ordinary_callbacks.fetch_add(
                 1, std::memory_order_relaxed
@@ -10612,7 +10455,6 @@ void RunGpuScopeStreamCompletionAndParallelIsolation() {
     // sibling can then consist solely of independent GPU copies, which is the
     // smallest real workload that proves it remains parallel-record eligible.
     CommandList initialize(EQueueType::Graphics);
-    initialize.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     CopyTestTransfer(initialize,
         OwnedBytes(values),
         scope_ping->GetView(),
@@ -10656,7 +10498,6 @@ void RunGpuScopeStreamCompletionAndParallelIsolation() {
 
     CommandList scoped(EQueueType::Graphics);
 
-    scoped.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     scoped.SetGpuScopeRecorder(
         frame.CreateRecorder(topology.graphics, 0)
     );
@@ -10799,15 +10640,11 @@ void RunGpuScopeStreamCompletionAndParallelIsolation() {
     scoped_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
     );
-    scoped_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
     scoped_submit.async_queue_scope = async_queue_scope;
     scoped_submit.Signal(scoped_done.Get(), 1);
 
     CommandList sibling(EQueueType::Graphics);
 
-    sibling.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     for (size_t index = 0; index < sibling_copy_count; ++index) {
         CopyTestTransfer(sibling,
             sibling_sources[index]->GetView(),
@@ -10845,9 +10682,6 @@ void RunGpuScopeStreamCompletionAndParallelIsolation() {
     sibling_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
     );
-    sibling_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
     sibling_submit.async_queue_scope = async_queue_scope;
     sibling_submit.Signal(sibling_done.Get(), 1);
 
@@ -10883,7 +10717,6 @@ void RunGpuScopeStreamCompletionAndParallelIsolation() {
     // preserves the topology under test while preventing planner diagnostics
     // alone from masking dropped parallel-recorded copies.
     CommandList verify_sibling_copies(EQueueType::Graphics);
-    verify_sibling_copies.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     verify_sibling_copies.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::SerialControl
     );
@@ -11206,7 +11039,6 @@ void RunTimestampQueryCompletionOwnership() {
 
     CommandList commands(EQueueType::Graphics);
 
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     GpuCompletionFuture gpu_completion =
         commands.TrackGpuCompletion(
             "Phase19AGraphicsCompletion"
@@ -11340,7 +11172,6 @@ void RunTimestampQueryCompletionOwnership() {
 
     CommandList reused_commands(EQueueType::Graphics);
 
-    reused_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     QueryToken reused_query =
         reused_commands.BeginTimestampQuery("Phase17ATimestampAllocatorReuse");
     QueryFuture reused_future = reused_query.GetFuture();
@@ -11404,7 +11235,6 @@ void RunTimestampQueryCompletionOwnership() {
     // retire Ready without latching the Vulkan runtime.
     constexpr uint32 large_query_pair_count = 501;
     CommandList      large_query_commands(EQueueType::Graphics);
-    large_query_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     Array<QueryFuture> large_query_futures{};
     large_query_futures.reserve(large_query_pair_count);
     for (uint32 index = 0; index < large_query_pair_count; ++index) {
@@ -11449,7 +11279,6 @@ void RunTimestampQueryCompletionOwnership() {
 
     FenceRef post_growth_done = device.CreateFence();
     CommandList post_growth_commands(EQueueType::Graphics);
-    post_growth_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     CmdSubmit post_growth_submit = post_growth_commands.FinishRecording();
     post_growth_submit.Signal(post_growth_done.Get(), 1);
     RHIExecutor::Get().Submit(
@@ -11533,7 +11362,6 @@ void RunOcclusionQueryCompletionOwnership() {
 
     CommandList commands(EQueueType::Graphics);
 
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     GpuCompletionFuture gpu_completion =
         commands.TrackGpuCompletion("Phase20OcclusionCompletion");
     CopyTestTransfer(commands,
@@ -11666,7 +11494,6 @@ void RunOcclusionQueryCompletionOwnership() {
         bulk_callback_counts{};
     std::atomic<uint32> bulk_callback_errors{0};
     CommandList bulk_commands(EQueueType::Graphics);
-    bulk_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     for (size_t index = 0; index < bulk_pair_count; ++index) {
         QueryToken bulk_query =
             bulk_commands.BeginOcclusionQuery(
@@ -11732,7 +11559,6 @@ void RunOcclusionQueryCompletionOwnership() {
 
     std::atomic<uint32> reused_callback_count{0};
     CommandList reused_commands(EQueueType::Graphics);
-    reused_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     QueryToken reused_query =
         reused_commands.BeginOcclusionQuery(
             "Phase20OcclusionPostGrowthReuse"
@@ -11807,7 +11633,6 @@ void RunPrivateTranslationContracts() {
     ReadbackFuture future;
     {
         CommandList part(EQueueType::Graphics);
-        part.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         future = part.Readback(buffer->GetView());
         future.Then([&](const ReadbackResult&) { ++callbacks; });
         part.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
@@ -11831,7 +11656,6 @@ void RunPrivateTranslationContracts() {
     std::binary_semaphore executed{0};
     for (bool opted_in : {false, true}) {
         CommandList list(EQueueType::Graphics);
-        list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         if (opted_in) list.AddCustomCommand(MakeUnique<PrivateDispatch>(), "Private");
         else list.AddCustomCommand(MakeUnique<TranslateProbeCommand>(&executed), "Serial");
         list.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
@@ -11866,7 +11690,6 @@ void RunProfiledRangeWorkers() {
             }, RenderGraph::PassRecordPolicy::ParallelAllowed);
     }
     CommandList merged(EQueueType::Graphics);
-    merged.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     if (!graph.Compile() || !graph.RecordAndMergeFrontendCommands(merged, true, {}, nullptr, &profile))
         throw std::runtime_error("profiled graph failed: " + graph.GetCompileError());
     auto packet = merged.FinishRecording();
@@ -11899,7 +11722,6 @@ void RunOrderedCommandBufferBatch() {
     QueryFuture abandoned;
     {
         CommandList part(EQueueType::Graphics);
-        part.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         const auto query = part.BeginTimestampQuery("AbandonedRange");
         abandoned = query.GetFuture();
         part.EndTimestampQuery(query);
@@ -11918,11 +11740,9 @@ void RunOrderedCommandBufferBatch() {
     for (uint32 iteration = 0; iteration < phases.size(); ++iteration) {
         auto batch = iteration == 0 ? nullptr : CommandList::CreateTranslationBatch();
         CommandList merged(EQueueType::Graphics);
-        merged.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         std::array<QueryFuture, 3> results{};
         for (auto& result : results) {
             CommandList part(EQueueType::Graphics);
-            part.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
             const auto query = part.BeginTimestampQuery("Batch");
             result = query.GetFuture();
             part.EndTimestampQuery(query);
@@ -11976,7 +11796,6 @@ void RunTimestampQueryIndependentCompletion(bool cross_queue) {
     std::array<CommandList*, 2> lists{&first, &second};
     for (size_t index = 0; index < lists.size(); ++index) {
         CommandList& list = *lists[index];
-        list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         const QueryToken query = list.BeginTimestampQuery("IndependentCompletion");
         queries[index]         = query.GetFuture();
         list.EndTimestampQuery(query);
@@ -12087,7 +11906,6 @@ void RunTimestampQueryCopyOnlyPayloadArrival() {
 
     CommandList graphics(EQueueType::Graphics);
 
-    graphics.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     QueryToken graphics_query =
         graphics.BeginTimestampQuery("Phase17ACopyOnlyPeer");
     graphics_future = graphics_query.GetFuture();
@@ -12097,7 +11915,6 @@ void RunTimestampQueryCopyOnlyPayloadArrival() {
     // coverage below. Stripping its native commands exercises the executable
     // source contract that batch admission and rejection paths may construct.
     CommandList copy_payload_builder(EQueueType::Graphics);
-    copy_payload_builder.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     copy_completion =
         copy_payload_builder.TrackGpuCompletion(
             "Phase19ACopyPayloadCompletion"
@@ -12118,9 +11935,6 @@ void RunTimestampQueryCopyOnlyPayloadArrival() {
     copy_submit.signal_events.clear();
     copy_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
-    );
-    copy_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
     );
     copy_submit.async_queue_scope = async_queue_scope;
 
@@ -12177,9 +11991,6 @@ void RunTimestampQueryCopyOnlyPayloadArrival() {
     graphics_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
     );
-    graphics_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
     graphics_submit.async_queue_scope = async_queue_scope;
     graphics_submit.Signal(graphics_done.Get(), 1);
 
@@ -12187,7 +11998,6 @@ void RunTimestampQueryCopyOnlyPayloadArrival() {
     // reach Completion. This specifically guards the Copy translator's
     // has_queue_work classification.
     CommandList completion_only_copy(EQueueType::Copy);
-    completion_only_copy.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     GpuCompletionFuture completion_only_future =
         completion_only_copy.TrackGpuCompletion(
             "Phase19ACompletionOnlyCopy"
@@ -12390,7 +12200,6 @@ void RunCopyTimestampQueryCapabilityAndIsolation() {
 
         CommandList commands(EQueueType::Copy);
 
-        commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         GpuCompletionFuture completion =
             commands.TrackGpuCompletion(
                 _expect_ready ?
@@ -12678,7 +12487,6 @@ void RunTimestampQueryPreparationRejection() {
 
     CommandList rejected(EQueueType::Graphics);
 
-    rejected.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     QueryToken rejected_query =
         rejected.BeginTimestampQuery("Phase17AQueryPrepareRejected");
     rejected_future = rejected_query.GetFuture();
@@ -12702,15 +12510,11 @@ void RunTimestampQueryPreparationRejection() {
     rejected_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
     );
-    rejected_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
     rejected_submit.async_queue_scope = async_queue_scope;
     rejected_submit.Signal(rejected_done.Get(), 1);
 
     CommandList sibling(EQueueType::Graphics);
 
-    sibling.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     QueryToken sibling_query =
         sibling.BeginTimestampQuery("Phase17AQueryPrepareSibling");
     sibling_future = sibling_query.GetFuture();
@@ -12733,9 +12537,6 @@ void RunTimestampQueryPreparationRejection() {
     CmdSubmit sibling_submit = sibling.FinishRecording();
     sibling_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
-    );
-    sibling_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
     );
     sibling_submit.async_queue_scope = async_queue_scope;
     sibling_submit.Signal(sibling_done.Get(), 1);
@@ -12812,7 +12613,6 @@ void RunTimestampQueryPreparationRejection() {
     std::atomic<uint32> recovered_callbacks{0};
     std::atomic<uint32> recovered_success_callbacks{0};
     CommandList recovered(EQueueType::Graphics);
-    recovered.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     recovered.AddCallback([&] {
         if (GetCurrentRHIThreadRole() != ERHIThreadRole::Completion) {
             callback_errors.fetch_add(1, std::memory_order_relaxed);
@@ -12827,9 +12627,6 @@ void RunTimestampQueryPreparationRejection() {
     CmdSubmit recovered_submit = recovered.FinishRecording();
     recovered_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
-    );
-    recovered_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
     );
     recovered_submit.async_queue_scope = async_queue_scope;
     recovered_submit.Signal(recovered_done.Get(), 1);
@@ -12894,7 +12691,6 @@ void RunTimestampQueryPreflightRejection() {
 
     CommandList commands(EQueueType::Graphics);
 
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     // This callback intentionally precedes the Query fallback in recording
     // order. Preflight rejection must terminalize every Future before any
     // ordinary callback, so observing the result here can never self-block.
@@ -12931,7 +12727,6 @@ void RunTimestampQueryPreflightRejection() {
     });
 
     CmdSubmit submit = commands.FinishRecording();
-    submit.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     submit.SetTranslateExecutionClass(ERHITranslateExecutionClass::Parallel);
     submit.async_queue_scope = async_queue_scope;
     submit.cmds.emplace_back(nullptr);
@@ -12940,7 +12735,6 @@ void RunTimestampQueryPreflightRejection() {
     // source zero rejects the whole native-runtime batch, so both query states
     // must be published before either source is allowed to notify callbacks.
     CommandList sibling_commands(EQueueType::Graphics);
-    sibling_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     QueryToken sibling_query = sibling_commands.BeginTimestampQuery(
         "Phase17ARejectedBatchSiblingTimestamp"
     );
@@ -13050,7 +12844,6 @@ void RunTimestampQueryMidBatchTranslateFailure() {
 
     CommandList prefix(EQueueType::Graphics);
 
-    prefix.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     GpuCompletionFuture prefix_completion =
         prefix.TrackGpuCompletion(
             "Phase19AMidBatchPrefixCompletion"
@@ -13073,15 +12866,11 @@ void RunTimestampQueryMidBatchTranslateFailure() {
     prefix_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
     );
-    prefix_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
     prefix_submit.async_queue_scope = async_queue_scope;
     prefix_submit.Signal(prefix_done.Get(), 1);
 
     CommandList suffix(EQueueType::Graphics);
 
-    suffix.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     GpuCompletionFuture suffix_completion =
         suffix.TrackGpuCompletion(
             "Phase19AMidBatchSuffixCompletion"
@@ -13114,9 +12903,6 @@ void RunTimestampQueryMidBatchTranslateFailure() {
     CmdSubmit suffix_submit = suffix.FinishRecording();
     suffix_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
-    );
-    suffix_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
     );
     suffix_submit.async_queue_scope = async_queue_scope;
     suffix_submit.Signal(suffix_done.Get(), 1);
@@ -13357,7 +13143,6 @@ void RunTimestampQuerySerialRecordFailure() {
 
     CommandList failing(EQueueType::Graphics);
 
-    failing.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     QueryToken failing_query =
         failing.BeginTimestampQuery(
             "Phase17ASerialRecordFailingTimestamp"
@@ -13415,15 +13200,11 @@ void RunTimestampQuerySerialRecordFailure() {
     failing_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
     );
-    failing_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
     failing_submit.async_queue_scope = async_queue_scope;
     failing_submit.Signal(failing_done.Get(), 1);
 
     CommandList sibling(EQueueType::Graphics);
 
-    sibling.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     QueryToken sibling_query =
         sibling.BeginTimestampQuery(
             "Phase17ASerialRecordFailureSiblingTimestamp"
@@ -13473,9 +13254,6 @@ void RunTimestampQuerySerialRecordFailure() {
     CmdSubmit sibling_submit = sibling.FinishRecording();
     sibling_submit.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::Parallel
-    );
-    sibling_submit.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
     );
     sibling_submit.async_queue_scope = async_queue_scope;
     sibling_submit.Signal(sibling_done.Get(), 1);
@@ -13645,7 +13423,6 @@ void RunMultiviewCubeAttachmentDraw(ShaderManager& shader_manager) {
 
     CommandList draw_commands(EQueueType::Graphics);
 
-    draw_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const auto undefined = BarrierState::Texture(ERHIPipelineStageFlags::PS_NONE,
         ERHIAccessFlags::UNDEFINED, ETextureLayout::TEXTURE_LAYOUT_UNDEFINED);
     const auto color = BarrierState::Texture(ERHIPipelineStageFlags::PS_COLOR_ATTACHMENT_OUTPUT,
@@ -13748,7 +13525,6 @@ void RunDepthTextureCopy() {
         expected[index] = 0x3f000000u + static_cast<uint32>(index) * 0x10000u;
     }
     CommandList commands(EQueueType::Graphics);
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     TransitionTestTexture(commands, source->GetView(),
                           ETextureLayout::TEXTURE_LAYOUT_UNDEFINED, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST);
     TransitionTestTexture(commands, destination->GetView(),
@@ -13783,7 +13559,6 @@ void RunUndersizedTextureUploadRejection() {
     // Native buffer bounds alone cannot detect the undersized upload slice.
     Array<Moer::byte> data(4 * 4 * sizeof(uint32) - 1);
     CommandList commands(EQueueType::Copy);
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     TransitionTestTexture(commands, texture->GetView(),
                           ETextureLayout::TEXTURE_LAYOUT_UNDEFINED, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST);
     CopyTestTransfer(commands, std::move(data), texture->GetView(), "UndersizedTextureUpload");
@@ -13875,7 +13650,6 @@ void RunOwningReadbackFuture() {
         texture->GetView(0, 1).Slice(0, 1);
     invalid_mip_view.mip_level = 255;
     CommandList unsupported_commands(EQueueType::Copy);
-    unsupported_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const ReadbackFuture compressed_readback =
         ReadbackTestTransfer(unsupported_commands,
             compressed_texture->GetView(0, 1).Slice(0, 1),
@@ -13959,7 +13733,6 @@ void RunOwningReadbackFuture() {
     // A later texture readback must not be able to repair a missing transition
     // for the copied layer and accidentally make this regression pass.
     CommandList layer_copy_commands(EQueueType::Copy);
-    layer_copy_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     TransitionTestTexture(layer_copy_commands, layer_copy_view,
                           ETextureLayout::TEXTURE_LAYOUT_UNDEFINED, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST);
     CopyTestTransfer(layer_copy_commands,
@@ -13981,7 +13754,6 @@ void RunOwningReadbackFuture() {
 
     CommandList layer_copy_readback_commands(EQueueType::Copy);
 
-    layer_copy_readback_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     ReadbackFuture texture_copy_future =
         ReadbackTestTransfer(layer_copy_readback_commands,
             texture_copy_buffer->GetView(),
@@ -14016,7 +13788,6 @@ void RunOwningReadbackFuture() {
     // An untouched sibling remains Undefined. Initialize only that subresource
     // in the next submission; no whole-image restore or implicit seed exists.
     CommandList sibling_commands(EQueueType::Copy);
-    sibling_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     TransitionTestTexture(sibling_commands, sibling_view,
                           ETextureLayout::TEXTURE_LAYOUT_UNDEFINED, ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST);
     CopyTestTransfer(sibling_commands,
@@ -14038,7 +13809,6 @@ void RunOwningReadbackFuture() {
 
     CommandList sibling_readback_commands(EQueueType::Copy);
 
-    sibling_readback_commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     ReadbackFuture sibling_future =
         ReadbackTestTransfer(sibling_readback_commands,
             sibling_copy_buffer->GetView(),
@@ -14071,7 +13841,6 @@ void RunOwningReadbackFuture() {
 
     CommandList commands(EQueueType::Copy);
 
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     CopyTestTransfer(commands,
         OwnedBytes(buffer_values),
         buffer->GetView(),
@@ -14288,7 +14057,7 @@ int main(int argc, const char** argv) {
             RunCompiledSubmissionContract();
             RunCompiledSubrangeSubmission(EQueueType::Graphics);
             RunCompiledSubrangeSubmission(EQueueType::Copy);
-            RunActiveRdgExplicitBarrierReadback(parallel, ERHIResourceStateOwnership::Compiled);
+        RunActiveRdgExplicitBarrierReadback(parallel);
             ShaderManager& manager = ShaderManager::Get();
             shader_manager_initialized = true;
             RunCompiledTonemapping(manager, parallel);

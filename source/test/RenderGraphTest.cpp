@@ -390,7 +390,6 @@ void TestMergedRecordingFailureLeavesDestinationUntouched(TestSuite& suite, bool
         Moer::Render::EQueueType::Graphics
     );
     if (compiled_ownership) {
-        destination.SetResourceStateOwnership(Moer::Render::ERHIResourceStateOwnership::Compiled);
     }
     int preserved_callbacks = 0;
     destination.AddCallback([&] { ++preserved_callbacks; });
@@ -6249,9 +6248,7 @@ void TestGpuProfilingBindingFailureContracts(TestSuite& suite) {
            CommandList& command_list,
            RHIQueueBinding,
            Moer::uint64) {
-            command_list.SetResourceStateOwnership(
-                ERHIResourceStateOwnership::Compiled
-            );
+            command_list.PushScope("illegal profiling mutation");
             return false;
         },
         "illegally mutated"

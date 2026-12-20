@@ -68,7 +68,6 @@ struct FrontendRecordJob {
     Detail::RecordingRange      range{};
     SharedPtr<CommandList>      frontend_command_list{};
     std::shared_ptr<FrontendRecordingLifetime> lifetime{};
-    ERHIResourceStateOwnership state_ownership = ERHIResourceStateOwnership::BackendTracked;
     bool                        gpu_profile_requested = false;
     bool                        gpu_profile_bound     = false;
     ERHITranslateExecutionClass native_translate_class{
@@ -114,8 +113,6 @@ RenderGraph::GpuProfileBindOutcome RenderGraph::BindGpuProfileSource(
     }
 
     const uint64 seal_generation = command_list.GetSealGeneration();
-    const bool explicit_resource_state =
-        command_list.HasExplicitResourceStateOwnership();
     const ERHITranslateExecutionClass translate_execution =
         command_list.GetTranslateExecutionClass();
     const bool legacy_profiling_suppressed =
@@ -144,8 +141,6 @@ RenderGraph::GpuProfileBindOutcome RenderGraph::BindGpuProfileSource(
 
     if (!command_list.IsEmpty() ||
         command_list.GetSealGeneration() != seal_generation ||
-        command_list.HasExplicitResourceStateOwnership() !=
-            explicit_resource_state ||
         command_list.GetTranslateExecutionClass() != translate_execution ||
         command_list.IsLegacyGpuProfilingSuppressedForGeneration() !=
             legacy_profiling_suppressed ||
@@ -269,10 +264,6 @@ private:
                        resource.transient_slot != InvalidIndex;
             }
         );
-        if (has_allocation_backed_transient &&
-            destination.GetResourceStateOwnership() != ERHIResourceStateOwnership::Compiled) {
-            return Fail("allocation-backed transient resources require a Compiled destination");
-        }
 
         for (const CompiledFrontendRecordUnit& unit :
              graph.compiled_plan.frontend_record_units) {
@@ -281,41 +272,39 @@ private:
             }
         }
         if (!ValidateDispatchGroups()) { return false; }
-        if (destination.GetResourceStateOwnership() == ERHIResourceStateOwnership::Compiled) {
-            if (has_allocation_backed_transient) {
-                auto& allocator = transient_allocator ? *transient_allocator : RenderGraphTransientAllocator::Global();
-                if (!allocator.Prepare(graph, graph.compile_error)) { return false; }
-                // Keep bindings through all worker joins. Lowered per-pass owners
-                // then follow the private streams into the destination's lifetime.
-                prepared_allocator = &allocator;
+        if (has_allocation_backed_transient) {
+            auto& allocator = transient_allocator ? *transient_allocator : RenderGraphTransientAllocator::Global();
+            if (!allocator.Prepare(graph, graph.compile_error)) { return false; }
+            // Keep bindings through all worker joins. Lowered per-pass owners
+            // then follow the private streams into the destination's lifetime.
+            prepared_allocator = &allocator;
+        }
+        if (!RenderGraphLowering::Lower(graph, lowered, graph.compile_error)) { return false; }
+        if (!lowered.queue_syncs.empty()) { return Fail("merged recording cannot execute queue synchronization"); }
+        if (lowered.passes.size() != graph.compiled_plan.frontend_record_units.size()) {
+            return Fail("lowered passes do not cover the merged recording order");
+        }
+        // Materialize before launching workers so invalid bindings cannot leave a partial frame.
+        ProfileDump::ScopedCpuProfile materialize_scope("RenderGraph.MaterializeBarriers", graph.name);
+        before.resize(graph.passes.size());
+        after.resize(graph.passes.size());
+        const auto append = [&](const auto& instruction, auto& barriers) {
+            std::optional<BarrierCreateInfo> barrier;
+            if (!RenderGraphLowering::MaterializeInstruction(instruction, barrier, graph.compile_error)) {
+                return false;
             }
-            if (!RenderGraphLowering::Lower(graph, lowered, graph.compile_error)) { return false; }
-            if (!lowered.queue_syncs.empty()) { return Fail("merged recording cannot execute queue synchronization"); }
-            if (lowered.passes.size() != graph.compiled_plan.frontend_record_units.size()) {
-                return Fail("lowered passes do not cover the merged recording order");
+            if (barrier) { barriers.push_back(std::move(*barrier)); }
+            return true;
+        };
+        for (const auto& instruction : lowered.prologue) {
+            if (!append(instruction, before.at(instruction.dst_pass.pass_id))) { return false; }
+        }
+        for (const auto& pass : lowered.passes) {
+            for (const auto& instruction : pass.before) {
+                if (!append(instruction, before.at(pass.pass.pass_id))) { return false; }
             }
-            // Materialize before launching workers so invalid bindings cannot leave a partial frame.
-            ProfileDump::ScopedCpuProfile materialize_scope("RenderGraph.MaterializeBarriers", graph.name);
-            before.resize(graph.passes.size());
-            after.resize(graph.passes.size());
-            const auto append = [&](const auto& instruction, auto& barriers) {
-                std::optional<BarrierCreateInfo> barrier;
-                if (!RenderGraphLowering::MaterializeInstruction(instruction, barrier, graph.compile_error)) {
-                    return false;
-                }
-                if (barrier) { barriers.push_back(std::move(*barrier)); }
-                return true;
-            };
-            for (const auto& instruction : lowered.prologue) {
-                if (!append(instruction, before.at(instruction.dst_pass.pass_id))) { return false; }
-            }
-            for (const auto& pass : lowered.passes) {
-                for (const auto& instruction : pass.before) {
-                    if (!append(instruction, before.at(pass.pass.pass_id))) { return false; }
-                }
-                for (const auto& instruction : pass.after) {
-                    if (!append(instruction, after.at(pass.pass.pass_id))) { return false; }
-                }
+            for (const auto& instruction : pass.after) {
+                if (!append(instruction, after.at(pass.pass.pass_id))) { return false; }
             }
         }
         return true;
@@ -383,32 +372,26 @@ private:
             for (const auto range : ranges) {
                 const auto& first_unit =
                     graph.compiled_plan.frontend_record_units[range.first_unit];
-                const auto ownership = destination.GetResourceStateOwnership();
                 auto command_list = MakeShared<CommandList>(EQueueType::Graphics);
                 command_list->SetTranslateExecutionClass(first_unit.native_translate_class);
-                command_list->SetResourceStateOwnership(ownership);
 
                 auto lifetime = std::make_shared<FrontendRecordingLifetime>();
                 lifetime->callbacks.reserve(range.unit_count);
-                if (ownership == ERHIResourceStateOwnership::Compiled) {
-                    size_t capacity = 0;
-                    for (uint32 offset = 0; offset < range.unit_count; ++offset) {
-                        capacity += lowered.passes[range.first_unit + offset].keepalive.size();
-                    }
-                    lifetime->keepalive.reserve(capacity);
+                size_t capacity = 0;
+                for (uint32 offset = 0; offset < range.unit_count; ++offset) {
+                    capacity += lowered.passes[range.first_unit + offset].keepalive.size();
                 }
+                lifetime->keepalive.reserve(capacity);
                 for (uint32 offset = 0; offset < range.unit_count; ++offset) {
                     const auto pass_handle =
                         graph.compiled_plan.frontend_record_units[range.first_unit + offset].pass;
                     // Execute is one-shot. The stream lifetime now owns the callback and its captures.
                     lifetime->callbacks.push_back(std::move(graph.passes[pass_handle.pass_id].record));
-                    if (ownership == ERHIResourceStateOwnership::Compiled) {
-                        const auto& pass = lowered.passes[range.first_unit + offset];
-                        assert(pass.pass == pass_handle); // Lower validates this execution order.
-                        lifetime->keepalive.insert(
-                            lifetime->keepalive.end(), pass.keepalive.begin(), pass.keepalive.end()
-                        );
-                    }
+                    const auto& pass = lowered.passes[range.first_unit + offset];
+                    assert(pass.pass == pass_handle); // Lower validates this execution order.
+                    lifetime->keepalive.insert(
+                        lifetime->keepalive.end(), pass.keepalive.begin(), pass.keepalive.end()
+                    );
                 }
                 bool gpu_profile_bound = false;
                 if (gpu_profiling.try_bind_source) {
@@ -430,7 +413,6 @@ private:
                     .range = range,
                     .frontend_command_list = std::move(command_list),
                     .lifetime = std::move(lifetime),
-                    .state_ownership = ownership,
                     .gpu_profile_requested = static_cast<bool>(gpu_profiling.try_bind_source),
                     .gpu_profile_bound = gpu_profile_bound,
                     .native_translate_class = first_unit.native_translate_class,
@@ -458,19 +440,13 @@ private:
                 RecordingTimings::PassTimer timer{samples.empty() ? nullptr : &samples[offset], commands};
                 const uint64 seal_generation = commands.GetSealGeneration();
                 const auto record_body = [&] {
-                    if (job.state_ownership == ERHIResourceStateOwnership::Compiled &&
-                        !before[handle.pass_id].empty()) {
+                        if (!before[handle.pass_id].empty()) {
                         commands.Barriers(before[handle.pass_id]);
                     }
-                    if (job.state_ownership == ERHIResourceStateOwnership::Compiled) {
-                        commands.BeginResourceAccesses(lowered.passes[job.range.first_unit + offset].accesses, pass_name);
-                    }
+                    commands.BeginResourceAccesses(lowered.passes[job.range.first_unit + offset].accesses, pass_name);
                     job.lifetime->callbacks[offset](commands);
-                    if (job.state_ownership == ERHIResourceStateOwnership::Compiled) {
-                        commands.EndResourceAccesses();
-                    }
-                    if (job.state_ownership == ERHIResourceStateOwnership::Compiled &&
-                        !after[handle.pass_id].empty()) {
+                    commands.EndResourceAccesses();
+                        if (!after[handle.pass_id].empty()) {
                         commands.Barriers(after[handle.pass_id]);
                     }
                 };
@@ -486,9 +462,6 @@ private:
                 // Validate after every callback, before another pass can write the shared stream.
                 if (commands.GetSealGeneration() != seal_generation) {
                     throw std::logic_error("record callback sealed its CommandList");
-                }
-                if (commands.GetResourceStateOwnership() != job.state_ownership) {
-                    throw std::logic_error("record callback changed resource-state ownership");
                 }
                 if (commands.GetTranslateExecutionClass() != job.native_translate_class) {
                     throw std::logic_error("record callback changed its translation class");

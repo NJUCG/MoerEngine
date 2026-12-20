@@ -130,15 +130,16 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         return false;
     }
 
+    if (!active_recording.enabled && !publish_frontend_sources) {
+        compile_error = "direct RDG submission requires active recording";
+        return false;
+    }
+
     std::vector<MaterializedPassState> active_pass_states(passes.size());
     TransientBindingReleaseGuard transient_release_guard{};
     bool active_async_multiqueue          = false;
     RenderGraphTransientAllocator* active_transient_allocator = nullptr;
     if (active_recording.enabled) {
-        if (active_recording.state_ownership != ERHIResourceStateOwnership::Compiled) {
-            compile_error = "active RDG recording requires compiled state ownership";
-            return false;
-        }
         active_transient_allocator =
             active_recording.transient_allocator != nullptr ?
                 active_recording.transient_allocator :
@@ -648,7 +649,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     source.command_list->HasGpuScopeRecorder() ||
                     source.command_list
                         ->IsLegacyGpuProfilingSuppressedForGeneration() ||
-                    source.command_list->HasExplicitResourceStateOwnership() ||
                     source.command_list->GetTranslateExecutionClass() !=
                         unit.native_translate_class) {
                     compile_error =
@@ -686,8 +686,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         const auto error = std::make_shared<RecordingError>();
         auto run_job =
             [error, store_error, attach_recording_lifetime,
-             owns_explicit_state = active_recording.enabled,
-             state_ownership = active_recording.state_ownership](RecordingJob job) mutable {
+         owns_explicit_state = active_recording.enabled](RecordingJob job) mutable {
             RHIThreadRoleScope record_owner(ERHIThreadRole::RecordWorker);
             ProducerGateGuard producer_gate_guard{.gate = job.completion};
             std::string_view pass_name = job.passes.front().pass_name;
@@ -728,11 +727,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     producer_gate_guard.Disarm();
                 };
             try {
-                if (owns_explicit_state) {
-                    job.command_list->SetResourceStateOwnership(
-                        state_ownership
-                    );
-                }
                 for (auto& pass : job.passes) {
                     pass_name = pass.pass_name;
                     ProfileDump::ScopedCpuProfile profile_scope("RenderGraph.Record", pass.pass_name);
@@ -755,10 +749,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     }
                     if (job.command_list->GetSealGeneration() != seal_generation) {
                         throw std::logic_error("record callback sealed its managed CommandList");
-                    }
-                    if (owns_explicit_state &&
-                        job.command_list->GetResourceStateOwnership() != state_ownership) {
-                        throw std::logic_error("record callback changed explicit state ownership");
                     }
                     if (job.command_list->GetTranslateExecutionClass() != job.translate_execution_class) {
                         throw std::logic_error("record callback changed its managed translation class");
@@ -832,7 +822,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 job.command_list
                         ->IsLegacyGpuProfilingSuppressedForGeneration() !=
                     expected_legacy_profile_suppression ||
-                job.command_list->HasExplicitResourceStateOwnership() ||
                 job.command_list->GetTranslateExecutionClass() !=
                     job.translate_execution_class ||
                 (active_recording_commit &&

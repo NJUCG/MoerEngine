@@ -202,16 +202,14 @@ public:
     /**
      * Materializes the compiled queue plan, exact resource ranges and barriers,
      * and allocates transients from the Completion-owned pool. With enabled=false,
-     * only logical/frontend recording is performed;
-     * such BackendTracked command streams cannot be submitted to Vulkan.
+     * only logical/frontend recording is performed for a custom publisher.
+     * Direct submission always requires physical lowering.
      */
     struct ActiveRecordingOptions {
         bool enabled = false;
 
         /** Defaults to the global completion-safe pool/allocator. */
         RenderGraphTransientAllocator* transient_allocator = nullptr;
-        /** Vulkan accepts only the complete Compiled dependency contract. */
-        ERHIResourceStateOwnership state_ownership = ERHIResourceStateOwnership::Compiled;
     };
 
     /**
@@ -414,10 +412,7 @@ public:
      * Records serial regions into shared private CommandLists, partitions
      * parallel regions by recording workload, joins all producers, then appends those frontend
      * streams to one caller-owned Graphics CommandList in compiled order.
-     * The destination's later FinishRecording() is the only native submission boundary.
-     * A Compiled destination consumes the full lowered barrier plan, including
-     * import/export boundaries, and bypasses backend dependency inference.
-     * BackendTracked remains available only for unmigrated callers.
+     * The destination retains the lowered import, pass and export barriers.
      *
      * Compiled recording also materializes transient slots from the existing
      * completion-safe allocator. Their graph bindings are released after recording;

@@ -1800,10 +1800,11 @@ void CheckGraphicsBufferReadback() {
             reinterpret_cast<const Moer::byte*>(input), sizeof(input)),
         buffer->GetView(8, sizeof(input))
     );
-    commands.Barriers(
-        EQueueType::Graphics, EQueueType::Graphics, EPassType::Copy,
-        ReadBuffer{buffer->GetView(8, sizeof(input)), EBufferState::TRANSFER}
-    );
+    commands.Barriers({BarrierCreateInfo::Transition(
+        buffer->GetView(8, sizeof(input)),
+        BarrierState::Buffer(ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_WRITE),
+        BarrierState::Buffer(ERHIPipelineStageFlags::PS_TRANSFER, ERHIAccessFlags::TRANSFER_READ)
+    )});
     commands.CopyFrom(
         buffer->GetView(8, sizeof(output)),
         std::span<Moer::byte>(reinterpret_cast<Moer::byte*>(output), sizeof(output))

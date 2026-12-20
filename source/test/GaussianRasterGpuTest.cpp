@@ -780,7 +780,6 @@ void RunHybrid(
             resources.ranges,
             output
         );
-        commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         if (!graph.Compile())
             throw std::runtime_error("Hybrid graph: " + graph.GetCompileError());
         Require(graph.RecordAndMergeFrontendCommands(commands, true), "Hybrid graph recording failed");

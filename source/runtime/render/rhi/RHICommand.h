@@ -746,25 +746,7 @@ public:
         return suppress_legacy_gpu_profiling_this_generation;
     }
 
-    template<typename Target, typename... Ts>
-    static constexpr uint32 CountOf = (uint32(std::is_same_v<Target, Ts>) + ... + 0u);
-
-    template<typename... T>
-    void Barriers(EQueueType src_queue, EQueueType dst_queue, EPassType pass, T... args) {
-        constexpr uint32 read_tex_cnt  = CountOf<ReadTexture, T...>;
-        constexpr uint32 write_tex_cnt = CountOf<WriteTexture, T...>;
-        constexpr uint32 read_buf_cnt  = CountOf<ReadBuffer, T...>;
-        constexpr uint32 write_buf_cnt = CountOf<WriteBuffer, T...>;
-        static_assert(read_tex_cnt + write_tex_cnt + read_buf_cnt + write_buf_cnt > 0, "no barriers");
-
-        BeginBarriers(read_tex_cnt, write_tex_cnt, read_buf_cnt, write_buf_cnt, src_queue, dst_queue);
-        (InnerBarrier(args, pass), ...);
-        EndBarriers();
-    }
-
-    // Explicit barrier seam for an upper-level state compiler. Unlike the
-    // legacy overload above, both sides of the dependency and the texture
-    // layout/aspect are carried verbatim to the backend.
+    // The caller supplies both sides of each dependency, including texture layout and aspect.
     RENDER_API void Barriers(
         std::span<const BarrierCreateInfo> barriers,
         EQueueType                         src_queue,
@@ -802,66 +784,6 @@ public:
             queue_type,
             queue_type
         );
-    }
-
-    void TextureBarriers(
-        EQueueType            src_queue,
-        EQueueType            dst_queue,
-        EPassType             pass,
-        Array<ReadTexture>&&  read_tex,
-        Array<WriteTexture>&& write_tex
-    ) {
-        BeginBarriers(read_tex.size(), write_tex.size(), 0, 0, src_queue, dst_queue);
-        for (auto& tex : read_tex) {
-            InnerBarrier(tex, pass);
-        }
-        for (auto& tex : write_tex) {
-            InnerBarrier(tex, pass);
-        }
-        EndBarriers();
-    }
-
-    void BufferBarriers(
-        EQueueType           src_queue,
-        EQueueType           dst_queue,
-        EPassType            pass,
-        Array<ReadBuffer>&&  read_buf,
-        Array<WriteBuffer>&& write_buf
-    ) {
-        BeginBarriers(0, 0, read_buf.size(), write_buf.size(), src_queue, dst_queue);
-        for (auto& buf : read_buf) {
-            InnerBarrier(buf, pass);
-        }
-        for (auto& buf : write_buf) {
-            InnerBarrier(buf, pass);
-        }
-        EndBarriers();
-    }
-
-    void TextureBarriers(
-        EQueueType           src_queue,
-        EQueueType           dst_queue,
-        EPassType            pass,
-        Array<ReadTexture>&& read_tex
-    ) {
-        BeginBarriers(read_tex.size(), 0, 0, 0, src_queue, dst_queue);
-        for (auto& tex : read_tex) {
-            InnerBarrier(tex, pass);
-        }
-        EndBarriers();
-    }
-
-    void TextureBarriers(
-        EQueueType            src_queue,
-        EQueueType            dst_queue,
-        EPassType             pass,
-        Array<WriteTexture>&& write_tex
-    ) {
-        BeginBarriers(0, write_tex.size(), 0, 0, src_queue, dst_queue);
-        for (auto& tex : write_tex) {
-            InnerBarrier(tex, pass);
-        }
-        EndBarriers();
     }
 
     RENDER_API void ImportResourcesFromQueue(
@@ -949,8 +871,8 @@ public:
      * preserved; the destination's eventual FinishRecording() remains the sole native
      * submission boundary.
      *
-     * Both lists must target the same queue and resource-state ownership
-     * model, and neither may have an open query, marker, barrier batch or
+     * Both lists must target the same queue. The source must have no open
+     * query or marker, and must be released from any active
      * graph-managed recording lease. Failure may consume the source but never
      * publishes it to RHI.
      */
@@ -1017,23 +939,8 @@ public:
         return *this;
     }
 
-    CommandList& SetResourceStateOwnership(
-        ERHIResourceStateOwnership ownership
-    ) noexcept {
-        resource_state_ownership = ownership;
-        return *this;
-    }
-
-    bool HasExplicitResourceStateOwnership() const noexcept {
-        return resource_state_ownership != ERHIResourceStateOwnership::BackendTracked;
-    }
-
     ERHITranslateExecutionClass GetTranslateExecutionClass() const noexcept {
         return translate_execution_class;
-    }
-
-    ERHIResourceStateOwnership GetResourceStateOwnership() const noexcept {
-        return resource_state_ownership;
     }
 
 private:
@@ -1049,43 +956,6 @@ private:
         std::optional<std::string_view> name = std::nullopt
     );
     RENDER_API void SetMultiRenderCmds(RenderPassInfo&&, DrawBatch&&, std::string_view name);
-
-    RENDER_API void BeginBarriers(
-        uint32     read_tex_cnt,
-        uint32     write_tex_cnt,
-        uint32     read_buf_cnt,
-        uint32     write_buf_cnt,
-        EQueueType src_queue,
-        EQueueType dst_queue
-    );
-    RENDER_API void InnerBarrier(ReadBuffer buffer, EPassType pass) {
-        InnerReadBuffer(buffer.buffer, buffer.state, pass);
-    }
-    RENDER_API void InnerBarrier(WriteBuffer buffer, EPassType pass) {
-        InnerWriteBuffer(buffer.buffer, buffer.state, pass);
-    }
-    RENDER_API void InnerBarrier(ReadTexture texture, EPassType pass) {
-        InnerReadTexture(
-            texture.texture,
-            texture.state,
-            pass,
-            texture.publish_external_state
-        );
-    }
-    RENDER_API void InnerBarrier(WriteTexture texture, EPassType pass) {
-        InnerWriteTexture(texture.texture, texture.state, pass);
-    }
-
-    RENDER_API void InnerReadBuffer(BufferView buffer, EBufferState state, EPassType pass);
-    RENDER_API void InnerWriteBuffer(BufferView buffer, EBufferState state, EPassType pass);
-    RENDER_API void InnerReadTexture(
-        TextureView   texture,
-        ETextureState state,
-        EPassType     pass,
-        bool          publish_external_state = false
-    );
-    RENDER_API void InnerWriteTexture(TextureView texture, ETextureState state, EPassType pass);
-    RENDER_API void EndBarriers();
 
     RENDER_API void RejectPendingQueries(std::string_view reason) noexcept;
     RENDER_API void RejectPendingGpuCompletions(
@@ -1113,7 +983,6 @@ private:
     std::shared_ptr<RHICommandLifetime> lifetime;
     Array<UniquePtr<Command>>           commands;
     Array<RHITranslationRange>          translation_ranges;
-    Command*                            current_barriers{nullptr};
     TCachedArgArray                     cached_args;
 
     // Host callbacks, GPU completions, queries, and timeline signals owned by this generation.
@@ -1130,7 +999,6 @@ private:
     // Queue target, submission contract, and managed-recording guard state.
     EQueueType                  queue_type{EQueueType::Graphics};
     ERHITranslateExecutionClass translate_execution_class{ERHITranslateExecutionClass::Parallel};
-    ERHIResourceStateOwnership  resource_state_ownership{ERHIResourceStateOwnership::BackendTracked};
     // Monotonic mutation epoch for destructive sealing/draining operations.
     // Managed recorders snapshot it around user callbacks so a callback cannot
     // silently split or discard a graph-owned command stream.

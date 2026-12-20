@@ -23,7 +23,6 @@ using Moer::Render::Command;
 using Moer::Render::CommandList;
 using Moer::Render::EQueueType;
 using Moer::Render::ERHIRecordingStatus;
-using Moer::Render::ERHIResourceStateOwnership;
 using Moer::Render::ERHISyncDepth;
 using Moer::Render::RHIExecutor;
 using Moer::Render::RHIRecordingGate;
@@ -246,7 +245,6 @@ void TestRecordPassMaterializesExplicitBeforeBodyAfter(TestSuite& suite, bool me
     suite.Check(graph.Compile(), test_name, graph.GetCompileError());
     Moer::Array<RHIRecordingSource> published{};
     CommandList merged;
-    merged.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     bool executed = false;
     if (merge) {
         executed = graph.RecordAndMergeFrontendCommands(merged, false);
@@ -272,15 +270,6 @@ void TestRecordPassMaterializesExplicitBeforeBodyAfter(TestSuite& suite, bool me
     std::erase_if(submit.cmds, [](const auto& command) {
         return command->Type() == Command::EType::ResourceAccessScope;
     });
-    if (merge) {
-        suite.Check(submit.resource_state_ownership == ERHIResourceStateOwnership::Compiled,
-                    test_name, "merged submission must preserve Compiled ownership");
-    }
-    suite.Check(
-        submit.HasExplicitResourceStateOwnership(),
-        test_name,
-        "the sealed recording submit must preserve Explicit ownership"
-    );
     suite.Check(
         submit.cmds.size() == 3,
         test_name,
@@ -344,7 +333,6 @@ void TestReadOnlyBoundariesNeedNoCommands(TestSuite& suite, bool merge, bool par
     auto texture_destroyed = std::make_shared<bool>(false);
     Moer::Array<RHIRecordingSource> published;
     CommandList merged;
-    merged.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     {
         BufferRef buffer = MoerNew(LifetimeProbeBuffer)(buffer_destroyed);
         TextureRef texture = MoerNew(FakeTexture)(2, 2, ETextureAspectFlags::COLOR, texture_destroyed);
@@ -407,8 +395,6 @@ void TestReadOnlyBoundariesNeedNoCommands(TestSuite& suite, bool merge, bool par
     published.clear();
     std::vector<int> markers;
     for (const auto& submit : submits) {
-        suite.Check(submit.HasExplicitResourceStateOwnership(), test_name,
-            "barrier-free submission must retain compiled ownership");
         for (const auto& command : submit.cmds) {
             suite.Check(AsBarrier(command) == nullptr, test_name,
                 "unchanged read-only import/export emitted a GPU barrier");
@@ -439,7 +425,6 @@ void TestSameStateWriteBoundaryNeedsBarrier(TestSuite& suite, bool write_pass) {
     graph.Export(data, RenderGraph::BufferAccessType::Storage,
         RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const bool recorded = graph.Compile() && graph.RecordAndMergeFrontendCommands(commands, false);
     suite.Check(recorded, test_name, graph.GetCompileError());
     if (!recorded) { return; }
@@ -499,7 +484,6 @@ void TestUnrepresentableReadOnlyRangeFails(TestSuite& suite, bool merge) {
     }, [&](CommandList&) { ++callbacks; }, RenderGraph::PassRecordPolicy::Serial);
     suite.Check(graph.Compile(), test_name, graph.GetCompileError());
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const bool executed = merge ? graph.RecordAndMergeFrontendCommands(commands, false) :
         graph.ExecuteFrontendRecordingPlan({}, false,
             [&](Moer::Array<RHIRecordingSource>&&) { ++publications; }, {.enabled = true});
@@ -538,7 +522,6 @@ void TestPartialPhysicalRangesMaterialize(TestSuite& suite) {
     graph.Export(data, RenderGraph::BufferAccessType::TransferSource, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read, bytes);
     graph.Export(depth, RenderGraph::TextureAccessType::TransferSource, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read, slice);
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     suite.Check(graph.Compile() && graph.RecordAndMergeFrontendCommands(commands, false),
                 test_name, graph.GetCompileError());
     auto submit = commands.FinishRecording();
@@ -834,10 +817,7 @@ void TestRecordingSourceSetupCannotCompleteProducerGate(TestSuite& suite) {
     }
 }
 
-void TestManagedRecordCallbackCannotSealOrDowngrade(
-    TestSuite& suite,
-    ERHIResourceStateOwnership ownership = ERHIResourceStateOwnership::Compiled
-) {
+void TestManagedRecordCallbackCannotChangeContract(TestSuite& suite) {
     for (const auto execution :
          {RenderGraph::PassRecordPolicy::Serial,
           RenderGraph::PassRecordPolicy::ParallelAllowed}) {
@@ -849,7 +829,7 @@ void TestManagedRecordCallbackCannotSealOrDowngrade(
                         "parallel-eligible"
                 ) +
                 " managed record callback cannot " +
-                (seal ? "seal" : "downgrade ownership");
+                (seal ? "seal" : "change translation class");
             BufferRef buffer = MoerNew(FakeBuffer)(64);
             RenderGraph graph("ManagedRecordMutationRejected");
             const auto data = graph.ImportBuffer(
@@ -876,8 +856,10 @@ void TestManagedRecordCallbackCannotSealOrDowngrade(
                     if (seal) {
                         [[maybe_unused]] CmdSubmit discarded = commands.FinishRecording();
                     } else {
-                        commands.SetResourceStateOwnership(
-                            ERHIResourceStateOwnership::BackendTracked
+                        using Moer::Render::ERHITranslateExecutionClass;
+                        commands.SetTranslateExecutionClass(
+                            commands.GetTranslateExecutionClass() == ERHITranslateExecutionClass::Parallel ?
+                                ERHITranslateExecutionClass::SerialControl : ERHITranslateExecutionClass::Parallel
                         );
                     }
                 },
@@ -897,14 +879,14 @@ void TestManagedRecordCallbackCannotSealOrDowngrade(
                 [&](Moer::Array<RHIRecordingSource>&&) {
                     ++publish_calls;
                 },
-                RenderGraph::ActiveRecordingOptions{.enabled = true, .state_ownership = ownership}
+                RenderGraph::ActiveRecordingOptions{.enabled = true}
             );
             suite.Check(!executed, test_name, "managed mutation unexpectedly succeeded");
             suite.Check(
                 Contains(
                     graph.GetCompileError(),
-                    seal ? "Submit is forbidden while graph-managed recording is active" :
-                           "changed explicit state ownership"
+                    seal ? "FinishRecording is forbidden while graph-managed recording is active" :
+                           "changed its managed translation class"
                 ),
                 test_name,
                 graph.GetCompileError()
@@ -918,49 +900,41 @@ void TestManagedRecordCallbackCannotSealOrDowngrade(
     }
 }
 
-void TestTokenOnlyCompiledPassPreservesOwnership(TestSuite& suite) {
-    constexpr std::string_view test_name = "token-only compiled pass retains exact ownership";
-    for (const bool downgrade : {false, true}) {
-        RenderGraph graph("CompiledTokenOnly");
-        const auto table = graph.ImportToken("Table");
-        bool observed_compiled = false;
-        graph.AddRecordPass(
-            "PublishTable",
-            [=](RenderGraph::PassBuilder& builder) { builder.Write(table).SideEffect(); },
-            [&](CommandList& commands) {
-                observed_compiled = commands.GetResourceStateOwnership() ==
-                                    ERHIResourceStateOwnership::Compiled;
-                if (downgrade) {
-                    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::BackendTracked);
-                }
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
-        );
-        suite.Check(graph.Compile(), test_name, graph.GetCompileError());
-        Moer::Array<RHIRecordingSource> published;
-        const bool executed = graph.ExecuteFrontendRecordingPlan(
-            {},
-            true,
-            [&](Moer::Array<RHIRecordingSource>&& sources) { published = std::move(sources); },
-            RenderGraph::ActiveRecordingOptions{
-                .enabled = true, .state_ownership = ERHIResourceStateOwnership::Compiled
-            }
-        );
-        suite.Check(observed_compiled, test_name, "token-only pass fell back to BackendTracked");
-        suite.Check(executed == !downgrade, test_name, graph.GetCompileError());
-        suite.Check(published.size() == 1, test_name, "expected one recording source");
-        if (!published.empty()) {
-            suite.Check(
-                published.front().completion.Status() ==
-                    (downgrade ? ERHIRecordingStatus::Failed : ERHIRecordingStatus::Succeeded),
-                test_name, "producer completion did not reflect ownership validation"
-            );
-            if (!downgrade) {
-                const auto submit = published.front().command_list->FinishRecording();
-                suite.Check(submit.resource_state_ownership == ERHIResourceStateOwnership::Compiled,
-                            test_name, "token-only submit lost compiled ownership");
-            }
+void TestTokenOnlyPassClosesScope(TestSuite& suite) {
+    constexpr std::string_view test_name = "token-only pass closes its resource scope";
+    RenderGraph graph("CompiledTokenOnly");
+    const auto table = graph.ImportToken("Table");
+    bool recorded = false;
+    graph.AddRecordPass(
+        "PublishTable",
+        [=](RenderGraph::PassBuilder& builder) { builder.Write(table).SideEffect(); },
+        [&](CommandList&) {
+            recorded = true;
+        },
+        RenderGraph::PassRecordPolicy::ParallelAllowed
+    );
+    suite.Check(graph.Compile(), test_name, graph.GetCompileError());
+    Moer::Array<RHIRecordingSource> published;
+    const bool executed = graph.ExecuteFrontendRecordingPlan(
+        {},
+        true,
+        [&](Moer::Array<RHIRecordingSource>&& sources) { published = std::move(sources); },
+        RenderGraph::ActiveRecordingOptions{
+            .enabled = true
         }
+    );
+    suite.Check(recorded && executed, test_name, graph.GetCompileError());
+    suite.Check(published.size() == 1, test_name, "expected one recording source");
+    if (!published.empty()) {
+        suite.Check(
+            published.front().completion.Status() == ERHIRecordingStatus::Succeeded,
+            test_name, "token-only pass did not complete"
+        );
+        const auto submit = published.front().command_list->FinishRecording();
+        suite.Check(submit.cmds.size() == 2 &&
+                    submit.cmds.front()->Type() == Command::EType::ResourceAccessScope &&
+                    submit.cmds.back()->Type() == Command::EType::ResourceAccessScope,
+                test_name, "token-only submission should have a balanced access scope");
     }
 }
 
@@ -1304,7 +1278,7 @@ void TestRecordingPublisherCannotMutatePendingSource(TestSuite& suite) {
             Contains(
                 graph.GetCompileError(),
                 mutation == 0 ?
-                    "Submit is forbidden while graph-managed recording is active" :
+                    "FinishRecording is forbidden while graph-managed recording is active" :
                     "publisher mutated pending source"
             ),
             test_name,
@@ -1528,7 +1502,6 @@ void TestActiveRecordingLifetimeOutlivesUserCallbacks(TestSuite& suite, bool mer
         if (merge) {
             RHIRecordingSource source;
             source.command_list = Moer::MakeShared<CommandList>(EQueueType::Graphics);
-            source.command_list->SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
             const int copies_before_recording = copies;
             suite.Check(graph.RecordAndMergeFrontendCommands(*source.command_list, false),
                         test_name, graph.GetCompileError());
@@ -1622,7 +1595,7 @@ void TestCompiledChildGraphPreservesParentLeaseAndScope(TestSuite& suite) {
         [&](Moer::Array<RHIRecordingSource>&& sources) {
             published = std::move(sources);
         },
-        {.enabled = true, .state_ownership = ERHIResourceStateOwnership::Compiled}
+        {.enabled = true}
     );
     suite.Check(success, test_name, parent.GetCompileError());
     if (!success || published.size() != 1) {
@@ -1633,7 +1606,6 @@ void TestCompiledChildGraphPreservesParentLeaseAndScope(TestSuite& suite) {
         return command->Type() == Command::EType::ResourceAccessScope;
     });
     suite.Check(
-        submission.resource_state_ownership == ERHIResourceStateOwnership::Compiled &&
             submission.cmds.size() == 3 && AsProbe(submission.cmds[1]) &&
             AsProbe(submission.cmds[1])->Marker() == 707,
         test_name,
@@ -1660,9 +1632,8 @@ int main() {
     TestPartialPhysicalRangesMaterialize(suite);
     TestUnsupportedInputsFailBeforeCallbacksOrPublish(suite);
     TestRecordingSourceSetupCannotCompleteProducerGate(suite);
-    TestManagedRecordCallbackCannotSealOrDowngrade(suite);
-    TestManagedRecordCallbackCannotSealOrDowngrade(suite, ERHIResourceStateOwnership::Compiled);
-    TestTokenOnlyCompiledPassPreservesOwnership(suite);
+    TestManagedRecordCallbackCannotChangeContract(suite);
+    TestTokenOnlyPassClosesScope(suite);
     TestManagedRecordCallbackCannotMoveCommandList(suite);
     TestRecordProducerRejectsBlockingSync(suite);
     TestRecordingPublisherRejectsBlockingSync(suite);

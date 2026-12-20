@@ -76,7 +76,6 @@ CommandList::~CommandList() {
 
     // No externally observable rejection may run while the dying object still
     // exposes an extractable command generation.
-    current_barriers = nullptr;
 
     const bool completion_cancellation_published =
         completion_cancellation.PublishCancellation(
@@ -158,8 +157,6 @@ CommandList& CommandList::operator=(CommandList&& other) {
         std::move(signal_rejection_keepalives);
     replaced.translate_execution_class =
         translate_execution_class;
-    replaced.resource_state_ownership =
-        resource_state_ownership;
     Array<QueryToken> replaced_active_queries =
         std::move(active_query_stack);
     while (!scope_stack.empty()) {
@@ -176,7 +173,6 @@ CommandList& CommandList::operator=(CommandList&& other) {
     lifetime                    = std::move(other.lifetime);
     commands                    = std::move(other.commands);
     translation_ranges          = std::move(other.translation_ranges);
-    current_barriers            = other.current_barriers;
     callbacks                   = std::move(other.callbacks);
     success_callbacks           = std::move(other.success_callbacks);
     gpu_completion_tokens       =
@@ -192,7 +188,6 @@ CommandList& CommandList::operator=(CommandList&& other) {
     cached_args                 = std::move(other.cached_args);
     queue_type                  = other.queue_type;
     translate_execution_class   = other.translate_execution_class;
-    resource_state_ownership    = other.resource_state_ownership;
     seal_generation             = other.seal_generation;
     static_assert(noexcept(scope_stack.swap(other.scope_stack)));
     static_assert(
@@ -212,11 +207,8 @@ CommandList& CommandList::operator=(CommandList&& other) {
         other.suppress_legacy_gpu_profiling_this_generation;
     query_owner_id              = other.query_owner_id;
 
-    other.current_barriers          = nullptr;
     other.translate_execution_class =
         ERHITranslateExecutionClass::Parallel;
-    other.resource_state_ownership =
-        ERHIResourceStateOwnership::BackendTracked;
     other.seal_generation   = 0;
     other.query_owner_id    = NextNonZeroId(g_query_owner_id);
     other.query_cancellation_domain = std::move(moved_from_query_domain);
@@ -341,7 +333,7 @@ void CommandList::EndResourceAccesses() {
 }
 
 CmdSubmit CommandList::FinishRecording() {
-    ValidateRHICommandAccess("CommandList::Submit");
+    ValidateRHICommandAccess("CommandList::FinishRecording");
     if (managed_recording_lease_count != 0) {
         throw std::logic_error(
             "CommandList::FinishRecording is forbidden while graph-managed recording is active"
@@ -398,7 +390,6 @@ CmdSubmit CommandList::FinishRecording() {
     submit.queue              = queue_type;
     submit.translation_ranges = std::move(translation_ranges);
     submit.translate_execution_class = translate_execution_class;
-    submit.resource_state_ownership   = resource_state_ownership;
     Array<GpuCompletionToken>
         deferred_completion_cancellation_tokens{};
     const GpuCompletionPublishBatch
@@ -448,7 +439,6 @@ CmdSubmit CommandList::FinishRecording() {
     gpu_scope_recorder_bound_this_generation = false;
     suppress_legacy_gpu_profiling_this_generation = false;
     translate_execution_class = ERHITranslateExecutionClass::Parallel;
-    resource_state_ownership  = ERHIResourceStateOwnership::BackendTracked;
     return std::move(submit);
 }
 
@@ -458,8 +448,7 @@ std::shared_ptr<RHITranslationBatch> CommandList::CreateTranslationBatch() {
 
 void CommandList::FinishTranslationRange(RHITranslationBatch* batch, std::span<RHIPassRecordingSample> samples) {
     if (commands.empty() || !translation_ranges.empty() || !scope_stack.empty() ||
-        current_barriers || HasOpenQueries() || queue_type != EQueueType::Graphics ||
-        resource_state_ownership != ERHIResourceStateOwnership::Compiled ||
+        HasOpenQueries() || queue_type != EQueueType::Graphics ||
         translate_execution_class != ERHITranslateExecutionClass::Parallel) {
         return;
     }
@@ -485,16 +474,6 @@ void CommandList::AppendRecorded(CommandList&& _source) {
     if (queue_type != _source.queue_type) {
         throw std::invalid_argument(
             "frontend CommandList merge requires matching queue types"
-        );
-    }
-    if (resource_state_ownership != _source.resource_state_ownership) {
-        throw std::invalid_argument(
-            "frontend CommandList merge requires matching resource-state ownership"
-        );
-    }
-    if (current_barriers != nullptr || _source.current_barriers != nullptr) {
-        throw std::logic_error(
-            "frontend CommandList merge requires every barrier batch to be closed"
         );
     }
     // A complete child stream can be nested inside the destination's scope.
@@ -745,8 +724,6 @@ CmdSubmit CommandList::PrepareRecordingRejectionDrain(
         std::move(signal_rejection_keepalives);
     rejected.translate_execution_class =
         translate_execution_class;
-    rejected.resource_state_ownership =
-        resource_state_ownership;
 
     // These containers can also own shared state or strings whose final
     // release may execute arbitrary destructors. Move them away before the
@@ -772,7 +749,6 @@ CmdSubmit CommandList::PrepareRecordingRejectionDrain(
     signal_events.clear();
     signal_rejection_keepalives.clear();
     cached_args.clear();
-    current_barriers = nullptr;
     while (!scope_stack.empty()) {
         scope_stack.pop();
     }
@@ -785,8 +761,6 @@ CmdSubmit CommandList::PrepareRecordingRejectionDrain(
     suppress_legacy_gpu_profiling_this_generation = false;
     translate_execution_class =
         ERHITranslateExecutionClass::Parallel;
-    resource_state_ownership =
-        ERHIResourceStateOwnership::BackendTracked;
     (void)rejected_active_queries;
     return rejected;
 }

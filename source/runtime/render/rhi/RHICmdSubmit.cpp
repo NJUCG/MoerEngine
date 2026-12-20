@@ -32,7 +32,6 @@ void CmdSubmit::MoveFrom(CmdSubmit&& other, bool clear_all_source) noexcept {
     signal_rejection_keepalives  = std::move(other.signal_rejection_keepalives);
     b_sync                       = other.b_sync;
     profiling_phase              = other.profiling_phase;
-    resource_state_ownership     = other.resource_state_ownership;
     translate_execution_class    = other.translate_execution_class;
     async_queue_scope            = other.async_queue_scope;
     debug_label                  = std::move(other.debug_label);
@@ -122,7 +121,6 @@ CmdSubmit::~CmdSubmit() {
     query_publish_batch          = {};
     b_sync                       = false;
     profiling_phase              = ERHIProfilingPhase::Disabled;
-    resource_state_ownership     = ERHIResourceStateOwnership::BackendTracked;
     translate_execution_class    = ERHITranslateExecutionClass::Parallel;
     async_queue_scope            = 0;
 

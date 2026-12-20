@@ -32,18 +32,9 @@ enum class ERHIProfilingPhase : uint8 {
     End,
 };
 
-// Resource dependency contract for one immutable submit. Vulkan requires
-// Compiled: command order, ranges and complete src/dst barriers come from the
-// caller (normally RDG). BackendTracked is retained for other RHI backends;
-// Vulkan rejects it before native recording.
-enum class ERHIResourceStateOwnership : uint8 {
-    BackendTracked,
-    Compiled,
-};
-
 // One recording generation owns its direct resources and any opaque owners
-// supplied by custom commands / bindless users. Sealed submissions share this
-// immutable payload when split; retirement owns it through all callback tiers.
+// supplied by custom commands / bindless users. Retirement retains the payload
+// through all callback tiers.
 struct RHICommandLifetime {
     UnorderedMap<RHIResource*, CountableRef<RHIResource>> resources;
     Array<std::shared_ptr<const void>>                    owners;
@@ -110,7 +101,6 @@ struct CmdSubmit {
     // Execution policy, profiling phase, and debug label metadata.
     bool b_sync{false}; // force sync queue timeline
     ERHIProfilingPhase         profiling_phase{ERHIProfilingPhase::Disabled};
-    ERHIResourceStateOwnership resource_state_ownership{ERHIResourceStateOwnership::BackendTracked};
     ERHITranslateExecutionClass translate_execution_class{ERHITranslateExecutionClass::Parallel};
     // Non-zero only for a validated upper-level queue DAG. Backends may use
     // this to relax conservative cross-queue total ordering while retaining
@@ -150,15 +140,6 @@ struct CmdSubmit {
     CmdSubmit&& SetTranslateExecutionClass(ERHITranslateExecutionClass execution_class) {
         translate_execution_class = execution_class;
         return std::move(*this);
-    }
-
-    CmdSubmit&& SetResourceStateOwnership(ERHIResourceStateOwnership ownership) {
-        resource_state_ownership = ownership;
-        return std::move(*this);
-    }
-
-    bool HasExplicitResourceStateOwnership() const noexcept {
-        return resource_state_ownership != ERHIResourceStateOwnership::BackendTracked;
     }
 
     CmdSubmit&& TickProfiling() {

@@ -82,7 +82,6 @@ void MeasureDiagnostics(const Options& options, const PhysicalResources& physica
             {
                 Diag::Scope scope("Build");
                 graph.emplace("DiagnosticBenchmark"); commands.emplace();
-                commands->SetResourceStateOwnership(Moer::Render::ERHIResourceStateOwnership::Compiled);
                 BuildGraph(*graph, options, physical, &recorded);
             }
             {

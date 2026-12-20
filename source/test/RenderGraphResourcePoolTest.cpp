@@ -1388,8 +1388,11 @@ void TestTransientExecutionContractsAndRollback(TestSuite& suite) {
     }
 
     constexpr std::string_view serial_test =
-        "allocation-backed transient rejects a BackendTracked destination";
+        "default destination materializes an allocation-backed transient";
     {
+        FactoryProbe probe{};
+        auto         pool = probe.MakePool();
+        RenderGraphTransientAllocator allocator(pool);
         bool callback_ran = false;
         RenderGraph graph("SerialTransientExecute");
         const auto transient =
@@ -1411,13 +1414,10 @@ void TestTransientExecutionContractsAndRollback(TestSuite& suite) {
         const bool compiled = graph.Compile();
         suite.Check(compiled, serial_test, graph.GetCompileError());
         CommandList merged(EQueueType::Graphics);
-        const bool executed = compiled && graph.RecordAndMergeFrontendCommands(merged, false);
+        const bool executed = compiled && graph.RecordAndMergeFrontendCommands(merged, false, {}, &allocator);
         suite.Check(
-            !executed && !callback_ran &&
-                graph.GetCompileError().find("Compiled destination") !=
-                    std::string::npos,
-            serial_test,
-            "BackendTracked merged recording exposed an allocation-backed transient"
+            executed && callback_ran && pool.BufferCount() == 1 && !graph.GetPhysicalBuffer(transient),
+            serial_test, graph.GetCompileError()
         );
     }
 
@@ -1517,7 +1517,6 @@ void TestMergedTransientLifetime(TestSuite& suite, bool parallel) {
     const bool compiled = graph.Compile();
     suite.Check(compiled, test, graph.GetCompileError());
     CommandList destination(EQueueType::Graphics);
-    destination.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const bool recorded = compiled && graph.RecordAndMergeFrontendCommands(destination, parallel, {}, &allocator);
     suite.Check(recorded, test, graph.GetCompileError());
     suite.Check(first_identity && first_identity == second_identity, test,
@@ -1590,7 +1589,6 @@ void TestMergedTransientRollback(TestSuite& suite, MergedFailure failure) {
     const bool compiled = graph.Compile();
     suite.Check(compiled, test, graph.GetCompileError());
     CommandList destination(EQueueType::Graphics);
-    destination.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     int preserved = 0;
     destination.AddCallback([&] { ++preserved; });
     if (failure == MergedFailure::Commit) {

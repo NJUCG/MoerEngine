@@ -124,7 +124,7 @@ void RuntimeAssets::LoadTextures() {
             {},
             false,
             {},
-            {.enabled = true, .state_ownership = ERHIResourceStateOwnership::Compiled}
+            {.enabled = true}
         )) {
         throw std::runtime_error("Runtime asset graph: " + graph.GetCompileError());
     }

@@ -1474,7 +1474,7 @@ def validate_log(mode: str, text: str) -> None:
         _require(marker is not None and marker[0] == "PASS", "compiled: missing submission contract")
         fields = marker[1]
         _require(fields.get("queues") == "Graphics,Compute,Copy" and
-                 fields.get("noncompiled") == "rejected" and fields.get("inferred") == "rejected" and
+                 fields.get("empty_barrier") == "rejected" and
                  fields.get("native_rejected") == "0" and fields.get("callbacks") == "exactly_once" and
                  fields.get("recovery") == "accepted", "compiled: incomplete rejection contract")
         for name in ("CompiledSubrangeSubmission", "CompiledTonemapping", "CompiledBloom",

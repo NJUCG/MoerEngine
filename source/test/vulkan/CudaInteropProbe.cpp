@@ -53,7 +53,6 @@ void RoundTrip(EPixelFormat format, ETextureUsageFlags usage, bool cuda_write) {
         for (size_t i = 0; i != expected.size(); ++i)
             expected[i] = 0x3e800000u + uint32(i) + iteration;
         CommandList upload;
-        upload.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         upload.Barriers(std::array{
             BarrierCreateInfo::Transition(view, iteration ? sampled : undefined, transfer_write, aspect)
         });
@@ -100,7 +99,6 @@ void RoundTrip(EPixelFormat format, ETextureUsageFlags usage, bool cuda_write) {
 
         std::fill(actual.begin(), actual.end(), 0xdeadbeefu);
         CommandList readback;
-        readback.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         readback.Barriers(std::array{BarrierCreateInfo::Transition(view, sampled, transfer_read, aspect)});
         // Owning texture readbacks intentionally exclude depth formats. Keep the
         // destination alive until RHI Sync has retired the copy callback.

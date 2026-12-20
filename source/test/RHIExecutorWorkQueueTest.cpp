@@ -74,8 +74,6 @@ bool HasNoRejectedGenerationPayload(const CmdSubmit& _submit) {
            _submit.signal_rejection_keepalives.empty() &&
            !_submit.b_sync &&
            _submit.profiling_phase == ERHIProfilingPhase::Disabled &&
-           _submit.resource_state_ownership ==
-               ERHIResourceStateOwnership::BackendTracked &&
            _submit.translate_execution_class ==
                ERHITranslateExecutionClass::Parallel &&
            _submit.async_queue_scope == 0 && _submit.debug_label.empty();
@@ -745,9 +743,6 @@ bool CmdSubmitCallbackCaptureDestructorSeesCompleteReplacement() {
     CmdSubmit incoming = incoming_commands.FinishRecording();
     incoming.b_sync = true;
     incoming.SetProfilingPhase(ERHIProfilingPhase::Begin);
-    incoming.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
     incoming.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::SerialControl
     );
@@ -778,8 +773,6 @@ bool CmdSubmitCallbackCaptureDestructorSeesCompleteReplacement() {
         observed->signal_events.front().value == 29 &&
         observed->b_sync &&
         observed->ProfilingPhase() == ERHIProfilingPhase::Begin &&
-        observed->resource_state_ownership ==
-            ERHIResourceStateOwnership::Compiled &&
         observed->translate_execution_class ==
             ERHITranslateExecutionClass::SerialControl &&
         observed->async_queue_scope == 0xA5 &&
@@ -851,9 +844,6 @@ bool CommandListCallbackCaptureDestructorSeesCompleteReplacement() {
     incoming.EndTimestampQuery(query);
     const QueryFuture query_future = query.GetFuture();
     incoming.Signal(&incoming_signal, 31);
-    incoming.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
     incoming.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::SerialControl
     );
@@ -868,8 +858,6 @@ bool CommandListCallbackCaptureDestructorSeesCompleteReplacement() {
         observed->query_tokens.size() == 1 &&
         observed->signal_events.size() == 1 &&
         observed->signal_events.front().value == 31 &&
-        observed->resource_state_ownership ==
-            ERHIResourceStateOwnership::Compiled &&
         observed->translate_execution_class ==
             ERHITranslateExecutionClass::SerialControl;
     const bool destination_was_consumed = destination.IsEmpty();

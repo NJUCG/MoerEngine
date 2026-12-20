@@ -543,7 +543,6 @@ private:
     }
 
     void RecordTransfer(CommandList& commands, bool release) const {
-        commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         const auto sampled = BarrierState::Texture(
             ERHIPipelineStageFlags::PS_ALL_COMMANDS,
             // Export all preceding Vulkan writes, including writes made

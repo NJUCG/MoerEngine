@@ -56,7 +56,6 @@ void RenderScene::SubmitUpdate(
     }
 
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     setup_profiling(commands);
 
     if (update.HasMeshWork()) {

@@ -219,8 +219,6 @@ private:
         submit.signal_events.clear();
         submit.b_sync             = false;
         submit.profiling_phase    = ERHIProfilingPhase::Disabled;
-        submit.resource_state_ownership =
-            ERHIResourceStateOwnership::BackendTracked;
         submit.translate_execution_class =
             ERHITranslateExecutionClass::Parallel;
         submit.async_queue_scope = 0;

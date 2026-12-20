@@ -149,14 +149,6 @@ void Recorder::Transition(GpuTexture& texture, D3D12_RESOURCE_STATES state, uint
     }
 }
 void Recorder::Barrier(const BarrierCmd& cmd) {
-    for (const auto& b : cmd.ReadBuffers())
-        Transition(*reinterpret_cast<GpuBuffer*>(b.handle), BufferState(b.state, false));
-    for (const auto& b : cmd.WriteBuffers())
-        Transition(*reinterpret_cast<GpuBuffer*>(b.handle), BufferState(b.state, true));
-    for (const auto& b : cmd.ReadTextures())
-        Transition(*reinterpret_cast<GpuTexture*>(b.handle), TextureState(b.state, false), b.mip_level, b.mip_cnt, b.array_layer, b.array_cnt);
-    for (const auto& b : cmd.WriteTextures())
-        Transition(*reinterpret_cast<GpuTexture*>(b.handle), TextureState(b.state, true), b.mip_level, b.mip_cnt, b.array_layer, b.array_cnt);
     for (const auto& b : cmd.ExplicitBuffers())
         Transition(*reinterpret_cast<GpuBuffer*>(b.handle), AccessState(b.dst_state.access));
     for (const auto& b : cmd.ExplicitTextures())

@@ -393,7 +393,6 @@ RasterRenderer::PrepareFrame(const SharedPtr<EditorConfig> editor_config, const 
 RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) {
     assert(!IsRenderThreadInitialized() || IsCurrentlyRenderThread());
     MOER_PROFILE_SCOPE("Raster.RenderFrame");
-    cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
 
     RenderProfileFrameToken gpu_profile_frame{};
     if (render_profile_capture != nullptr) {
@@ -601,7 +600,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
 
         if (first_load) {
             first_load = false;
-            cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
 
             // 第一个 Raster Pass 执行前，先发布首次场景上传创建的 descriptor。
             const uint64 descriptor_source_order =
@@ -873,7 +871,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                         // it while still sharing the final native submit.
                         gpu_profiling.source_order_base = graph_source_order_base + 1;
                     }
-                    cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
                     const bool graph_recorded = graph.RecordAndMergeFrontendCommands(
                         cmd_list, parallel_recording_enabled, gpu_profiling, nullptr,
                         parallel_recording_enabled ? &recording_profile : nullptr
@@ -1172,7 +1169,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                     throw std::runtime_error("Raster pre-CUDA graph submission was rejected");
                 }
                 split_graph_profiling_frame = true;
-                cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
                 // The interop owner releases Sampled images to CUDA in
                 // GENERAL, waits for CUDA, then reacquires them as Sampled.
                 processing_image =
@@ -1412,7 +1408,6 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
     const auto record_frame_tail = [&]() {
         MOER_PROFILE_SCOPE("Raster.RecordFrameTail");
         if (ui_recording_claimed) {
-            cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
             UiFrameGraphPass::RecordCompiledDraw(
                 cmd_list,
                 frame_packet.ui_composition,

@@ -73,20 +73,6 @@ void ValidateBarrier(const BarrierCmd& barrier) {
             Unsupported("this graphics buffer barrier range");
         }
     };
-    for (const auto& item : barrier.ReadTextures()) {
-        validate_texture(item.handle, item.mip_level, item.mip_cnt,
-                         item.array_layer, item.array_cnt);
-    }
-    for (const auto& item : barrier.WriteTextures()) {
-        validate_texture(item.handle, item.mip_level, item.mip_cnt,
-                         item.array_layer, item.array_cnt);
-    }
-    for (const auto& item : barrier.ReadBuffers()) {
-        validate_buffer(item.handle, item.offset, item.byte_size);
-    }
-    for (const auto& item : barrier.WriteBuffers()) {
-        validate_buffer(item.handle, item.offset, item.byte_size);
-    }
     for (const auto& item : barrier.ExplicitTextures()) {
         if (item.queue_transfer.phase != EBarrierQueueTransferPhase::None) {
             Unsupported("an explicit graphics queue ownership transfer");

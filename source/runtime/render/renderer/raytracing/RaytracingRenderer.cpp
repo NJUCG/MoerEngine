@@ -520,7 +520,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
     assert(!IsRenderThreadInitialized() || IsCurrentlyRenderThread());
     assert(runtime_state);
     MOER_PROFILE_SCOPE("Raytracing.RenderFrame");
-    cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
 
     RenderProfileFrameToken gpu_profile_frame{};
     if (render_profile_capture != nullptr) {
@@ -841,7 +840,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
             }
         };
 
-        cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         if (state.first_load) {
             ScopedGpuMarker environment_marker(
                 cmd_list,
@@ -1253,7 +1251,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                         configure_recording_source,
                         state.render_graph_parallel_recording,
                         {},
-                        RenderGraph::ActiveRecordingOptions{.enabled = true, .state_ownership = ERHIResourceStateOwnership::Compiled},
+                        RenderGraph::ActiveRecordingOptions{.enabled = true},
                         gpu_profiling,
                         &state.recording_profile
                     )) {
@@ -1389,7 +1387,6 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         close_renderer_marker();
     }
 
-    cmd_list.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const TextureRef final_color = frame_packet.debug_input.show_final_texture ?
                                        state.rt_ctx->frame_rt.ldr_color :
                                        state.rt_ctx->frame_rt.debug_color;

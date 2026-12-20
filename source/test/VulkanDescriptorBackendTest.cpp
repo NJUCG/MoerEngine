@@ -137,7 +137,6 @@ void CheckIndexedTlasReadback() {
     const std::array<float3, 3> points{float3{-1, -1, 1}, float3{1, -1, 1}, float3{0, 1, 1}};
     const std::array<uint32, 3> faces{0, 1, 2};
     CommandList build;
-    build.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     build.CopyFrom(Bytes(points), vertices->GetView());
     build.CopyFrom(Bytes(faces), indices->GetView());
     build.Barriers({BarrierCreateInfo::Transition(vertices->GetView(), upload, input),
@@ -154,7 +153,6 @@ void CheckIndexedTlasReadback() {
     GpuScopeStream stream(GpuScopeStreamConfig{});
     auto frame = stream.BeginFrame(1);
     CommandList update;
-    update.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     update.SetGpuScopeRecorder(frame.CreateRecorder(device.GetQueueTopology().graphics, 0));
     update.UpdateRaytracingScene(scene);
     update.Barriers({BarrierCreateInfo::Transition(scene->GetTlas()->GetUnderlyingBuffer()->GetView(), built, trace)});

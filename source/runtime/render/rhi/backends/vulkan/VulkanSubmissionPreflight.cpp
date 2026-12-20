@@ -73,7 +73,7 @@ bool IsCopyCommand(Command::EType type) {
 bool IsParallelTranslateCandidate(const CmdSubmit& entry) {
     return IsNativeQueue(entry.queue) &&
            entry.translate_execution_class == ERHITranslateExecutionClass::Parallel &&
-           entry.HasExplicitResourceStateOwnership() && entry.async_queue_scope != 0;
+           entry.async_queue_scope != 0;
 }
 
 BatchPreflightResult RejectPreflight(

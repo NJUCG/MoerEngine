@@ -13,9 +13,6 @@ namespace Moer::Render {
 // commands retain their backend-private protocols; application dependencies
 // must already be compiled into the submission.
 bool VulkanCommandRecorder::SupportsCompiledCommands(const CmdSubmit& submit, EQueueType queue) {
-    if (!submit.cmds.empty() && submit.resource_state_ownership != ERHIResourceStateOwnership::Compiled) {
-        return false;
-    }
     for (const auto& command : submit.cmds) {
         if (!command) {
             return false;

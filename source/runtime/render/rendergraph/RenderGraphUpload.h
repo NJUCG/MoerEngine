@@ -10,7 +10,6 @@ namespace Moer::Render {
 // Upload owners provide the destination and its boundary contract. These
 // helpers compile that declaration; they do not inspect recorded commands.
 inline void RecordGraphicsUploadGraph(RenderGraph& graph, CommandList& commands) {
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     if (!graph.Compile() || !graph.RecordAndMergeFrontendCommands(commands, false)) {
         throw std::runtime_error("Resource upload graph: " + graph.GetCompileError());
     }
