@@ -18,14 +18,9 @@ public:
     struct PreparedCommand {
         SharedPtr<Ext::NRDInterface>         interface{};
         Ext::NRDInterface::PreparedFrameRef  frame{};
-        FenceRef                             submission_fence{};
-        uint64                               submission_value = 1;
-        FenceRef                             graph_submission_fence{};
 
         [[nodiscard]] bool IsValid() const {
-            return interface && frame && frame->IsValid() &&
-                   submission_fence && submission_value != 0 &&
-                   graph_submission_fence;
+            return interface && frame && frame->IsValid();
         }
     };
 
@@ -48,17 +43,6 @@ public:
         const PreparedCommand& command
     );
 
-    /**
-     * Waits only for native queue acceptance, not GPU completion. Both the
-     * NRD-owning source and the final frame tail must be accepted before
-     * renderer-side temporal history advances.
-     */
-    [[nodiscard]] static bool CommitAcceptedSubmission(
-        const PreparedCommand& command,
-        const FenceRef&        frame_fence,
-        uint64                 frame_value,
-        uint64                 graph_submission_value_count
-    );
 };
 
 #endif

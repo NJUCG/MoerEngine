@@ -643,7 +643,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
     }
 
     bool  skip_present                    = false;
-    bool  split_graph_profiling_frame     = false;
+    RenderGraph::GraphicsExecution graphics_execution{.profile_frame = true};
     bool  main_graph_recorded             = false;
     bool  tail_ui_recorded                = false;
     bool  lighting_temporal_history_valid = false;
@@ -658,15 +658,11 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
     std::optional<RaytracingFrameSetupPass::PreparedCommand> prepared_frame_setup{};
 #if WITH_NRD
     std::optional<NrdDenoisePass::PreparedCommand>           prepared_nrd{};
-    uint64                                                   nrd_graph_submission_value_count = 0;
 #endif
     TextureRef                                       selected_debug_texture{};
     bool                                             show_texture_requested = false;
     ShowTextureParams                                show_texture_params{};
-    FenceRef                                         graph_submission_fence{};
-    FenceRef                                         ui_graph_submission_fence{};
     ExportSubmissionTransaction                      export_submission{};
-    uint64                                           graph_submission_value_count = 0;
     UiFrameGraphPass::GraphPasses                    ui_graph_passes{};
 
     if (!main_presentation_current ||
@@ -1163,74 +1159,10 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                 // ineligible, so this prefix is only a defensive ordered
                 // submission for an unexpected caller-side command.
                 close_renderer_marker();
-                if (!cmd_list.IsEmpty()) {
-                    static_cast<void>(ensure_next_profile_source(
-                        cmd_list, graphics_profile_binding
-                    ));
-                    CmdSubmit prefix_submit = cmd_list.FinishRecording().DebugLabel(
-                        std::format("Raytracing Frame {}/Graph Prefix", frame_packet.frame_id),
-                        GpuMarkerPalette::Renderer()
-                    );
-                    prefix_submit.SetProfilingPhase(
-                        split_graph_profiling_frame ? ERHIProfilingPhase::Continue : ERHIProfilingPhase::Begin
-                    );
-                    split_graph_profiling_frame = true;
-                    RHIExecutor::Get().Submit(
-                        std::move(prefix_submit), ERHIExecSubmitFlags::None
-                    );
-                }
-
-                const uint64 graph_source_order_base =
-                    next_profile_source_order;
-                next_profile_source_order =
-                    graph_source_order_base +
-                    static_cast<uint64>(
-                        graph.GetCompiledPlan().execution_order.size()
-                    );
-                bool       graph_recording_profiling_started = split_graph_profiling_frame;
-                graph_submission_fence    = device.CreateFence();
-                ui_graph_submission_fence = device.CreateFence();
-                const auto configure_recording_source = [&](std::span<const RenderGraph::ExecutedPassInfo> recorded_passes,
-                                                            RHIRecordingSource& source) {
-                    source.submit_metadata.debug_label =
-                        recorded_passes.size() == 1 ?
-                            std::format("Raytracing Frame {}/{}", frame_packet.frame_id, recorded_passes.front().name) :
-                            std::format("Raytracing Frame {}/{} .. {} ({} passes)", frame_packet.frame_id,
-                                recorded_passes.front().name, recorded_passes.back().name, recorded_passes.size());
-                    source.submit_metadata.debug_label_color = GpuMarkerPalette::Pass();
-                    source.submit_metadata.profiling_phase   = graph_recording_profiling_started ?
-                                                                          ERHIProfilingPhase::Continue :
-                                                                          ERHIProfilingPhase::Begin;
-                    graph_recording_profiling_started        = true;
-                    source.submit_metadata.signal_fences.emplace_back(
-                        RHIRecordingFencePoint{
-                            .fence = graph_submission_fence,
-                            .value = ++graph_submission_value_count,
-                        }
-                    );
-                    if (std::any_of(recorded_passes.begin(), recorded_passes.end(), [&](const auto& pass) {
-                            return pass.handle == ui_graph_passes.draw;
-                        })) {
-                        source.submit_metadata.signal_fences.emplace_back(
-                            RHIRecordingFencePoint{
-                                .fence = ui_graph_submission_fence,
-                                .value = 1,
-                            }
-                        );
-                    }
-#if WITH_NRD
-                    if (nrd_active_this_frame && prepared_nrd) {
-                        source.submit_metadata.signal_fences.emplace_back(
-                            RHIRecordingFencePoint{
-                                .fence =
-                                    prepared_nrd->graph_submission_fence,
-                                .value =
-                                    ++nrd_graph_submission_value_count,
-                            }
-                        );
-                    }
-#endif
-                };
+                // The frame prefix and tail belong to the same graphics stream as the graph.
+                static_cast<void>(ensure_next_profile_source(cmd_list, graphics_profile_binding));
+                const uint64 graph_source_order_base = next_profile_source_order;
+                next_profile_source_order += graph.GetCompiledPlan().execution_order.size();
                 RenderGraph::GpuProfilingOptions gpu_profiling{};
                 if (gpu_profile_frame.Valid()) {
                     gpu_profiling.try_bind_source =
@@ -1247,40 +1179,17 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                     gpu_profiling.source_order_base =
                         graph_source_order_base;
                 }
-                if (graph.ExecuteFrontendRecordingPlan(
-                        configure_recording_source,
-                        state.render_graph_parallel_recording,
-                        {},
-                        RenderGraph::ActiveRecordingOptions{.enabled = true},
-                        gpu_profiling,
-                        &state.recording_profile
+                if (!graph.ExecuteGraphicsPlan(
+                        cmd_list, graphics_execution, state.render_graph_parallel_recording, gpu_profiling,
+                        state.render_graph_parallel_recording ? &state.recording_profile : nullptr
                     )) {
-                    split_graph_profiling_frame = graph_recording_profiling_started;
-                    // The compiled graph always contains setup, lighting, TAA, tone mapping and UI.
-                    main_graph_recorded = true;
-                } else {
-                    if (gpu_profile_frame.Valid() &&
-                        (cmd_list.HasGpuScopeRecorder() ||
-                         cmd_list
-                             .IsLegacyGpuProfilingSuppressedForGeneration())) {
-                        // A failed caller-owned graph source must never leak
-                        // into the unrelated UI/present tail generation.
-                        CmdSubmit rejected_graph_generation =
-                            cmd_list.FinishRecording();
-                        static_cast<void>(rejected_graph_generation);
-                    }
-                    // ExecuteFrontendRecordingPlan joins every producer and fails the
-                    // graph-wide commit gate. Sync only joins the resulting
-                    // rejection cleanup and the already accepted Prefix; it is
-                    // not used as a resource-state substitute.
-                    RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
+                    // Discard the caller-owned prefix too. No part of this graph was published.
+                    static_cast<void>(cmd_list.FinishRecording());
                     throw std::runtime_error("Raytracing compiled recording failed: " + graph.GetCompileError());
-
                 }
+                main_graph_recorded = true;
             }
         }
-        // Begin a fresh command list for the export or final tail.
-        static_cast<void>(ensure_next_profile_source(cmd_list, graphics_profile_binding));
         feedback.configured_local_light_sample_mode    = local_light_sampling.configured_mode;
         feedback.effective_local_light_sample_mode     = local_light_sampling.effective_mode;
         feedback.adaptive_local_light_fallback_applied = local_light_sampling.adaptive_fallback_applied;
@@ -1299,20 +1208,15 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                     marker_mode_for(cmd_list)
                 );
             }
-            const bool modern_export_profiling =
-                cmd_list.HasGpuScopeRecorder() ||
-                cmd_list
-                    .IsLegacyGpuProfilingSuppressedForGeneration();
+            // The export reads this graph's output before the final presentation tail.
             export_submission.Reset(device.CreateFence());
             CmdSubmit export_submit =
-                cmd_list.FinishRecording()
+                graphics_execution.FinishRecording(cmd_list)
                     .DebugLabel(
                         std::format("Raytracing Export Frame {}", frame_packet.frame_id),
                         GpuMarkerPalette::Frame()
-                    );
-            if (!modern_export_profiling) {
-                export_submit.TickProfiling();
-            }
+                    )
+                    .SetProfilingPhase(ERHIProfilingPhase::Begin);
             export_submission.AttachSignal(export_submit);
             RHIExecutor::Get().Submit(
                 std::move(export_submit),
@@ -1463,23 +1367,14 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
     frame_tail_marker->Close();
     time++;
     CmdSubmit frame_submit =
-        cmd_list.FinishRecording()
+        graphics_execution.FinishRecording(cmd_list)
             .DebugLabel(std::format("Raytracing Frame {}", frame_packet.frame_id), GpuMarkerPalette::Frame())
             .Signal(timeline, time);
     if (export_submission.IsActive()) {
-        // The final UI/present tail belongs to the same frame transaction as
-        // the separately submitted export prefix. A rejected prefix must not
-        // publish or present an otherwise accepted stale tail.
         export_submission.AttachDependentWait(frame_submit);
-    }
-    if (split_graph_profiling_frame) {
         frame_submit.SetProfilingPhase(ERHIProfilingPhase::End);
-    } else {
-        // The final tail remains the profiling Complete boundary for
-        // and boundary frames. Modern per-scope queries coexist with this
-        // submit-level phase; omitting it would freeze GetProfilerEntry().
-        frame_submit.TickProfiling();
     }
+
     std::optional<RHIPresentRequest> present_request{};
     if (!skip_present) {
         const auto output_view = state.output->GetView();
@@ -1532,52 +1427,19 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         );
         static_cast<void>(render_profile_capture->DrainReadyFrames());
     }
-    // Accepted renderer state follows native queue publication, not CPU
-    // recording completion. The final tail proves the ordered suffix was
-    // accepted; the export and per-source graph fences prevent an accepted
-    // tail from hiding a rejected separately submitted source.
+    // A normal frame has a single acceptance point. On export the main graph
+    // (including UI) was already submitted before readback and owns its own receipt.
     const EExportSubmissionOutcome tail_submission_outcome =
         ExportSubmissionTransaction::ResolveReceiptOutcome(
             timeline.Get(),
             time
         );
-    bool frame_native_accepted =
-        tail_submission_outcome ==
-        EExportSubmissionOutcome::Accepted;
-    bool independent_submission_source_failed =
-        state.render_graph_recording_failure_latched;
-    frame_native_accepted =
-        export_submission.FoldAcceptance(frame_native_accepted);
-    if (export_submission.ReadbackOutcome() ==
-        EExportSubmissionOutcome::Failed) {
-        independent_submission_source_failed = true;
-        frame_native_accepted                 = false;
-    }
-    if (graph_submission_fence) {
-        for (uint64 value = 1; value <= graph_submission_value_count; ++value) {
-            const bool source_accepted =
-                graph_submission_fence->WaitSubmitted(value);
-            independent_submission_source_failed =
-                independent_submission_source_failed ||
-                !source_accepted;
-            frame_native_accepted =
-                source_accepted && frame_native_accepted;
-        }
-    }
-
-    bool ui_source_accepted = false;
-    if (main_graph_recorded && ui_graph_submission_fence) {
-        ui_source_accepted =
-            ui_graph_submission_fence->WaitSubmitted(1);
-        independent_submission_source_failed =
-            independent_submission_source_failed ||
-            !ui_source_accepted;
-    } else if (tail_ui_recorded) {
-        // The independent UI graph lives in the final tail itself.
-        ui_source_accepted =
-            tail_submission_outcome ==
-            EExportSubmissionOutcome::Accepted;
-    }
+    const bool tail_accepted = tail_submission_outcome == EExportSubmissionOutcome::Accepted;
+    const bool graph_accepted = export_submission.IsActive() ? export_submission.SourceAccepted() : tail_accepted;
+    bool independent_submission_source_failed = state.render_graph_recording_failure_latched ||
+        export_submission.ReadbackOutcome() == EExportSubmissionOutcome::Failed;
+    bool frame_native_accepted = graph_accepted && tail_accepted && !independent_submission_source_failed;
+    const bool ui_source_accepted = main_graph_recorded ? graph_accepted : tail_ui_recorded && tail_accepted;
     bool ui_recording_committed = false;
     if (prepared_ui->GetRecordingState() ==
         UiFrameGraphPass::ERecordingState::Recorded) {
@@ -1606,13 +1468,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         const bool upstream_sources_accepted =
             frame_native_accepted;
         const bool nrd_submission_accepted =
-            upstream_sources_accepted &&
-            NrdDenoisePass::CommitAcceptedSubmission(
-                *prepared_nrd,
-                timeline,
-                time,
-                nrd_graph_submission_value_count
-            );
+            upstream_sources_accepted && prepared_nrd->interface->CommitFrame(prepared_nrd->frame);
         if (upstream_sources_accepted &&
             !nrd_submission_accepted) {
             independent_submission_source_failed = true;
@@ -1622,15 +1478,12 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         if (nrd_submission_accepted) {
             ++state.nrd_time;
         } else {
-            // NRD NewFrame/Denoise may already have translated before a later
-            // graph source or the final tail was rejected. Renderer temporal
-            // state must not pretend that partial frame was accepted; force
-            // the next accepted frame to CLEAR_AND_RESTART.
+            // The SDK may already have recorded the frame before a submission rejection.
             prepared_nrd->interface->ResetAcceptedHistory();
             state.nrd_time                = 0;
             if (upstream_sources_accepted) {
                 LOG_CRITICAL(
-                    "[NRD] Native submission rejected the NRD source or the "
+                    "[NRD] The "
                     "immutable temporal snapshot could not commit. Resetting "
                     "NRD history; the independent frame failure will latch "
                     "managed RT recording."

@@ -130,14 +130,8 @@ bool RaytracingRenderer::DumpTextureToFile(
         return false;
     }
 
-    const bool modern_profiling =
-        command_list.HasGpuScopeRecorder() ||
-        command_list.IsLegacyGpuProfilingSuppressedForGeneration();
     export_submission.BeginReadback(device.CreateFence());
-    CmdSubmit readback_submit = command_list.FinishRecording();
-    if (!modern_profiling) {
-        readback_submit.TickProfiling();
-    }
+    CmdSubmit readback_submit = command_list.FinishRecording().SetProfilingPhase(ERHIProfilingPhase::Continue);
     export_submission.AttachReadbackSignal(readback_submit);
     RHIExecutor::Get().Submit(
         std::move(readback_submit),
