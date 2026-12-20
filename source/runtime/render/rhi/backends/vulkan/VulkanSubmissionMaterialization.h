@@ -11,14 +11,6 @@
 // integration tests without exposing a test operation on the runtime executor.
 namespace Moer::Render::VulkanSubmissionDetail {
 
-inline bool SubmitHasSideEffects(const CmdSubmit& submit) {
-    return submit.lifetime || !submit.callbacks.empty() || !submit.success_callbacks.empty() ||
-           !submit.gpu_completion_tokens.empty() ||
-           !submit.query_tokens.empty() ||
-           !submit.wait_events.empty() || !submit.signal_events.empty() || submit.b_sync ||
-           submit.b_tick_profiling || submit.b_delete_resources;
-}
-
 inline void InvokeSourceCallbacksNoexcept(
     Array<std::function<void()>>& callbacks,
     std::string_view              context

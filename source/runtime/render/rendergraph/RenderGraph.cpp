@@ -34,21 +34,8 @@ template<typename BoundaryState>
 RenderGraph::RenderGraph(std::string_view graph_name) :
     RenderGraph(graph_name, QueueTopology::SingleQueue()) {}
 
-RenderGraph::QueueTopology RenderGraph::QueueTopology::FromRHI() {
-    const RHIQueueTopology topology = RenderDevice::Get().GetQueueTopology();
-    auto convert = [](QueueRole role, const RHIQueueBinding& binding) {
-        return QueueBinding{
-            .role            = role,
-            .native_queue_id = binding.native_queue_id,
-            .family_id       = binding.family_id,
-            .available       = binding.available,
-        };
-    };
-    return QueueTopology{
-        .graphics = convert(QueueRole::Graphics, topology.graphics),
-        .compute  = convert(QueueRole::Compute, topology.compute),
-        .copy     = convert(QueueRole::Copy, topology.copy),
-    };
+RenderGraph::QueueTopology RenderGraph::DeviceQueueTopology() {
+    return RenderDevice::Get().GetQueueTopology();
 }
 
 RenderGraph::RenderGraph(std::string_view graph_name, QueueTopology topology) :

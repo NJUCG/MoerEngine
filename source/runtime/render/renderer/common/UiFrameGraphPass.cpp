@@ -530,7 +530,7 @@ bool UiFrameGraphPass::ProcessCompiled(
     CommandList& commands, UiCombinePass& combine_pass, const PreparedFrameRef& frame,
     const TextureRef& scene_color, const TextureRef& main_output
 ) {
-    RenderGraph graph("UI.Frame", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("UI.Frame", RenderGraph::DeviceQueueTopology());
     const auto color = ImportUiGraphTexture(graph, "SceneColor", scene_color);
     graph.SetInitialState(color, RenderGraph::TextureAccessType::Sampled, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
     graph.Export(color, RenderGraph::TextureAccessType::Sampled, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
@@ -552,7 +552,7 @@ void UiFrameGraphPass::RecordCompiledDraw(
     const TextureRef&             main_output,
     EUiDrawExecutionThread        execution_thread
 ) {
-    RenderGraph       graph("UI.FrameTail", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph       graph("UI.FrameTail", RenderGraph::DeviceQueueTopology());
     Array<TextureRef> targets;
     if (!CollectValidatedPresentationTargets(composition, draw_frame, main_output, targets)) {
         throw std::runtime_error("invalid UI presentation targets");

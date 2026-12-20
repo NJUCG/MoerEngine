@@ -51,12 +51,12 @@ bool RenderGraphLowering::Lowerer::ValidateExecutionAndQueuePlan() {
          ++batch_index) {
         const auto& batch = compiled.queue_batches[batch_index];
         if (batch.id != batch_index || !batch.queue.available ||
-            !SupportedQueue(batch.queue.role)) {
+            !SupportedQueue(batch.queue.queue)) {
             return Fail(
                 "queue batch has an unsupported role or unstable identifier"
             );
         }
-        if (batch.queue != graph.queue_topology.Resolve(batch.queue.role)) {
+        if (batch.queue != graph.queue_topology.Resolve(batch.queue.queue)) {
             return Fail("queue batch binding disagrees with the graph topology");
         }
         if (batch.passes.empty()) {
@@ -70,7 +70,7 @@ bool RenderGraphLowering::Lowerer::ValidateExecutionAndQueuePlan() {
                 return Fail("GPU pass belongs to more than one queue batch");
             }
             pass_queue_batch[pass.pass_id] = batch_index;
-            if (graph.passes[pass.pass_id].domain.queue != batch.queue.role) {
+            if (graph.passes[pass.pass_id].domain.queue != batch.queue.queue) {
                 return Fail("GPU pass '" + graph.passes[pass.pass_id].name +
                             "' disagrees with its queue batch role");
             }
@@ -113,8 +113,8 @@ bool RenderGraphLowering::Lowerer::ValidateExecutionAndQueuePlan() {
             sync.wait_batch >= compiled.queue_batches.size() ||
             !graph.IsValidPass(sync.signal_pass) ||
             !graph.IsValidPass(sync.wait_pass) ||
-            !SupportedQueue(sync.signal_queue.role) ||
-            !SupportedQueue(sync.wait_queue.role)) {
+            !SupportedQueue(sync.signal_queue.queue) ||
+            !SupportedQueue(sync.wait_queue.queue)) {
             return Fail("queue synchronization record is malformed");
         }
         const bool duplicate_pair = std::any_of(
@@ -307,7 +307,7 @@ bool RenderGraphLowering::Lowerer::ValidateResourcesAndBoundaries() {
             return false;
         }
         if (initial && RenderGraph::IsUndefined(state.state)) {
-            if (state.queue != RenderGraph::QueueRole::None ||
+            if (state.queue != RenderGraph::QueueRole::Ignore ||
                 state.boundary_access != AccessMode::None) {
                 error = "Undefined import boundary must use queue None and access None on resource '" +
                         resource.name + "'";

@@ -757,7 +757,7 @@ bool RenderGraphLowering::Lowerer::ConvertAndPlaceBarriers() {
                 }
                 const auto& source_binding =
                     compiled.queue_batches[source_batch].queue;
-                if (source_binding.role != source.domain.queue) {
+                if (source_binding.queue != source.domain.queue) {
                     return Fail(
                         "ownership source domain disagrees with its queue batch"
                     );

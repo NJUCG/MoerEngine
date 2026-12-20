@@ -206,13 +206,13 @@ void TestRecordPassMaterializesExplicitBeforeBodyAfter(TestSuite& suite, bool me
     graph.SetInitialState(
         data,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     graph.SetInitialState(
         color,
         RenderGraph::TextureBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     graph.AddRecordPass(
@@ -268,7 +268,7 @@ void TestRecordPassMaterializesExplicitBeforeBodyAfter(TestSuite& suite, bool me
                     test_name, "one completed recording source must be published");
         if (published.size() != 1) { return; }
     }
-    CmdSubmit submit = merge ? merged.Submit() : published.front().command_list->Submit();
+    CmdSubmit submit = merge ? merged.FinishRecording() : published.front().command_list->FinishRecording();
     std::erase_if(submit.cmds, [](const auto& command) {
         return command->Type() == Command::EType::ResourceAccessScope;
     });
@@ -395,13 +395,13 @@ void TestReadOnlyBoundariesNeedNoCommands(TestSuite& suite, bool merge, bool par
         "barrier-free resources must survive graph destruction");
     std::vector<CmdSubmit> submits;
     if (merge) {
-        submits.emplace_back(merged.Submit());
+        submits.emplace_back(merged.FinishRecording());
     } else {
         suite.Check(published.size() == 1, test_name, "serial read passes must share one published stream");
         for (auto& source : published) {
             suite.Check(source.completion.Status() == ERHIRecordingStatus::Succeeded,
                 test_name, "read source must complete");
-            submits.emplace_back(source.command_list->Submit());
+            submits.emplace_back(source.command_list->FinishRecording());
         }
     }
     published.clear();
@@ -443,7 +443,7 @@ void TestSameStateWriteBoundaryNeedsBarrier(TestSuite& suite, bool write_pass) {
     const bool recorded = graph.Compile() && graph.RecordAndMergeFrontendCommands(commands, false);
     suite.Check(recorded, test_name, graph.GetCompileError());
     if (!recorded) { return; }
-    auto submit = commands.Submit();
+    auto submit = commands.FinishRecording();
     size_t count = 0;
     for (const auto& command : submit.cmds) {
         if (const auto* barrier = AsBarrier(command)) {
@@ -522,8 +522,8 @@ void TestPartialPhysicalRangesMaterialize(TestSuite& suite) {
     const RenderGraph::BufferRange bytes{.offset = 16, .size = 32};
     const RenderGraph::TextureRange slice{.aspects = RenderGraph::TextureAspect::Depth,
         .mip_first = 1, .mip_count = 1, .layer_first = 1, .layer_count = 1};
-    graph.SetInitialState(data, RenderGraph::BufferBoundary::Undefined, RenderGraph::QueueRole::None, RenderGraph::AccessMode::None, bytes);
-    graph.SetInitialState(depth, RenderGraph::TextureBoundary::Undefined, RenderGraph::QueueRole::None, RenderGraph::AccessMode::None, slice);
+    graph.SetInitialState(data, RenderGraph::BufferBoundary::Undefined, RenderGraph::QueueRole::Ignore, RenderGraph::AccessMode::None, bytes);
+    graph.SetInitialState(depth, RenderGraph::TextureBoundary::Undefined, RenderGraph::QueueRole::Ignore, RenderGraph::AccessMode::None, slice);
     graph.AddRecordPass(
         "WriteSlice",
         [=](RenderGraph::PassBuilder& pass) {
@@ -541,7 +541,7 @@ void TestPartialPhysicalRangesMaterialize(TestSuite& suite) {
     commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     suite.Check(graph.Compile() && graph.RecordAndMergeFrontendCommands(commands, false),
                 test_name, graph.GetCompileError());
-    auto submit = commands.Submit();
+    auto submit = commands.FinishRecording();
     size_t buffer_barriers = 0, texture_barriers = 0;
     for (const auto& command : submit.cmds) {
         const auto* barrier = AsBarrier(command);
@@ -656,7 +656,7 @@ void TestUnsupportedInputsFailBeforeCallbacksOrPublish(TestSuite& suite) {
         graph.SetInitialState(
             data,
             RenderGraph::BufferBoundary::Undefined,
-            RenderGraph::QueueRole::None,
+            RenderGraph::QueueRole::Ignore,
             RenderGraph::AccessMode::None
         );
         int record_calls    = 0;
@@ -703,7 +703,7 @@ void TestUnsupportedInputsFailBeforeCallbacksOrPublish(TestSuite& suite) {
         graph.SetInitialState(
             data,
             RenderGraph::BufferBoundary::Undefined,
-            RenderGraph::QueueRole::None,
+            RenderGraph::QueueRole::Ignore,
             RenderGraph::AccessMode::None
         );
         int record_calls    = 0;
@@ -773,7 +773,7 @@ void TestRecordingSourceSetupCannotCompleteProducerGate(TestSuite& suite) {
             graph.SetInitialState(
                 data,
                 RenderGraph::BufferBoundary::Undefined,
-                RenderGraph::QueueRole::None,
+                RenderGraph::QueueRole::Ignore,
                 RenderGraph::AccessMode::None
             );
             int record_calls    = 0;
@@ -860,7 +860,7 @@ void TestManagedRecordCallbackCannotSealOrDowngrade(
             graph.SetInitialState(
                 data,
                 RenderGraph::BufferBoundary::Undefined,
-                RenderGraph::QueueRole::None,
+                RenderGraph::QueueRole::Ignore,
                 RenderGraph::AccessMode::None
             );
             int record_calls  = 0;
@@ -874,7 +874,7 @@ void TestManagedRecordCallbackCannotSealOrDowngrade(
                 [&](CommandList& commands) {
                     ++record_calls;
                     if (seal) {
-                        [[maybe_unused]] CmdSubmit discarded = commands.Submit();
+                        [[maybe_unused]] CmdSubmit discarded = commands.FinishRecording();
                     } else {
                         commands.SetResourceStateOwnership(
                             ERHIResourceStateOwnership::BackendTracked
@@ -956,7 +956,7 @@ void TestTokenOnlyCompiledPassPreservesOwnership(TestSuite& suite) {
                 test_name, "producer completion did not reflect ownership validation"
             );
             if (!downgrade) {
-                const auto submit = published.front().command_list->Submit();
+                const auto submit = published.front().command_list->FinishRecording();
                 suite.Check(submit.resource_state_ownership == ERHIResourceStateOwnership::Compiled,
                             test_name, "token-only submit lost compiled ownership");
             }
@@ -988,7 +988,7 @@ void TestManagedRecordCallbackCannotMoveCommandList(TestSuite& suite) {
             graph.SetInitialState(
                 data,
                 RenderGraph::BufferBoundary::Undefined,
-                RenderGraph::QueueRole::None,
+                RenderGraph::QueueRole::Ignore,
                 RenderGraph::AccessMode::None
             );
             int record_calls  = 0;
@@ -1066,7 +1066,7 @@ void TestRecordProducerRejectsBlockingSync(TestSuite& suite) {
         graph.SetInitialState(
             data,
             RenderGraph::BufferBoundary::Undefined,
-            RenderGraph::QueueRole::None,
+            RenderGraph::QueueRole::Ignore,
             RenderGraph::AccessMode::None
         );
         int record_calls  = 0;
@@ -1126,7 +1126,7 @@ void TestRecordingPublisherRejectsBlockingSync(TestSuite& suite) {
     graph.SetInitialState(
         data,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     int record_calls  = 0;
@@ -1185,7 +1185,7 @@ void TestRecordingConfigurationRejectsBlockingSync(TestSuite& suite) {
     graph.SetInitialState(
         data,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     int configure_calls = 0;
@@ -1253,7 +1253,7 @@ void TestRecordingPublisherCannotMutatePendingSource(TestSuite& suite) {
         graph.SetInitialState(
             data,
             RenderGraph::BufferBoundary::Undefined,
-            RenderGraph::QueueRole::None,
+            RenderGraph::QueueRole::Ignore,
             RenderGraph::AccessMode::None
         );
         int record_calls  = 0;
@@ -1286,7 +1286,7 @@ void TestRecordingPublisherCannotMutatePendingSource(TestSuite& suite) {
                 switch (mutation) {
                     case 0: {
                         [[maybe_unused]] CmdSubmit discarded =
-                            source.command_list->Submit();
+                            source.command_list->FinishRecording();
                         break;
                     }
                     case 1:
@@ -1331,7 +1331,7 @@ void TestActiveRecordingGroupsCommitAtomically(TestSuite& suite, bool split_stre
     graph.SetInitialState(
         data,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     int first_record_calls  = 0;
@@ -1488,7 +1488,7 @@ void TestActiveRecordingLifetimeOutlivesUserCallbacks(TestSuite& suite, bool mer
         graph.SetInitialState(
             data,
             RenderGraph::BufferBoundary::Undefined,
-            RenderGraph::QueueRole::None,
+            RenderGraph::QueueRole::Ignore,
             RenderGraph::AccessMode::None
         );
         graph.AddRecordPass(
@@ -1559,7 +1559,7 @@ void TestActiveRecordingLifetimeOutlivesUserCallbacks(TestSuite& suite, bool mer
     if (published.size() != 1) {
         return;
     }
-    CmdSubmit submit = published.front().command_list->Submit();
+    CmdSubmit submit = published.front().command_list->FinishRecording();
     submit.cmds.clear();
     submit.cached_args.clear();
     for (auto& callback : submit.callbacks) {
@@ -1628,7 +1628,7 @@ void TestCompiledChildGraphPreservesParentLeaseAndScope(TestSuite& suite) {
     if (!success || published.size() != 1) {
         return;
     }
-    auto submission = published.front().command_list->Submit();
+    auto submission = published.front().command_list->FinishRecording();
     std::erase_if(submission.cmds, [](const auto& command) {
         return command->Type() == Command::EType::ResourceAccessScope;
     });

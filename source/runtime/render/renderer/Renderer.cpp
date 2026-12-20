@@ -158,7 +158,7 @@ void Renderer::ReleaseResources() {
     cmd_list.UpdateBindlessArray(bindless_array);
     RHIExecutor::Get().Submit(
         EQueueType::Graphics,
-        cmd_list.Submit().DeleteResources(),
+        cmd_list.FinishRecording(),
         ERHIExecSubmitFlags::FlushGPU
     );
     // Failure must stop teardown: GPU idle alone does not guarantee that CPU

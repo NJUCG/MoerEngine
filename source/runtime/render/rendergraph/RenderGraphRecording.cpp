@@ -416,7 +416,7 @@ private:
                         gpu_profiling,
                         graph.MakeExecutedPassInfo(first_unit.pass),
                         *command_list,
-                        RenderGraphDetail::ToRHIQueueBinding(first_unit.target_queue),
+                        first_unit.target_queue,
                         gpu_profiling.source_order_base + static_cast<uint64>(first_unit.source_index)
                     );
                     if (bind_outcome == GpuProfileBindOutcome::Failed) { return false; }

@@ -115,7 +115,7 @@ void OcclusionPayloadAndBatchResolutionAreTyped() {
     CommandList single_list(EQueueType::Graphics);
     QueryToken  single = single_list.BeginOcclusionQuery("SingleOcclusion");
     single_list.EndOcclusionQuery(single);
-    CmdSubmit single_submit = single_list.Submit();
+    CmdSubmit single_submit = single_list.FinishRecording();
 
     Expect(
         !QueryBackendAccess::ResolveTimestamp(single, TestTimestampResult()),
@@ -152,7 +152,7 @@ void OcclusionPayloadAndBatchResolutionAreTyped() {
     QueryToken visibility =
         visibility_list.BeginOcclusionQuery("VisibilityOnlyOcclusion");
     visibility_list.EndOcclusionQuery(visibility);
-    CmdSubmit visibility_submit = visibility_list.Submit();
+    CmdSubmit visibility_submit = visibility_list.FinishRecording();
     Expect(
         QueryBackendAccess::ResolveOcclusion(
             visibility, TestVisibilityOnlyOcclusionResult(true)
@@ -173,7 +173,7 @@ void OcclusionPayloadAndBatchResolutionAreTyped() {
     QueryToken timestamp =
         timestamp_list.BeginTimestampQuery("WrongKindTimestamp");
     timestamp_list.EndTimestampQuery(timestamp);
-    CmdSubmit timestamp_submit = timestamp_list.Submit();
+    CmdSubmit timestamp_submit = timestamp_list.FinishRecording();
     Expect(
         !QueryBackendAccess::ResolveOcclusion(
             timestamp, TestOcclusionResult()
@@ -195,7 +195,7 @@ void OcclusionPayloadAndBatchResolutionAreTyped() {
     QueryToken batch_second =
         batch_list.BeginOcclusionQuery("BatchOcclusionSecond");
     batch_list.EndOcclusionQuery(batch_second);
-    CmdSubmit batch_submit = batch_list.Submit();
+    CmdSubmit batch_submit = batch_list.FinishRecording();
 
     std::atomic<int> batch_callback_count{0};
     std::atomic_bool first_observed_second_ready{false};
@@ -247,7 +247,7 @@ void OcclusionQueueCapabilityAndCommandOpsAreExplicit() {
     CommandList graphics(EQueueType::Graphics);
     QueryToken token = graphics.BeginOcclusionQuery("GraphicsOcclusion");
     graphics.EndOcclusionQuery(token);
-    CmdSubmit graphics_submit = graphics.Submit();
+    CmdSubmit graphics_submit = graphics.FinishRecording();
 
     Expect(
         graphics_submit.cmds.size() == 2 &&
@@ -341,7 +341,7 @@ void MixedQueryNestingIsStrictAndOcclusionIsNotRecursive() {
         "closed mixed query stack still reported an open query"
     );
 
-    CmdSubmit mixed_submit = mixed.Submit();
+    CmdSubmit mixed_submit = mixed.FinishRecording();
     Expect(
         mixed_submit.cmds.size() == 6 &&
             QueryAt(mixed_submit, 0).Op() ==
@@ -369,7 +369,7 @@ void MixedQueryNestingIsStrictAndOcclusionIsNotRecursive() {
         "a different CommandList accepted an occlusion token"
     );
     owner.EndOcclusionQuery(owned);
-    CmdSubmit owner_submit = owner.Submit();
+    CmdSubmit owner_submit = owner.FinishRecording();
 
     QueryBackendAccess::ResolveErrorIfPending(
         outer_timestamp, "mixed contract cleanup"
@@ -389,7 +389,7 @@ void FutureIsThreadSafeOneShotAndContainsCallbackExceptions() {
     CommandList list(EQueueType::Graphics);
     QueryToken  token = list.BeginTimestampQuery("ConcurrentTimestamp");
     list.EndTimestampQuery(token);
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
 
     QueryFuture future = token.GetFuture();
     Expect(future.Valid(), "recorded query returned an invalid future");
@@ -506,7 +506,7 @@ void ReadyAndErrorResolutionRaceHasOneWinner() {
         CommandList list(EQueueType::Graphics);
         QueryToken  token = list.BeginTimestampQuery("ResolveRace");
         list.EndTimestampQuery(token);
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
 
         std::atomic<int>  callback_count{0};
         std::atomic<bool> start{false};
@@ -562,7 +562,7 @@ void ReadyBatchPublishesEveryPeerBeforeNotification() {
     list.EndTimestampQuery(first);
     QueryToken second = list.BeginTimestampQuery("ReadyBatchSecond");
     list.EndTimestampQuery(second);
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
 
     const QueryFuture second_future = second.GetFuture();
     std::atomic<int>  callback_count{0};
@@ -633,7 +633,7 @@ void BulkErrorPathsPublishEveryPeerBeforeNotification() {
             }
         });
 
-        [[maybe_unused]] CmdSubmit abandoned = list.Submit();
+        [[maybe_unused]] CmdSubmit abandoned = list.FinishRecording();
     }
     Expect(
         submit_first_observed_second_error.load(std::memory_order_acquire),
@@ -708,7 +708,7 @@ void LosingBatchCannotStealNotificationOwnership() {
     CommandList list(EQueueType::Graphics);
     QueryToken  token = list.BeginTimestampQuery("PublishTicketOwner");
     list.EndTimestampQuery(token);
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
 
     std::atomic<int> callback_count{0};
     std::atomic_bool callback_observed_ready{false};
@@ -740,7 +740,7 @@ void LosingBatchCannotStealNotificationOwnership() {
     QueryToken  stored_ticket_token =
         stored_ticket_list.BeginTimestampQuery("StoredPublishTicketOwner");
     stored_ticket_list.EndTimestampQuery(stored_ticket_token);
-    CmdSubmit stored_ticket_submit = stored_ticket_list.Submit();
+    CmdSubmit stored_ticket_submit = stored_ticket_list.FinishRecording();
 
     std::atomic<int> stored_ticket_callback_count{0};
     stored_ticket_token.Then([&](const QueryResult& _result) {
@@ -848,7 +848,7 @@ void CallbacksMayReleaseTheirLastQueryHandles() {
     CommandList terminal_list(EQueueType::Graphics);
     QueryToken  terminal_token = terminal_list.BeginTimestampQuery("SynchronousSelfRelease");
     terminal_list.EndTimestampQuery(terminal_token);
-    CmdSubmit   terminal_submit = terminal_list.Submit();
+    CmdSubmit   terminal_submit = terminal_list.FinishRecording();
     QueryFuture terminal_future = terminal_token.GetFuture();
     Expect(
         QueryBackendAccess::ResolveTimestamp(terminal_token, TestTimestampResult()),
@@ -881,7 +881,7 @@ void CallbacksMayReleaseTheirLastQueryHandles() {
     CommandList notify_list(EQueueType::Graphics);
     QueryToken  notify_token = notify_list.BeginTimestampQuery("NotifySelfRelease");
     notify_list.EndTimestampQuery(notify_token);
-    CmdSubmit   notify_submit = notify_list.Submit();
+    CmdSubmit   notify_submit = notify_list.FinishRecording();
     QueryFuture notify_future = notify_token.GetFuture();
 
     std::atomic<int> notify_callback_count{0};
@@ -936,7 +936,7 @@ void PairingIsSameListSameKindAndStrictLifo() {
     );
     first.EndTimestampQuery(inner);
     first.EndTimestampQuery(outer);
-    CmdSubmit nested = first.Submit();
+    CmdSubmit nested = first.FinishRecording();
     Expect(nested.cmds.size() == 4, "nested query pair emitted the wrong command count");
     Expect(QueryAt(nested, 0).IsBegin(), "outer query did not begin first");
     Expect(QueryAt(nested, 1).IsBegin(), "inner query did not begin second");
@@ -961,11 +961,11 @@ void PairingIsSameListSameKindAndStrictLifo() {
         "a different CommandList accepted the token"
     );
     owner.EndTimestampQuery(owned);
-    CmdSubmit owner_submit = owner.Submit();
+    CmdSubmit owner_submit = owner.FinishRecording();
 
     QueryToken foreign_token = foreign.BeginTimestampQuery("Foreign");
     foreign.EndTimestampQuery(foreign_token);
-    CmdSubmit foreign_submit = foreign.Submit();
+    CmdSubmit foreign_submit = foreign.FinishRecording();
 
     ExpectThrows<std::invalid_argument>(
         [&] {
@@ -990,7 +990,7 @@ void InvalidSubmissionRejectionAndDestructionAreTerminal() {
         unclosed_future   = token.GetFuture();
         ExpectThrows<std::logic_error>(
             [&] {
-                [[maybe_unused]] CmdSubmit rejected = unclosed.Submit();
+                [[maybe_unused]] CmdSubmit rejected = unclosed.FinishRecording();
             },
             "Submit accepted an unclosed timestamp query"
         );
@@ -1010,7 +1010,7 @@ void InvalidSubmissionRejectionAndDestructionAreTerminal() {
         unclosed_occlusion_future = token.GetFuture();
         ExpectThrows<std::logic_error>(
             [&] {
-                [[maybe_unused]] CmdSubmit rejected = unclosed.Submit();
+                [[maybe_unused]] CmdSubmit rejected = unclosed.FinishRecording();
             },
             "Submit accepted an unclosed occlusion query"
         );
@@ -1060,7 +1060,7 @@ void InvalidSubmissionRejectionAndDestructionAreTerminal() {
         QueryToken  token = list.BeginTimestampQuery("AbandonedSubmit");
         list.EndTimestampQuery(token);
         submit_destruction_future                   = token.GetFuture();
-        [[maybe_unused]] CmdSubmit abandoned_submit = list.Submit();
+        [[maybe_unused]] CmdSubmit abandoned_submit = list.FinishRecording();
     }
     Expect(
         submit_destruction_future.Get().status == QueryStatus::Error,
@@ -1075,7 +1075,7 @@ void InvalidSubmissionRejectionAndDestructionAreTerminal() {
         "Copy queue timestamp query was rejected before backend capability resolution"
     );
     copy.EndTimestampQuery(copy_token);
-    CmdSubmit copy_submit = copy.Submit();
+    CmdSubmit copy_submit = copy.FinishRecording();
     Expect(
         copy_submit.cmds.size() == 2 &&
             copy_submit.query_tokens.size() == 1 &&
@@ -1145,7 +1145,7 @@ void SignalRejectionPrecedesQueryCallbacksAndPreservesReentrantState() {
             );
             submit_destruction_callback_count.fetch_add(1, std::memory_order_relaxed);
         });
-        [[maybe_unused]] CmdSubmit submit = list.Submit();
+        [[maybe_unused]] CmdSubmit submit = list.FinishRecording();
     }
     Expect(
         submit_destruction_observed_signal.load(std::memory_order_acquire) &&
@@ -1162,7 +1162,7 @@ void SignalRejectionPrecedesQueryCallbacksAndPreservesReentrantState() {
     old_submit_list.Signal(&replaced_submit_fence, 21);
     QueryToken replaced_submit_token = old_submit_list.BeginTimestampQuery("ReplacedSubmit");
     old_submit_list.EndTimestampQuery(replaced_submit_token);
-    CmdSubmit destination_submit = old_submit_list.Submit();
+    CmdSubmit destination_submit = old_submit_list.FinishRecording();
     replaced_submit_token.Then([&](const QueryResult& _result) {
         submit_move_observed_signal.store(
             _result.status == QueryStatus::Error && replaced_submit_fence.IsRejected(21),
@@ -1174,7 +1174,7 @@ void SignalRejectionPrecedesQueryCallbacksAndPreservesReentrantState() {
 
     CommandList incoming_submit_list(EQueueType::Graphics);
     incoming_submit_list.Signal(&incoming_submit_fence, 22);
-    CmdSubmit incoming_submit = incoming_submit_list.Submit();
+    CmdSubmit incoming_submit = incoming_submit_list.FinishRecording();
     destination_submit        = std::move(incoming_submit);
     Expect(
         submit_move_observed_signal.load(std::memory_order_acquire) &&
@@ -1224,7 +1224,7 @@ void SignalRejectionPrecedesQueryCallbacksAndPreservesReentrantState() {
         "CommandList move assignment lost ordering or reentrant recording"
     );
     {
-        CmdSubmit preserved = destination_list.Submit();
+        CmdSubmit preserved = destination_list.FinishRecording();
         Expect(
             preserved.signal_events.size() == 2 && preserved.query_tokens.size() == 1,
             "CommandList move assignment overwrote reentrant Query/signal state"
@@ -1272,7 +1272,7 @@ void SignalRejectionPrecedesQueryCallbacksAndPreservesReentrantState() {
         "rejection drain lost signal ordering or reentrant recording"
     );
     {
-        CmdSubmit preserved = drained_list.Submit();
+        CmdSubmit preserved = drained_list.FinishRecording();
         Expect(
             preserved.signal_events.size() == 1 && preserved.query_tokens.size() == 1,
             "rejection drain cleared its reentrant Query/signal generation"
@@ -1288,7 +1288,7 @@ void SignalRejectionPrecedesQueryCallbacksAndPreservesReentrantState() {
 
 void MoveAndSubmitRetainIdentityAndLifetime() {
     QueryFuture moved_future{};
-    CmdSubmit   moved_submit = CommandList(EQueueType::Graphics).Submit();
+    CmdSubmit   moved_submit = CommandList(EQueueType::Graphics).FinishRecording();
     {
         CommandList source(EQueueType::Graphics);
         QueryToken  token = source.BeginTimestampQuery("MovedList");
@@ -1303,7 +1303,7 @@ void MoveAndSubmitRetainIdentityAndLifetime() {
             "moved-from CommandList retained query ownership"
         );
 
-        CmdSubmit sealed = destination.Submit();
+        CmdSubmit sealed = destination.FinishRecording();
         Expect(sealed.query_tokens.size() == 1, "Submit lost its strong QueryToken owner");
         moved_submit = std::move(sealed);
         Expect(
@@ -1342,7 +1342,7 @@ void MoveAndSubmitRetainIdentityAndLifetime() {
             "moved-from CommandList retained occlusion query ownership"
         );
 
-        CmdSubmit submit = destination.Submit();
+        CmdSubmit submit = destination.FinishRecording();
         Expect(
             submit.query_tokens.size() == 1 &&
                 QueryAt(submit, 0).Op() ==
@@ -1373,15 +1373,15 @@ void MoveAndSubmitRetainIdentityAndLifetime() {
     );
 
     QueryFuture overwritten_future{};
-    CmdSubmit   destination = CommandList(EQueueType::Graphics).Submit();
+    CmdSubmit   destination = CommandList(EQueueType::Graphics).FinishRecording();
     {
         CommandList list(EQueueType::Graphics);
         QueryToken  token = list.BeginTimestampQuery("OverwrittenSubmit");
         list.EndTimestampQuery(token);
         overwritten_future = token.GetFuture();
-        destination        = list.Submit();
+        destination        = list.FinishRecording();
     }
-    destination = CommandList(EQueueType::Graphics).Submit();
+    destination = CommandList(EQueueType::Graphics).FinishRecording();
     Expect(
         overwritten_future.Get().status == QueryStatus::Error,
         "CmdSubmit move assignment left replaced query ownership Pending"
@@ -1396,7 +1396,7 @@ void CancellationViewIsStableAndGenerationScoped() {
         sealed_list.BeginTimestampQuery("SealedGenerationTimestamp");
     sealed_list.EndTimestampQuery(sealed_token);
     QueryFuture sealed_future = sealed_token.GetFuture();
-    CmdSubmit sealed_submit = sealed_list.Submit();
+    CmdSubmit sealed_submit = sealed_list.FinishRecording();
     Expect(
         !sealed_view.Cancel("late stale-view cancellation"),
         "a stale cancellation view mutated a submitted generation"
@@ -1443,7 +1443,7 @@ void CancellationViewIsStableAndGenerationScoped() {
         "registration after cancellation did not fail immediately"
     );
     list.EndTimestampQuery(late);
-    CmdSubmit cancelled_submit = list.Submit();
+    CmdSubmit cancelled_submit = list.FinishRecording();
 
     QueryCancellationView second_generation = list.GetQueryCancellationView();
     Expect(

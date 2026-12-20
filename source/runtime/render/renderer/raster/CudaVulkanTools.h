@@ -467,7 +467,7 @@ struct CudaInteropBoundary {
         CommandList commands(EQueueType::Graphics);
         RecordTransfer(commands, true);
         commands.Signal(before, value);
-        RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(EQueueType::Graphics, commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         if (!before->WaitSubmitted(value)) {
             throw std::runtime_error("CUDA release submission was rejected");
@@ -496,7 +496,7 @@ struct CudaInteropBoundary {
         RecordTransfer(commands, false);
         commands.Signal(acquired, value);
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics, commands.Submit().Wait(after.Get(), value), ERHIExecSubmitFlags::FlushGPU
+            EQueueType::Graphics, commands.FinishRecording().Wait(after.Get(), value), ERHIExecSubmitFlags::FlushGPU
         );
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         if (!acquired->WaitSubmitted(value) || !acquired->Wait(value)) {

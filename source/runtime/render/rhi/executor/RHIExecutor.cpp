@@ -89,7 +89,7 @@ RHISubmissionTopologyPlan BuildBatchTopology(const RHISubmissionBatch& batch) {
             .command_count    = entry.submit.cmds.size(),
             .segments         = entry.submit.segments,
             .execution_class  = entry.submit.translate_execution_class,
-            .has_side_effects = SubmitHasWork(entry.submit),
+            .has_side_effects = entry.submit.HasWork(),
         });
     }
     return BuildRHISubmissionTopology(descriptions, batch.sequence);

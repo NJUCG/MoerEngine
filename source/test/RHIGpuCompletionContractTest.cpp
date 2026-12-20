@@ -99,7 +99,7 @@ void FutureIsThreadSafeOneShotAndContainsCallbackExceptions() {
     CommandList list(EQueueType::Graphics);
     const GpuCompletionFuture future =
         list.TrackGpuCompletion("ConcurrentCompletion");
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(
         submit.gpu_completion_tokens.size() == 1,
         "Submit lost its completion token"
@@ -207,7 +207,7 @@ void ReadyAndErrorRaceHasExactlyOneWinner() {
         CommandList list(EQueueType::Graphics);
         const GpuCompletionFuture future =
             list.TrackGpuCompletion("ResolveRace");
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         const GpuCompletionToken token =
             submit.gpu_completion_tokens.front();
 
@@ -269,7 +269,7 @@ void BatchPublishesEveryPeerBeforeNotification() {
         list.TrackGpuCompletion("BatchFirst");
     const GpuCompletionFuture second =
         list.TrackGpuCompletion("BatchSecond");
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
 
     std::atomic<int>  callback_count{0};
     std::atomic_bool  first_observed_second_ready{false};
@@ -317,7 +317,7 @@ void LosingBatchCannotStealNotificationOwnership() {
     CommandList list(EQueueType::Graphics);
     const GpuCompletionFuture future =
         list.TrackGpuCompletion("WinningTicket");
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     const GpuCompletionToken token =
         submit.gpu_completion_tokens.front();
     std::atomic<int> callback_count{0};
@@ -356,7 +356,7 @@ void PublicationWakesWaitersBeforeDeferredCallbacks() {
     CommandList list(EQueueType::Graphics);
     const GpuCompletionFuture future =
         list.TrackGpuCompletion("DeferredNotification");
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     const GpuCompletionToken token =
         submit.gpu_completion_tokens.front();
 
@@ -424,7 +424,7 @@ void OwnerThreadsCannotBlockOnPendingCompletion() {
     CommandList list(EQueueType::Graphics);
     const GpuCompletionFuture future =
         list.TrackGpuCompletion("OwnerThreadWaitGuard");
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     const GpuCompletionToken token =
         submit.gpu_completion_tokens.front();
 
@@ -486,7 +486,7 @@ void DestructionAndReplacementAreTerminalAndOrdered() {
         CommandList list(EQueueType::Graphics);
         submit_destruction =
             list.TrackGpuCompletion("SubmitDestruction");
-        [[maybe_unused]] CmdSubmit abandoned = list.Submit();
+        [[maybe_unused]] CmdSubmit abandoned = list.FinishRecording();
     }
     Expect(
         submit_destruction.Get().status == GpuCompletionStatus::Error,
@@ -495,13 +495,13 @@ void DestructionAndReplacementAreTerminalAndOrdered() {
 
     GpuCompletionFuture replaced{};
     CmdSubmit destination =
-        CommandList(EQueueType::Graphics).Submit();
+        CommandList(EQueueType::Graphics).FinishRecording();
     {
         CommandList list(EQueueType::Graphics);
         replaced = list.TrackGpuCompletion("ReplacedSubmit");
-        destination = list.Submit();
+        destination = list.FinishRecording();
     }
-    destination = CommandList(EQueueType::Graphics).Submit();
+    destination = CommandList(EQueueType::Graphics).FinishRecording();
     Expect(
         replaced.Get().status == GpuCompletionStatus::Error,
         "CmdSubmit replacement left a completion Pending"
@@ -536,7 +536,7 @@ void SignalAndQueryPublishBeforeCompletionCallbacks() {
                 std::memory_order_release
             );
         });
-        [[maybe_unused]] CmdSubmit submit = list.Submit();
+        [[maybe_unused]] CmdSubmit submit = list.FinishRecording();
     }
     Expect(
         completion.Get().status == GpuCompletionStatus::Error &&
@@ -554,7 +554,7 @@ void CompletionOnlySubmitIsExecutableWork() {
         !list.IsEmpty(),
         "completion-only CommandList was classified empty"
     );
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(
         submit.cmds.empty() &&
             submit.gpu_completion_tokens.size() == 1 &&
@@ -579,7 +579,7 @@ void CancellationIsDeferredAndGenerationScoped() {
         sealed_list.GetGpuCompletionCancellationView();
     const GpuCompletionFuture sealed_future =
         sealed_list.TrackGpuCompletion("SealedGeneration");
-    CmdSubmit sealed_submit = sealed_list.Submit();
+    CmdSubmit sealed_submit = sealed_list.FinishRecording();
     Expect(
         !sealed_view.Cancel("late stale-view cancellation"),
         "a stale cancellation view mutated a submitted generation"
@@ -629,7 +629,7 @@ void CancellationIsDeferredAndGenerationScoped() {
         late.Status() == GpuCompletionStatus::Error,
         "registration after cancellation did not fail immediately"
     );
-    CmdSubmit cancelled_submit = list.Submit();
+    CmdSubmit cancelled_submit = list.FinishRecording();
     Expect(
         callback_count.load(std::memory_order_relaxed) == 0,
         "Submit released a deferred callback before Completion ownership"
@@ -668,7 +668,7 @@ void CallbacksMayReleaseTheirLastHandles() {
     CommandList list(EQueueType::Graphics);
     GpuCompletionFuture future =
         list.TrackGpuCompletion("SelfRelease");
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     std::atomic_bool callback_called{false};
     future.Then([&](const GpuCompletionResult& _result) {
         Expect(

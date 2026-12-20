@@ -340,11 +340,11 @@ void CommandList::EndResourceAccesses() {
     commands.push_back(MakeUnique<ResourceAccessScopeCmd>(std::span<const RHIResourceAccess>{}, false, "EndResourceAccesses"));
 }
 
-CmdSubmit CommandList::Submit() {
+CmdSubmit CommandList::FinishRecording() {
     ValidateRHICommandAccess("CommandList::Submit");
     if (managed_recording_lease_count != 0) {
         throw std::logic_error(
-            "CommandList::Submit is forbidden while graph-managed recording is active"
+            "CommandList::FinishRecording is forbidden while graph-managed recording is active"
         );
     }
     if (!active_query_stack.empty()) {
@@ -352,7 +352,7 @@ CmdSubmit CommandList::Submit() {
             DrainOrdinaryCallbacksForRejection();
         InvokeCallbacksNoexcept(cleanup_callbacks);
         throw std::logic_error(
-            "CommandList::Submit rejected an unclosed query"
+            "CommandList::FinishRecording rejected an unclosed query"
         );
     }
     // Construct the next recording generation before transferring callbacks,
@@ -366,7 +366,7 @@ CmdSubmit CommandList::Submit() {
         query_cancellation_domain.GetView();
     ++seal_generation;
     if (!scope_stack.empty()) {
-        assert(scope_stack.empty() && "CommandList::Submit called with unclosed GPU marker scopes");
+        assert(scope_stack.empty() && "CommandList::FinishRecording called with unclosed GPU marker scopes");
         // Keep release builds/captures structurally valid even if a caller
         // violates the API contract. Debug builds fail above at the source.
         while (!scope_stack.empty()) {
@@ -431,7 +431,7 @@ CmdSubmit CommandList::Submit() {
     }
     // Opaque shutdown publishes Query Error while deliberately retaining the
     // callback ticket until the producer reaches an ownership boundary. If
-    // that boundary is Submit(), transfer the complete cancellation token set
+    // that boundary is FinishRecording(), transfer the complete cancellation token set
     // and its original ticket into CmdSubmit instead of losing the owner when
     // this CommandList rotates to its next recording generation.
     Array<QueryToken> deferred_cancellation_tokens{};
@@ -568,14 +568,14 @@ void CommandList::AppendRecorded(CommandList&& _source) {
         throw std::logic_error("a nested stream cannot change its parent's translation class");
     }
 
-    // Submit() is only a frontend sealing operation. It rotates the source's
+    // FinishRecording() is only a frontend sealing operation. It rotates the source's
     // cancellation generation and packages every side payload without
     // publishing anything to RHI.
-    CmdSubmit source = _source.Submit();
+    CmdSubmit source = _source.FinishRecording();
     if (source.gpu_completion_publish_batch.Valid() ||
         source.query_publish_batch.Valid() || !source.wait_events.empty() ||
         source.b_sync || source.EmitsProfilingQueries() ||
-        source.b_delete_resources || source.async_queue_scope != 0 ||
+        source.async_queue_scope != 0 ||
         !source.debug_label.empty()) {
         throw std::logic_error(
             "frontend CommandList source contains submit-boundary metadata"
@@ -661,7 +661,7 @@ void CommandList::AppendRecorded(CommandList&& _source) {
     timestamp_scope_names.swap(merged_timestamp_names);
     translate_execution_class = merged_translate_class;
 
-    // The destination Submit() creates one segment spanning the concatenated
+    // The destination FinishRecording() creates one segment spanning the concatenated
     // stream. Per-source frontend segments must not survive as native submit
     // boundaries.
     source.segments.clear();

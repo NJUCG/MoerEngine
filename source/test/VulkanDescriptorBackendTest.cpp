@@ -128,7 +128,7 @@ void CheckIndexedTlasReadback() {
     const auto read = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ);
     const auto submit = [](CommandList& list) {
         list.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
-        auto packet = list.Submit();
+        auto packet = list.FinishRecording();
         if (packet.translation_ranges.size() != 1 || !packet.translation_ranges.front().recording)
             throw std::runtime_error("BLAS/TLAS range did not translate on its producer");
         RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
@@ -317,7 +317,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         BarrierCreateInfo::Transition(texture->GetView(), texture_write, sampled, ETextureAspectFlags::COLOR),
         BarrierCreateInfo::Transition(depth->GetView(), texture_write, sampled, ETextureAspectFlags::DEPTH_SLICE)});
     upload.UpdateBindlessArray(table);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     if (test_reservation_pressure && native_bindless->GetDescriptorMode() == VulkanDescriptorMode::Heap &&
@@ -342,7 +342,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         rejected.EndResourceAccesses();
         rejected.AddCallback([&] { ++completed; });
         rejected.AddSuccessCallback([&] { ++succeeded; });
-        auto submit = rejected.Submit();
+        auto submit = rejected.FinishRecording();
         submit.Signal(done.Get(), 1);
         RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(submit), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -404,7 +404,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         );
         RHIExecutor::Get().Submit(
             EQueueType::Graphics,
-            commands.Submit(),
+            commands.FinishRecording(),
             batch % 4 == 3 ? ERHIExecSubmitFlags::FlushGPU : ERHIExecSubmitFlags::None
         );
         if (batch % 4 == 3)

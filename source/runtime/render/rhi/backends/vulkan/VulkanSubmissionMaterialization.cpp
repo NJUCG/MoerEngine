@@ -199,7 +199,7 @@ MaterializeMultiSegmentBatch(RHISubmissionBatch& batch, const RHIQueueTopology& 
                 .segments        = source_entry.submit.segments,
                 .execution_class = source_entry.submit.translate_execution_class,
                 .has_side_effects =
-                    SubmitHasSideEffects(source_entry.submit) || !source_entry.submit.cmds.empty(),
+                    source_entry.submit.HasWork(),
             });
             continue;
         }

@@ -152,10 +152,10 @@ inline void RetainCurrentOwnerFamilySources(
     const RenderGraph::QueueTopology&                topology,
     RenderGraph::QueueRole                           owner_queue
 ) {
-    assert(owner_queue != RenderGraph::QueueRole::None);
+    assert(owner_queue != RenderGraph::QueueRole::Ignore);
     const uint32 owner_family = topology.Resolve(owner_queue).family_id;
     std::erase_if(sources, [&](const RenderGraph::CompiledBarrierSource& source) {
-        return source.domain.queue == RenderGraph::QueueRole::None ||
+        return source.domain.queue == RenderGraph::QueueRole::Ignore ||
                topology.Resolve(source.domain.queue).family_id != owner_family;
     });
 }

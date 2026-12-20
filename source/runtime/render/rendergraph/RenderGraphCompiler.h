@@ -31,7 +31,7 @@ private:
     struct NormalizedStateDeclaration {
         RenderGraph::ResourceRange range{};
         RenderGraph::ResourceState state{};
-        RenderGraph::QueueRole     queue = RenderGraph::QueueRole::None;
+        RenderGraph::QueueRole     queue = RenderGraph::QueueRole::Ignore;
         RenderGraph::AccessMode    boundary_access = RenderGraph::AccessMode::None;
     };
 
@@ -54,7 +54,7 @@ private:
         uint32 version;
         RenderGraph::ResourceState   state{};
         RenderGraph::ExecutionDomain last_domain{
-            RenderGraph::QueueRole::None,
+            RenderGraph::QueueRole::Ignore,
             RenderGraph::GpuWorkType::None
         };
         RenderGraph::AccessMode last_mode = RenderGraph::AccessMode::None;

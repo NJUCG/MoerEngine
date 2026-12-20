@@ -98,7 +98,7 @@ GaussianCompositePass::RecordParameters GaussianCompositePass::Prepare(
     };
 }
 void GaussianCompositePass::Record(CommandList& commands, const RecordParameters& parameters) {
-    RenderGraph graph("Gaussian composite", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("Gaussian composite", RenderGraph::DeviceQueueTopology());
     AddToGraph(graph, parameters,
         ImportRasterTexture(graph, "GaussianComposite.input", parameters.input.tex.Get()),
         ImportRasterTexture(graph, "GaussianComposite.color", parameters.color.Get()),

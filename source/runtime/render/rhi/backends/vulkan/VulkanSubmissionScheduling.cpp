@@ -337,8 +337,7 @@ bool VulkanSubmissionExecutor::CanPipelineBatch(const RHISubmissionBatch& batch)
     }
     return !batch.present.has_value() && !batch.submits.empty() && !batch_crosses_aliased_native_lane &&
            std::all_of(batch.submits.begin(), batch.submits.end(), [](const RHISubmissionRequest& entry) {
-               return IsParallelTranslateCandidate(entry) && !entry.submit.b_sync && !entry.submit.b_tick_profiling &&
-                      !entry.submit.b_delete_resources && !entry.submit.EmitsProfilingQueries();
+               return IsParallelTranslateCandidate(entry) && !entry.submit.b_sync && !entry.submit.EmitsProfilingQueries();
            });
 }
 
@@ -837,7 +836,7 @@ void VulkanSubmissionExecutor::ProcessPresent(
     ResetStreamScope();
     auto&     present        = *batch.present;
     auto&     graphics_queue = static_cast<VulkanCommandQueue&>(RenderDevice::Get().GetCommandQueue(EQueueType::Graphics));
-    CmdSubmit bridge         = CommandList(EQueueType::Graphics).Submit();
+    CmdSubmit bridge         = CommandList(EQueueType::Graphics).FinishRecording();
     AppendFrontierWaits(bridge, EQueueType::Graphics, gpu_frontier);
     // Aliased logical queues need no GPU semaphore wait, but their independent
     // Completion owners still require a Graphics retirement marker.

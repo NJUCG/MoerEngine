@@ -100,8 +100,8 @@ struct ReadbackHarness {
         future = token.GetFuture();
     }
 
-    CmdSubmit Submit() {
-        return list.Submit();
+    CmdSubmit FinishRecording() {
+        return list.FinishRecording();
     }
 };
 
@@ -208,7 +208,7 @@ void ReadinessRequiresCompletionAndPayload() {
         payload_first.future.Status() == ReadbackStatus::Pending,
         "payload alone made the readback Ready"
     );
-    CmdSubmit payload_submit = payload_first.Submit();
+    CmdSubmit payload_submit = payload_first.FinishRecording();
     PublishCompletion(payload_submit, true);
     Expect(
         payload_first.future.Status() == ReadbackStatus::Ready,
@@ -218,7 +218,7 @@ void ReadinessRequiresCompletionAndPayload() {
     ReadbackHarness completion_first(
         bytes.size_bytes(), "CompletionFirst"
     );
-    CmdSubmit completion_submit = completion_first.Submit();
+    CmdSubmit completion_submit = completion_first.FinishRecording();
     PublishCompletion(completion_submit, true, false);
     Expect(
         completion_first.completion.Status() ==
@@ -245,7 +245,7 @@ void ReadinessRequiresCompletionAndPayload() {
     ReadbackHarness missing_payload(
         bytes.size_bytes(), "MissingPayload"
     );
-    CmdSubmit missing_submit = missing_payload.Submit();
+    CmdSubmit missing_submit = missing_payload.FinishRecording();
     PublishCompletion(missing_submit, true);
     Expect(
         missing_payload.future.Status() == ReadbackStatus::Error,
@@ -284,7 +284,7 @@ void PayloadOutcomeIsOneShotAndImmutable() {
         "late payload Error overwrote Ready"
     );
 
-    CmdSubmit submit = harness.Submit();
+    CmdSubmit submit = harness.FinishRecording();
     PublishCompletion(submit, true);
     ReadbackResult result = harness.future.Get();
     Expect(
@@ -370,7 +370,7 @@ void PayloadReadyErrorRaceHasOneWinner() {
             ready_won != error_won,
             "payload Ready/Error race did not have one winner"
         );
-        CmdSubmit submit = harness.Submit();
+        CmdSubmit submit = harness.FinishRecording();
         PublishCompletion(submit, true);
         Expect(
             harness.future.Get().status ==
@@ -394,7 +394,7 @@ void MaterializationFailureIsTerminal() {
         "throwing payload writer unexpectedly succeeded"
     );
 
-    CmdSubmit submit = harness.Submit();
+    CmdSubmit submit = harness.FinishRecording();
     PublishCompletion(submit, true);
     const ReadbackResult result = harness.future.Get();
     Expect(
@@ -425,7 +425,7 @@ void AsyncSnapshotCaptureOutlivesHandlesAndResult() {
         ),
         "asynchronous snapshot payload materialization failed"
     );
-    CmdSubmit submit = harness.Submit();
+    CmdSubmit submit = harness.FinishRecording();
     PublishCompletion(submit, true);
     ReadbackResult result = harness.future.Get();
 
@@ -502,7 +502,7 @@ void CallbacksAreExactlyOnceAndExceptionContained() {
         thread.join();
     }
 
-    CmdSubmit submit = harness.Submit();
+    CmdSubmit submit = harness.FinishRecording();
     PublishCompletion(submit, true);
     Expect(
         callback_count.load(std::memory_order_relaxed) ==
@@ -526,7 +526,7 @@ void CallbacksAreExactlyOnceAndExceptionContained() {
 
 void OwnerThreadsCannotBlockOnPendingReadback() {
     ReadbackHarness harness(4, "OwnerWaitGuard");
-    CmdSubmit submit = harness.Submit();
+    CmdSubmit submit = harness.FinishRecording();
     {
         RHIThreadRoleScope completion_owner(
             ERHIThreadRole::Completion
@@ -593,7 +593,7 @@ void CommandOwnershipAndDestructionAreTerminal() {
         submit_destruction = list.Readback(
             FakeBufferView(4, 8), "SubmitReadbackDestruction"
         );
-        [[maybe_unused]] CmdSubmit abandoned = list.Submit();
+        [[maybe_unused]] CmdSubmit abandoned = list.FinishRecording();
     }
     Expect(
         submit_destruction.Get().status == ReadbackStatus::Error,
@@ -604,7 +604,7 @@ void CommandOwnershipAndDestructionAreTerminal() {
     ReadbackFuture future = list.Readback(
         FakeBufferView(16, 8), "CommandIntegration"
     );
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(
         submit.cmds.size() == 1 &&
             submit.cmds.front()->Type() ==
@@ -652,7 +652,7 @@ void UnsupportedBackendFailsBeforeRecording() {
         !future.Valid(),
         "unsupported backend returned a valid readback Future"
     );
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(
         submit.cmds.empty() &&
             submit.gpu_completion_tokens.empty(),
@@ -712,7 +712,7 @@ void LegacyFallbackPublishesReadyAfterPayload() {
         LegacyCounterBufferView(unsupported_buffer),
         "LegacyFallbackSuccess"
     );
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
 
     Expect(
         submit.cmds.size() == 1 &&
@@ -798,7 +798,7 @@ void LegacyFallbackRejectionAndAbandonAreTerminal() {
             LegacyCounterBufferView(unsupported_buffer),
             "LegacyFallbackAbandonedSubmit"
         );
-        [[maybe_unused]] CmdSubmit abandoned = list.Submit();
+        [[maybe_unused]] CmdSubmit abandoned = list.FinishRecording();
     }
     Expect(
         abandoned_submit_state->GetStatus() ==
@@ -836,7 +836,7 @@ void LegacyFallbackLeaseOutlivesConsumer() {
     );
     std::weak_ptr<LegacyCounterReadbackState> weak_state =
         consumer_state;
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     const auto& command = *static_cast<const CopyBackBufferCmd*>(
         submit.cmds.front().get()
     );

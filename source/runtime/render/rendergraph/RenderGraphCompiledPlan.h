@@ -118,7 +118,7 @@ struct CompiledBarrierSource {
     PassHandle      pass{};
     ResourceState   state{};
     AccessMode      access = AccessMode::None;
-    ExecutionDomain domain{QueueRole::None, GpuWorkType::None};
+    ExecutionDomain domain{QueueRole::Ignore, GpuWorkType::None};
 
     friend bool operator==(const CompiledBarrierSource&, const CompiledBarrierSource&) = default;
 };
@@ -135,8 +135,8 @@ struct CompiledBarrier {
     /** Representative source scope; sources is authoritative when it is non-empty. */
     AccessMode      before_access = AccessMode::None;
     AccessMode      after_access  = AccessMode::None;
-    ExecutionDomain src_domain{QueueRole::None, GpuWorkType::None};
-    ExecutionDomain dst_domain{QueueRole::None, GpuWorkType::None};
+    ExecutionDomain src_domain{QueueRole::Ignore, GpuWorkType::None};
+    ExecutionDomain dst_domain{QueueRole::Ignore, GpuWorkType::None};
     bool            state_transition          = false;
     bool            memory_dependency         = false;
     bool            execution_dependency      = false;

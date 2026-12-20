@@ -32,7 +32,7 @@ inline void InvokeCallbacksNoexcept(Array<std::function<void()>>& callbacks) noe
             callback();
         } catch (...) {
             // An invalid query shape is already terminal. Cleanup callbacks
-            // must not replace the structural error reported by Submit().
+            // must not replace the structural error reported by FinishRecording().
         }
     }
 }

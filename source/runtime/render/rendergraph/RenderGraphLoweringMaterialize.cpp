@@ -11,7 +11,6 @@ namespace Moer::Render {
 
 using RenderGraphDetail::AppendJoined;
 using RenderGraphDetail::ToBarrierState;
-using RenderGraphDetail::ToRHIQueue;
 
 namespace {
 
@@ -48,13 +47,13 @@ void AppendInstruction(
            << " transient_alias=" << instruction.transient_alias
            << " queue_acquire=" << instruction.queue_acquire
            << " transfer_src_role="
-           << static_cast<uint32>(instruction.transfer_source.role)
+           << static_cast<uint32>(instruction.transfer_source.queue)
            << " transfer_src_native="
            << instruction.transfer_source.native_queue_id
            << " transfer_src_family="
            << instruction.transfer_source.family_id
            << " transfer_dst_role="
-           << static_cast<uint32>(instruction.transfer_destination.role)
+           << static_cast<uint32>(instruction.transfer_destination.queue)
            << " transfer_dst_native="
            << instruction.transfer_destination.native_queue_id
            << " transfer_dst_family="
@@ -89,9 +88,9 @@ bool RenderGraphLowering::MaterializeInstruction(
             barrier.queue_transfer = {};
             return true;
         }
-        const auto src_queue = ToRHIQueue(instruction.transfer_source.role);
+        const auto src_queue = instruction.transfer_source.queue;
         const auto dst_queue =
-            ToRHIQueue(instruction.transfer_destination.role);
+            instruction.transfer_destination.queue;
         if ((src_queue != EQueueType::Graphics &&
              src_queue != EQueueType::Compute &&
              src_queue != EQueueType::Copy) ||

@@ -97,7 +97,7 @@ bool RaytracingRenderer::DumpTextureToFile(
         );
         const TextureRef texture =
             config.output_texture == EOT_LDR ? frame_resources.ldr_color : frame_resources.resolved_color;
-        RenderGraph graph("Raytracing.Export", RenderGraph::QueueTopology::FromRHI());
+        RenderGraph graph("Raytracing.Export", RenderGraph::DeviceQueueTopology());
         const auto  image = graph.ImportTexture("Source", texture, {});
         graph.SetInitialState(
             image,
@@ -134,7 +134,7 @@ bool RaytracingRenderer::DumpTextureToFile(
         command_list.HasGpuScopeRecorder() ||
         command_list.IsLegacyGpuProfilingSuppressedForGeneration();
     export_submission.BeginReadback(device.CreateFence());
-    CmdSubmit readback_submit = command_list.Submit();
+    CmdSubmit readback_submit = command_list.FinishRecording();
     if (!modern_profiling) {
         readback_submit.TickProfiling();
     }

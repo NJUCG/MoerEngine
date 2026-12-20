@@ -31,9 +31,7 @@ void CmdSubmit::MoveFrom(CmdSubmit&& other, bool clear_all_source) noexcept {
     signal_events                = std::move(other.signal_events);
     signal_rejection_keepalives  = std::move(other.signal_rejection_keepalives);
     b_sync                       = other.b_sync;
-    b_tick_profiling             = other.b_tick_profiling;
     profiling_phase              = other.profiling_phase;
-    b_delete_resources           = other.b_delete_resources;
     resource_state_ownership     = other.resource_state_ownership;
     translate_execution_class    = other.translate_execution_class;
     async_queue_scope            = other.async_queue_scope;
@@ -125,9 +123,7 @@ CmdSubmit::~CmdSubmit() {
     gpu_completion_publish_batch = {};
     query_publish_batch          = {};
     b_sync                       = false;
-    b_tick_profiling             = false;
     profiling_phase              = ERHIProfilingPhase::Disabled;
-    b_delete_resources           = false;
     resource_state_ownership     = ERHIResourceStateOwnership::BackendTracked;
     translate_execution_class    = ERHITranslateExecutionClass::Parallel;
     async_queue_scope            = 0;

@@ -234,6 +234,7 @@ public:
     };
 
     // Graph lifetime and default execution options.
+    static QueueTopology DeviceQueueTopology();
     static const ActiveRecordingOptions& DefaultActiveRecordingOptions();
     static const GpuProfilingOptions&    DefaultGpuProfilingOptions();
 
@@ -413,7 +414,7 @@ public:
      * Records serial regions into shared private CommandLists, partitions
      * parallel regions by recording workload, joins all producers, then appends those frontend
      * streams to one caller-owned Graphics CommandList in compiled order.
-     * The destination's later Submit() is the only native submission boundary.
+     * The destination's later FinishRecording() is the only native submission boundary.
      * A Compiled destination consumes the full lowered barrier plan, including
      * import/export boundaries, and bypasses backend dependency inference.
      * BackendTracked remains available only for unmigrated callers.
@@ -483,7 +484,7 @@ private:
     struct StateDeclaration {
         ResourceRange range{};
         ResourceState state{};
-        QueueRole     queue           = QueueRole::None;
+        QueueRole     queue           = QueueRole::Ignore;
         AccessMode    boundary_access = AccessMode::None;
 
         friend bool operator==(const StateDeclaration&, const StateDeclaration&) = default;

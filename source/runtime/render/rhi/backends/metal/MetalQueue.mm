@@ -657,8 +657,7 @@ public:
         std::lock_guard lock(mutex_);
         if (!submit.wait_events.empty() || !submit.signal_events.empty() ||
             !submit.gpu_completion_tokens.empty() || !submit.query_tokens.empty() ||
-            submit.b_tick_profiling || submit.profiling_phase != ERHIProfilingPhase::Disabled ||
-            submit.b_delete_resources) {
+            submit.EmitsProfilingQueries()) {
             Unsupported("copy submission synchronization or profiling");
         }
         bool has_gpu_work = false;

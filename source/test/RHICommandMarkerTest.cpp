@@ -109,7 +109,7 @@ void MarkerScopesAreBalancedColoredAndImmobile() {
         }
     }
 
-    CmdSubmit submit = cmd_list.Submit().DebugLabel("Test Frame", GpuMarkerPalette::Frame());
+    CmdSubmit submit = cmd_list.FinishRecording().DebugLabel("Test Frame", GpuMarkerPalette::Frame());
     Expect(submit.debug_label == "Test Frame", "submission debug label was not retained");
     Expect(submit.cmds.size() == 4, "RAII markers emitted an unbalanced command pair");
 
@@ -141,14 +141,14 @@ void MarkerScopesAreBalancedColoredAndImmobile() {
             EGpuMarkerMode::Timestamp
         );
     }
-    CmdSubmit next_submit = cmd_list.Submit();
+    CmdSubmit next_submit = cmd_list.FinishRecording();
     Expect(next_submit.cmds.size() == 2, "timestamp key was not reset after Submit");
     Expect(ScopeAt(next_submit, 0).QueryTimestamp(), "second submission lost timestamp profiling");
 }
 
 void ProfilingPhasesPreserveOneLogicalFrame() {
     CommandList complete_list;
-    CmdSubmit complete = complete_list.Submit().TickProfiling();
+    CmdSubmit complete = complete_list.FinishRecording().TickProfiling();
     Expect(complete.EmitsProfilingQueries(), "complete profiling phase must emit queries");
     Expect(
         complete.BeginsProfilingFrame() && complete.EndsProfilingFrame(),
@@ -156,7 +156,7 @@ void ProfilingPhasesPreserveOneLogicalFrame() {
     );
 
     CommandList begin_list;
-    CmdSubmit begin = begin_list.Submit().SetProfilingPhase(ERHIProfilingPhase::Begin);
+    CmdSubmit begin = begin_list.FinishRecording().SetProfilingPhase(ERHIProfilingPhase::Begin);
     Expect(
         begin.EmitsProfilingQueries() && begin.BeginsProfilingFrame() &&
             !begin.EndsProfilingFrame(),
@@ -165,7 +165,7 @@ void ProfilingPhasesPreserveOneLogicalFrame() {
 
     CommandList continue_list;
     CmdSubmit continuation =
-        continue_list.Submit().SetProfilingPhase(ERHIProfilingPhase::Continue);
+        continue_list.FinishRecording().SetProfilingPhase(ERHIProfilingPhase::Continue);
     Expect(
         continuation.EmitsProfilingQueries() && !continuation.BeginsProfilingFrame() &&
             !continuation.EndsProfilingFrame(),
@@ -173,7 +173,7 @@ void ProfilingPhasesPreserveOneLogicalFrame() {
     );
 
     CommandList end_list;
-    CmdSubmit end = end_list.Submit().SetProfilingPhase(ERHIProfilingPhase::End);
+    CmdSubmit end = end_list.FinishRecording().SetProfilingPhase(ERHIProfilingPhase::End);
     Expect(
         end.EmitsProfilingQueries() && !end.BeginsProfilingFrame() &&
             end.EndsProfilingFrame(),
@@ -190,7 +190,7 @@ void ScopeCommandsPreserveCommandListQueueAffinity() {
         cmd_list.PushScopeWithTimeScope("QueueTimed");
         cmd_list.PopScopeWithTimeScope();
 
-        CmdSubmit submit = cmd_list.Submit();
+        CmdSubmit submit = cmd_list.FinishRecording();
         Expect(
             submit.cmds.size() == 4,
             "queue-affinity marker test emitted an unexpected command count"
@@ -248,7 +248,7 @@ void ConstSpanUploadsOwnImmutableSnapshots() {
             "ConstSpanUploadSnapshot"
         );
 
-        CmdSubmit submit = cmd_list.Submit();
+        CmdSubmit submit = cmd_list.FinishRecording();
         std::fill(source.begin(), source.end(), byte{0xee});
         validate_snapshot(submit);
         return submit;
@@ -314,7 +314,7 @@ void PreparedRaytracingUpdatesAreNullSafeAndOneShot() {
     cmd_list.UpdateRaytracingScene(std::move(prepared));
     Expect(!prepared, "prepared TLAS command ownership was not consumed");
 
-    CmdSubmit submit = cmd_list.Submit();
+    CmdSubmit submit = cmd_list.FinishRecording();
     Expect(submit.cmds.size() == 1, "prepared TLAS command was not emitted exactly once");
     Expect(
         submit.cmds.front()->Type() == Command::EType::BuildTLAS,
@@ -369,7 +369,7 @@ void PreparedRaytracingUpdatesRetainEveryNativeInput() {
     previous_tlas_buffer = {};
     geometry_buffer = {};
 
-    CmdSubmit submit = cmd_list.Submit();
+    CmdSubmit submit = cmd_list.FinishRecording();
     Expect(submit.cmds.size() == 1, "retained TLAS command was not emitted");
     const auto* update =
         static_cast<const UpdateRaytracingSceneCmd*>(submit.cmds.front().get());

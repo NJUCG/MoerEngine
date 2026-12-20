@@ -128,7 +128,7 @@ void InvokeCallbacks(Moer::Array<std::function<void()>>& callbacks) {
 }
 
 void CompleteSource(RHIRecordingSource& source) {
-    CmdSubmit submit = source.command_list->Submit();
+    CmdSubmit submit = source.command_list->FinishRecording();
     InvokeCallbacks(submit.callbacks);
     InvokeCallbacks(submit.success_callbacks);
     source.command_list.reset();
@@ -384,7 +384,7 @@ void TestUnusedTransientDoesNotAllocate(TestSuite& suite) {
     graph.SetInitialState(
         imported,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     graph.AddRecordPass(
@@ -1314,7 +1314,7 @@ void TestRecordReferenceRetainsCompletionLifetime(TestSuite& suite) {
         "reference-only recorded pass did not transfer ownership to Completion"
     );
     if (executed) {
-        CmdSubmit submit = sources.front().command_list->Submit();
+        CmdSubmit submit = sources.front().command_list->FinishRecording();
         InvokeCallbacks(submit.callbacks);
         suite.Check(
             pool.AvailableBufferCount() == 0,
@@ -1528,7 +1528,7 @@ void TestMergedTransientLifetime(TestSuite& suite, bool parallel) {
         pool.AvailableBufferCount() == 0 && pool.AvailableTextureCount() == 0,
         test, "an unsubmitted destination did not retain all transient owners");
     if (!recorded) return;
-    auto submit = destination.Submit();
+    auto submit = destination.FinishRecording();
     InvokeCallbacks(submit.callbacks);
     InvokeCallbacks(submit.success_callbacks);
     suite.Check(pool.AvailableBufferCount() == 0 && pool.AvailableTextureCount() == 0,
@@ -1606,7 +1606,7 @@ void TestMergedTransientRollback(TestSuite& suite, MergedFailure failure) {
     suite.Check(pool.BufferCount() == (failure == MergedFailure::Allocation ? 1u : 2u) &&
         pool.AvailableBufferCount() == pool.BufferCount(), test,
         "failed private streams retained transient owners");
-    auto submit = destination.Submit();
+    auto submit = destination.FinishRecording();
     suite.Check(submit.callbacks.size() == 1, test, "a failed graph appended its callback prefix");
     suite.Check(submit.cmds.size() == (failure == MergedFailure::Commit ? 2u : 0u), test,
         "a failed graph appended its command prefix");

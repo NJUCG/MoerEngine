@@ -157,7 +157,7 @@ bool RenderGraphCompiler::ValidateQueueTopology() {
     std::array<RenderGraph::QueueBinding, 3> bindings{};
     for (uint32 index = 0; index < expected_roles.size(); ++index) {
         bindings[index] = graph.queue_topology.Resolve(expected_roles[index]);
-        if (bindings[index].role != expected_roles[index]) {
+        if (bindings[index].queue != expected_roles[index]) {
             return Fail("queue topology contains a binding with the wrong logical role");
         }
     }
@@ -234,7 +234,7 @@ bool RenderGraphCompiler::NormalizeDeclarations() {
                 if (RenderGraph::IsUnspecified(declaration.state)) {
                     return Fail("boundary state cannot be unspecified on resource '" + resource.name + "'");
                 }
-                if (declaration.queue == RenderGraph::QueueRole::None &&
+                if (declaration.queue == RenderGraph::QueueRole::Ignore &&
                     !RenderGraph::IsUndefined(declaration.state)) {
                     return Fail("a known boundary state requires an owner queue on resource '" + resource.name + "'");
                 }
@@ -373,7 +373,7 @@ bool RenderGraphCompiler::ValidateExecutionDomain(uint32 pass_index) {
     const auto& pass   = graph.passes[pass_index];
     const auto  queue  = pass.domain.queue;
     const auto  work   = pass.domain.work;
-    if (queue == RenderGraph::QueueRole::None || work == RenderGraph::GpuWorkType::None) {
+    if (queue == RenderGraph::QueueRole::Ignore || work == RenderGraph::GpuWorkType::None) {
         return Fail("pass '" + pass.name + "' has an incomplete execution domain");
     }
     if (!graph.queue_topology.Resolve(queue).available) {
@@ -713,7 +713,7 @@ bool RenderGraphCompiler::BuildSemanticDependencies() {
                     (source_state_unknown || !StatesCompatible(cell.state, next_state));
 
                 bool queue_ownership = false;
-                if (physical_resource && cell.last_domain.queue != RenderGraph::QueueRole::None) {
+                if (physical_resource && cell.last_domain.queue != RenderGraph::QueueRole::Ignore) {
                     const auto src_queue = graph.queue_topology.Resolve(cell.last_domain.queue);
                     const auto dst_queue = graph.queue_topology.Resolve(pass.domain.queue);
                     queue_ownership = IsExclusive(resource) &&
@@ -1003,15 +1003,15 @@ void RenderGraphCompiler::AddBarrier(BarrierDesc desc) {
                                                                    primary_source->access;
     const bool execution_dependency = desc.dst_pass.IsValid() && !desc.sources.empty();
     bool       queue_dependency     = false;
-    if (desc.next_domain.queue != RenderGraph::QueueRole::None) {
+    if (desc.next_domain.queue != RenderGraph::QueueRole::Ignore) {
         const auto dst_native = graph.queue_topology.Resolve(desc.next_domain.queue).native_queue_id;
         if (desc.sources.empty()) {
-            queue_dependency = cell.last_domain.queue != RenderGraph::QueueRole::None &&
+            queue_dependency = cell.last_domain.queue != RenderGraph::QueueRole::Ignore &&
                                graph.queue_topology.Resolve(cell.last_domain.queue).native_queue_id !=
                                    dst_native;
         } else {
             for (const auto& source : desc.sources) {
-                if (source.domain.queue != RenderGraph::QueueRole::None &&
+                if (source.domain.queue != RenderGraph::QueueRole::Ignore &&
                     graph.queue_topology.Resolve(source.domain.queue).native_queue_id != dst_native) {
                     queue_dependency = true;
                     break;
@@ -1080,7 +1080,7 @@ bool RenderGraphCompiler::BuildFinalBarriers() {
                 sources.push_back(cell.last_writer_source);
             }
             bool queue_ownership = false;
-            if (cell.last_domain.queue != RenderGraph::QueueRole::None) {
+            if (cell.last_domain.queue != RenderGraph::QueueRole::Ignore) {
                 const auto src_queue = graph.queue_topology.Resolve(cell.last_domain.queue);
                 const auto dst_queue = graph.queue_topology.Resolve(final->queue);
                 queue_ownership = IsExclusive(resource) && src_queue.family_id != dst_queue.family_id;

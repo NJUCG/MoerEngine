@@ -23,8 +23,6 @@
 
 namespace Moer::Render {
 
-using RenderGraphDetail::ToRHIQueue;
-using RenderGraphDetail::ToRHIQueueBinding;
 
 const RenderGraph::ActiveRecordingOptions& RenderGraph::DefaultActiveRecordingOptions() {
     static const ActiveRecordingOptions options{};
@@ -164,7 +162,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             compiled_plan.queue_batches.begin(),
             compiled_plan.queue_batches.end(),
             [](const CompiledQueueBatch& batch) {
-                return batch.queue.role != QueueRole::Graphics;
+                return batch.queue.queue != QueueRole::Graphics;
             }
         );
         if (active_uses_non_graphics_queue) {
@@ -173,13 +171,13 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     "active non-Graphics queue lowering requires an initialized RHI";
                 return false;
             }
-            const QueueTopology runtime_topology = QueueTopology::FromRHI();
+            const QueueTopology runtime_topology = RenderGraph::DeviceQueueTopology();
             for (const auto& batch : compiled_plan.queue_batches) {
-                if (batch.queue.role == QueueRole::None ||
-                    batch.queue != runtime_topology.Resolve(batch.queue.role)) {
+                if (batch.queue.queue == QueueRole::Ignore ||
+                    batch.queue != runtime_topology.Resolve(batch.queue.queue)) {
                     compile_error =
                         "compiled queue topology does not match the initialized "
-                        "RHI; construct the graph with QueueTopology::FromRHI()";
+                        "RHI; construct the graph with RenderGraph::DeviceQueueTopology()";
                     return false;
                 }
             }
@@ -501,7 +499,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             const auto& unit = units[range.first_unit];
             const auto  handle = unit.pass;
             auto&       pass   = passes[handle.pass_id];
-            const auto  queue  = ToRHIQueue(unit.target_queue.role);
+            const auto  queue  = unit.target_queue.queue;
             if (!pass.record || queue == EQueueType::Ignore) {
                 compile_error = "compiled recording pass has an invalid callback or queue: " + pass.name;
                 return false;
@@ -511,7 +509,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 .command_list = MakeShared<CommandList>(queue),
                 .completion   = RHIRecordingGate::Create(),
                 .gpu_profile_queue_binding =
-                    ToRHIQueueBinding(unit.target_queue),
+                    unit.target_queue,
                 .gpu_profile_source_order =
                     gpu_profiling.try_bind_source ?
                         gpu_profiling.source_order_base +
@@ -531,7 +529,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             for (uint32 offset = 0; offset < range.unit_count; ++offset) {
                 const auto& member_unit = units[range.first_unit + offset];
                 auto& member = passes[member_unit.pass.pass_id];
-                if (!member.record || ToRHIQueue(member_unit.target_queue.role) == EQueueType::Ignore) {
+                if (!member.record || member_unit.target_queue.queue == EQueueType::Ignore) {
                     compile_error = "compiled recording pass has an invalid callback or queue: " + member.name;
                     return false;
                 }

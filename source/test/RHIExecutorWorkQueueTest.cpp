@@ -73,9 +73,7 @@ bool HasNoRejectedGenerationPayload(const CmdSubmit& _submit) {
            _submit.signal_events.empty() &&
            _submit.signal_rejection_keepalives.empty() &&
            !_submit.b_sync &&
-           !_submit.b_tick_profiling &&
            _submit.profiling_phase == ERHIProfilingPhase::Disabled &&
-           !_submit.b_delete_resources &&
            _submit.resource_state_ownership ==
                ERHIResourceStateOwnership::BackendTracked &&
            _submit.translate_execution_class ==
@@ -243,11 +241,11 @@ bool CommandListSignalTracksNativeAcceptanceAndRejection() {
         )) {
         return false;
     }
-    CmdSubmit accepted_submit = accepted_commands.Submit();
+    CmdSubmit accepted_submit = accepted_commands.FinishRecording();
     if (!Expect(
             accepted_submit.signal_events.size() == 1 &&
                 accepted_submit.signal_events.front().value == 3,
-            "CommandList::Submit dropped its native-acceptance signal"
+            "CommandList::FinishRecording dropped its native-acceptance signal"
         )) {
         return false;
     }
@@ -274,7 +272,7 @@ bool CommandListSignalTracksNativeAcceptanceAndRejection() {
         )) {
         return false;
     }
-    CmdSubmit owned_submit = owned_commands.Submit();
+    CmdSubmit owned_submit = owned_commands.FinishRecording();
     if (!Expect(
             !owned_destroyed->load(std::memory_order_acquire) &&
                 owned_submit.callbacks.size() == 1,
@@ -321,7 +319,7 @@ bool CommandListSignalTracksNativeAcceptanceAndRejection() {
     sealed_commands.Signal(&frontend_rejected, 9);
     RHIExecutor::Get().Submit(
         EQueueType::Ignore,
-        sealed_commands.Submit(),
+        sealed_commands.FinishRecording(),
         ERHIExecSubmitFlags::None
     );
     okay &= Expect(
@@ -348,7 +346,7 @@ bool CommandListFenceReentryCannotExtractRejectedGeneration() {
         [&] {
             signal_callbacks.fetch_add(1, std::memory_order_release);
             try {
-                CmdSubmit reentrant = command_list.Submit();
+                CmdSubmit reentrant = command_list.FinishRecording();
                 rejected_payload_escaped.store(
                     !HasNoRejectedGenerationPayload(reentrant),
                     std::memory_order_release
@@ -459,7 +457,7 @@ bool FenceRejectionObservesPublishedHostsAndRetainsOwnedSignals() {
                 first_rejections.fetch_add(
                     1, std::memory_order_release
                 );
-                CmdSubmit reentrant = lifetime_list.Submit();
+                CmdSubmit reentrant = lifetime_list.FinishRecording();
                 // Destroy the original callback-based keepalives while the
                 // outer rejection loop still has a second raw Fence pointer.
                 reentrant.callbacks.clear();
@@ -527,7 +525,7 @@ bool ExportReceiptSignalsOwnDedicatedRejectionKeepalives() {
         Fence* const receipt_identity = receipt.Get();
 
         CommandList commands(EQueueType::Graphics);
-        CmdSubmit   submit = commands.Submit();
+        CmdSubmit   submit = commands.FinishRecording();
         FenceRef    source_receipt{};
         {
             if (_readback) {
@@ -673,7 +671,7 @@ bool CommandDestructorReentryTargetsOnlyFreshGeneration() {
             callback();
         }
     }
-    CmdSubmit fresh = command_list.Submit();
+    CmdSubmit fresh = command_list.FinishRecording();
     const bool fresh_generation_isolated =
         fresh.cmds.empty() && fresh.callbacks.size() == 1 &&
         fresh.success_callbacks.empty() &&
@@ -715,7 +713,7 @@ bool CmdSubmitCallbackCaptureDestructorSeesCompleteReplacement() {
     std::atomic<int> hook_calls{0};
 
     CommandList empty_destination(EQueueType::Graphics);
-    CmdSubmit destination = empty_destination.Submit();
+    CmdSubmit destination = empty_destination.FinishRecording();
     auto hook = std::make_shared<FinalReleaseHook>();
     hook->threw = &hook_threw;
     hook->callback = [&] {
@@ -744,9 +742,8 @@ bool CmdSubmitCallbackCaptureDestructorSeesCompleteReplacement() {
     incoming_commands.EndTimestampQuery(query);
     const QueryFuture query_future = query.GetFuture();
     incoming_commands.Signal(&incoming_signal, 29);
-    CmdSubmit incoming = incoming_commands.Submit();
+    CmdSubmit incoming = incoming_commands.FinishRecording();
     incoming.b_sync = true;
-    incoming.b_delete_resources = true;
     incoming.SetProfilingPhase(ERHIProfilingPhase::Begin);
     incoming.SetResourceStateOwnership(
         ERHIResourceStateOwnership::Compiled
@@ -779,7 +776,7 @@ bool CmdSubmitCallbackCaptureDestructorSeesCompleteReplacement() {
         observed->query_tokens.size() == expected_query_tokens &&
         observed->signal_events.size() == expected_signals &&
         observed->signal_events.front().value == 29 &&
-        observed->b_sync && observed->b_delete_resources &&
+        observed->b_sync &&
         observed->ProfilingPhase() == ERHIProfilingPhase::Begin &&
         observed->resource_state_ownership ==
             ERHIResourceStateOwnership::Compiled &&
@@ -831,7 +828,7 @@ bool CommandListCallbackCaptureDestructorSeesCompleteReplacement() {
     hook->threw = &hook_threw;
     hook->callback = [&] {
         hook_calls.fetch_add(1, std::memory_order_release);
-        observed.emplace(destination.Submit());
+        observed.emplace(destination.FinishRecording());
     };
     destination.AddCallback([hook] {});
     hook.reset();
@@ -928,7 +925,7 @@ bool FrontendQueryRejectionTerminalizesBeforeOrdinaryCallbacks() {
 
     RHIExecutor::Get().Submit(
         EQueueType::Ignore,
-        commands.Submit(),
+        commands.FinishRecording(),
         ERHIExecSubmitFlags::None
     );
 
@@ -1019,7 +1016,7 @@ bool FrontendCompletionRejectionIsOneTerminalTransaction() {
 
     RHIExecutor::Get().Submit(
         EQueueType::Ignore,
-        commands.Submit(),
+        commands.FinishRecording(),
         ERHIExecSubmitFlags::None
     );
 
@@ -1114,7 +1111,7 @@ bool FrontendPresentRejectionPublishesBatchBeforeReceipt() {
     present.receipt = receipt;
     RHIExecutor::Get().Submit(
         EQueueType::Graphics,
-        commands.Submit(),
+        commands.FinishRecording(),
         ERHIExecSubmitFlags::None,
         &present
     );
@@ -1205,7 +1202,7 @@ bool DeferredOpaqueCancellationTicketSurvivesSubmit() {
 
     const bool callback_was_deferred =
         query_callbacks.load(std::memory_order_acquire) == 0;
-    CmdSubmit submit = commands.Submit();
+    CmdSubmit submit = commands.FinishRecording();
     const bool ticket_transferred =
         submit.query_publish_batch.Valid() &&
         submit.query_tokens.size() == 1;
@@ -1232,7 +1229,7 @@ bool DeferredOpaqueCancellationTicketSurvivesSubmit() {
            ) &&
            Expect(
                ticket_transferred,
-               "CommandList::Submit dropped the deferred cancellation ticket or tokens"
+               "CommandList::FinishRecording dropped the deferred cancellation ticket or tokens"
            ) &&
            Expect(
                query_callbacks.load(std::memory_order_acquire) == 1,
@@ -1313,7 +1310,7 @@ bool DirectCommandListGroupPreflightRejectsEverySource() {
                 );
                 try {
                     suffix_reentrant_submit.emplace(
-                        command_lists[2].Submit()
+                        command_lists[2].FinishRecording()
                     );
                 } catch (...) {
                     suffix_reentrant_submit_threw.store(
@@ -1591,7 +1588,7 @@ bool DirectCommandListGroupPartialMaterializationFailureIsAtomic() {
                      ++source_index) {
                     try {
                         reentrant_submits[source_index].emplace(
-                            command_lists[source_index].Submit()
+                            command_lists[source_index].FinishRecording()
                         );
                     } catch (...) {
                         reentrant_submit_threw.store(
@@ -2054,11 +2051,11 @@ bool RecordingPreflightFailureTerminalizesEveryCompletionGeneration() {
             );
             try {
                 // Publication and notification are externally re-entrant.
-                // Even though the last source has not reached Submit(), its
+                // Even though the last source has not reached FinishRecording(), its
                 // rejected generation must already be detached before the
                 // first source's completion callback can inspect it.
                 completion_reentrant_submit.emplace(
-                    last_list->Submit()
+                    last_list->FinishRecording()
                 );
             } catch (...) {
                 completion_reentrant_submit_threw.store(
@@ -2169,7 +2166,7 @@ bool SubmitRecordingRefreshesAStaleQueryCancellationView() {
     {
         // Even an empty Submit rotates the CommandList cancellation domain.
         // The caller intentionally publishes the still-valid prior view below.
-        CmdSubmit prior_generation = command_list->Submit();
+        CmdSubmit prior_generation = command_list->FinishRecording();
     }
 
     QueryToken current_query =
@@ -2240,7 +2237,7 @@ bool SubmitRecordingRefreshesAStaleCompletionCancellationView() {
     GpuCompletionCancellationView stale_cancellation =
         command_list->GetGpuCompletionCancellationView();
     {
-        CmdSubmit prior_generation = command_list->Submit();
+        CmdSubmit prior_generation = command_list->FinishRecording();
     }
 
     const GpuCompletionFuture current_future =
@@ -2606,7 +2603,7 @@ bool FailedRecordingDrainsCleanupExactlyOnce() {
     first_list->AddSuccessCallback([&success_callbacks] { success_callbacks.fetch_add(1); });
     second_list->AddSuccessCallback([&success_callbacks] { success_callbacks.fetch_add(1); });
     // A producer exception may bypass a manual PopScope. The rejection path
-    // must drain cleanup without calling Submit(), whose Debug contract
+    // must drain cleanup without calling FinishRecording(), whose Debug contract
     // intentionally rejects an unmatched scope.
     first_list->PushScope("Unclosed failed producer scope");
 
@@ -2649,8 +2646,8 @@ bool FailedRecordingDrainsCleanupExactlyOnce() {
         success_callbacks.load() == 0,
         "failed recording group ran a success-only callback"
     );
-    CmdSubmit drained_first  = first_list->Submit();
-    CmdSubmit drained_second = second_list->Submit();
+    CmdSubmit drained_first  = first_list->FinishRecording();
+    CmdSubmit drained_second = second_list->FinishRecording();
     okay &= Expect(
         drained_first.cmds.empty() && drained_first.callbacks.empty() &&
             drained_first.success_callbacks.empty() && drained_first.segments.empty() &&
@@ -2722,7 +2719,7 @@ bool FailedCommitRejectsCompletedSources() {
         "failed graph commit ran a success-only callback"
     );
 
-    CmdSubmit drained = command_list->Submit();
+    CmdSubmit drained = command_list->FinishRecording();
     okay &= Expect(
         drained.cmds.empty() && drained.callbacks.empty() &&
             drained.success_callbacks.empty() && drained.segments.empty(),
@@ -2893,7 +2890,7 @@ bool MetadataFailureRejectsEveryProducerSignal() {
             );
             try {
                 metadata_reentrant_submit.emplace(
-                    transferred_source->Submit()
+                    transferred_source->FinishRecording()
                 );
             } catch (...) {
                 metadata_reentrant_submit_threw.store(
@@ -3122,7 +3119,7 @@ bool ShutdownDrainsTerminalSourceBehindPendingHead() {
     // drain only the terminal source's ordinary cleanup exactly once.
     RHIExecutor::ShutDown();
 
-    CmdSubmit drained_terminal = terminal_list->Submit();
+    CmdSubmit drained_terminal = terminal_list->FinishRecording();
     const bool okay =
         Expect(
             ordinary_callbacks.load() == 1,
@@ -3220,7 +3217,7 @@ bool ShutdownUsesOneTerminalSnapshotForSignalAndQueryNotification() {
     );
     RHIExecutor::ShutDown();
 
-    CmdSubmit drained_promoted = promoted_list->Submit();
+    CmdSubmit drained_promoted = promoted_list->FinishRecording();
     const std::optional<QueryResult> result =
         promoted_future.TryGet();
     return Expect(

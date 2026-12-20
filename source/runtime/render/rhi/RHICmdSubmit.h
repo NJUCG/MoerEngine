@@ -108,11 +108,7 @@ struct CmdSubmit {
 
     // Execution policy, profiling phase, and debug label metadata.
     bool b_sync{false}; // force sync queue timeline
-    // Kept as a compatibility bit for code which treats profiling as a submit
-    // capability. profiling_phase is authoritative for split frames.
-    bool                       b_tick_profiling{false};
     ERHIProfilingPhase         profiling_phase{ERHIProfilingPhase::Disabled};
-    bool                       b_delete_resources{false};
     ERHIResourceStateOwnership resource_state_ownership{ERHIResourceStateOwnership::BackendTracked};
     ERHITranslateExecutionClass translate_execution_class{ERHITranslateExecutionClass::Parallel};
     // Non-zero only for a validated upper-level queue DAG. Backends may use
@@ -164,30 +160,22 @@ struct CmdSubmit {
         return resource_state_ownership != ERHIResourceStateOwnership::BackendTracked;
     }
 
-    CmdSubmit&& DeleteResources() {
-        b_delete_resources = true;
-        return std::move(*this);
-    }
-
     CmdSubmit&& TickProfiling() {
-        b_tick_profiling = true;
-        profiling_phase  = ERHIProfilingPhase::Complete;
-        return std::move(*this);
+        return SetProfilingPhase(ERHIProfilingPhase::Complete);
     }
 
     CmdSubmit&& SetProfilingPhase(ERHIProfilingPhase phase) {
-        profiling_phase  = phase;
-        b_tick_profiling = phase != ERHIProfilingPhase::Disabled;
+        profiling_phase = phase;
         return std::move(*this);
     }
 
-    ERHIProfilingPhase ProfilingPhase() const noexcept {
-        // Preserve Complete semantics for any legacy producer which still
-        // writes the compatibility bit directly.
-        return profiling_phase != ERHIProfilingPhase::Disabled ?
-                   profiling_phase :
-               b_tick_profiling ? ERHIProfilingPhase::Complete :
-                                  ERHIProfilingPhase::Disabled;
+    ERHIProfilingPhase ProfilingPhase() const noexcept { return profiling_phase; }
+
+    // Empty command streams may still own completion callbacks, queries and synchronization.
+    bool HasWork() const noexcept {
+        return lifetime || !cmds.empty() || !callbacks.empty() || !success_callbacks.empty() ||
+               !gpu_completion_tokens.empty() || !query_tokens.empty() || !wait_events.empty() ||
+               !signal_events.empty() || b_sync || EmitsProfilingQueries();
     }
 
     bool EmitsProfilingQueries() const noexcept {

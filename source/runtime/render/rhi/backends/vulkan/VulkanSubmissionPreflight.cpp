@@ -119,7 +119,7 @@ BatchPreflightResult ValidateBatch(const RHISubmissionBatch& batch) {
         const RHISubmissionRequest& entry           = batch.submits[source_index];
         const CmdSubmit&            submit          = entry.submit;
         const RHISourceSubmitPlan&  source_plan     = topology.source_plans[source_index];
-        const bool                  submit_has_work = !submit.cmds.empty() || SubmitHasSideEffects(submit);
+        const bool                  submit_has_work = submit.HasWork();
 
         if (!IsNativeQueue(entry.queue)) {
             return RejectPreflight("invalid source queue", source_index);
@@ -161,7 +161,7 @@ BatchPreflightResult ValidateBatch(const RHISubmissionBatch& batch) {
                 "multi-segment source contains timestamp query", source_index
             );
         }
-        if (multi_segment && (submit.b_sync || submit.b_delete_resources ||
+        if (multi_segment && (submit.b_sync ||
                               submit.ProfilingPhase() != ERHIProfilingPhase::Disabled)) {
             return RejectPreflight("multi-segment source contains unsupported control payload", source_index);
         }
@@ -175,7 +175,7 @@ BatchPreflightResult ValidateBatch(const RHISubmissionBatch& batch) {
         }
         if (!runtime_payload_segment &&
             (!submit.cached_args.empty() || !submit.debug_label.empty() || submit.b_sync ||
-             submit.b_delete_resources || submit.ProfilingPhase() != ERHIProfilingPhase::Disabled)) {
+             submit.ProfilingPhase() != ERHIProfilingPhase::Disabled)) {
             return RejectPreflight("Copy-only source contains unsupported runtime payload", source_index);
         }
 
@@ -246,7 +246,7 @@ BatchPreflightResult ValidateBatch(const RHISubmissionBatch& batch) {
             if (!submit.cached_args.empty()) {
                 return RejectPreflight("Copy submit contains cached arguments", source_index);
             }
-            if (submit.b_sync || submit.b_tick_profiling || submit.b_delete_resources) {
+            if (submit.b_sync || submit.EmitsProfilingQueries()) {
                 return RejectPreflight("Copy submit contains unsupported control flags", source_index);
             }
             if (!submit.debug_label.empty()) {

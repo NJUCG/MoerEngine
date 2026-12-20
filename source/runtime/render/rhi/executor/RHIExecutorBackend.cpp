@@ -47,7 +47,7 @@ public:
         });
 
         for (RHISubmissionRequest& entry : batch.submits) {
-            if (!SubmitHasWork(entry.submit)) {
+            if (!entry.submit.HasWork()) {
                 continue;
             }
             if (last_queue.has_value() && UsesDifferentNativeQueue(*last_queue, entry.queue)) {
@@ -112,7 +112,7 @@ private:
         const RHIQueueTopology queue_topology =
             RenderDevice::Get().GetQueueTopology();
         for (const RHISubmissionRequest& entry : batch.submits) {
-            if (SubmitHasWork(entry.submit) &&
+            if (entry.submit.HasWork() &&
                 !queue_topology.Resolve(entry.queue).available) {
                 throw std::runtime_error(
                     "legacy RHI backend received work for an unavailable queue"
@@ -220,9 +220,7 @@ private:
         submit.wait_events.clear();
         submit.signal_events.clear();
         submit.b_sync             = false;
-        submit.b_tick_profiling   = false;
         submit.profiling_phase    = ERHIProfilingPhase::Disabled;
-        submit.b_delete_resources = false;
         submit.resource_state_ownership =
             ERHIResourceStateOwnership::BackendTracked;
         submit.translate_execution_class =

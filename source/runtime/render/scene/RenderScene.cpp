@@ -16,7 +16,7 @@ void SubmitSceneCommands(CommandList& commands) {
     commands.Signal(accepted, 1);
     const bool profile_legacy =
         !commands.HasGpuScopeRecorder() && !commands.IsLegacyGpuProfilingSuppressedForGeneration();
-    auto submit = commands.Submit();
+    auto submit = commands.FinishRecording();
     if (profile_legacy) {
         submit.TickProfiling();
     }

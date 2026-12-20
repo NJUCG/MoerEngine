@@ -47,7 +47,7 @@ inline void InitializeGraphicsTextures(std::span<const TextureRef> textures, Ren
         return;
     }
     commands.Barriers(barriers);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
 }
 
 inline void InitializeGraphicsTexture(TextureRef texture, RenderGraph::TextureAccessType boundary = RenderGraph::TextureAccessType::Sampled) {

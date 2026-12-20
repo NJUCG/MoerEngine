@@ -36,7 +36,7 @@ std::span<Moer::byte> Bytes(T& value) {
     return {reinterpret_cast<Moer::byte*>(value.data()), value.size() * sizeof(value[0])};
 }
 void Submit(CommandList& list, EQueueType type = EQueueType::Graphics) {
-    RHIExecutor::Get().Submit(type, list.Submit());
+    RHIExecutor::Get().Submit(type, list.FinishRecording());
     RHIExecutor::Get().Sync();
 }
 ReadbackResult Result(ReadbackFuture future) {
@@ -262,7 +262,7 @@ void Compute() {
     Require(actual && *actual == Array<uint32>({8, 9, 10, 11}), "Bindless compute mismatch");
     CommandList empty_update;
     empty_update.UpdateBindlessArray(bindless);
-    Require(empty_update.Submit().cmds.empty(), "Empty bindless update inserted a null command");
+    Require(empty_update.FinishRecording().cmds.empty(), "Empty bindless update inserted a null command");
     std::cout << "multiple constants, compute, bindless and readback futures passed\n";
 }
 void SubresourcesAndClears() {

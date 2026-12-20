@@ -9,31 +9,6 @@
 
 namespace Moer::Render::RenderGraphDetail {
 
-[[nodiscard]] inline EQueueType ToRHIQueue(RenderGraph::QueueRole queue) noexcept {
-    switch (queue) {
-        case RenderGraph::QueueRole::Graphics:
-            return EQueueType::Graphics;
-        case RenderGraph::QueueRole::Compute:
-            return EQueueType::Compute;
-        case RenderGraph::QueueRole::Copy:
-            return EQueueType::Copy;
-        case RenderGraph::QueueRole::None:
-            return EQueueType::Ignore;
-    }
-    return EQueueType::Ignore;
-}
-
-[[nodiscard]] inline RHIQueueBinding ToRHIQueueBinding(
-    const RenderGraph::QueueBinding& binding
-) noexcept {
-    return RHIQueueBinding{
-        .queue           = ToRHIQueue(binding.role),
-        .native_queue_id = binding.native_queue_id,
-        .family_id       = binding.family_id,
-        .available       = binding.available,
-    };
-}
-
 [[nodiscard]] inline RenderGraph::TextureAspect
 RaiseTextureAspects(ETextureAspectFlags aspects) noexcept {
     RenderGraph::TextureAspect result = RenderGraph::TextureAspect::None;

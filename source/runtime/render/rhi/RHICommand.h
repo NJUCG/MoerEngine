@@ -195,7 +195,7 @@ class CommandList {
 
 public:
     // A graph-managed recorder owns this lease while user code is allowed to
-    // append commands. Submit() and rejection draining fail before mutating
+    // append commands. FinishRecording() and rejection draining fail before mutating
     // the list until the lease is released, so an untrusted record callback
     // cannot split or publish a partially lowered command stream.
     class RENDER_API ManagedRecordingLease final {
@@ -926,7 +926,7 @@ public:
     // mutating this CommandList before it is called. It destructively drops all
     // partial GPU commands, cached arguments, success callbacks and unclosed
     // scopes, returning only ordinary callbacks that must run for CPU/resource
-    // cleanup. Unlike Submit(), this never creates a GPU-submittable payload.
+    // cleanup. Unlike FinishRecording(), this never creates a GPU-submittable payload.
     RENDER_API Array<std::function<void()>> DrainOrdinaryCallbacksForRejection();
 
     // Transaction-wide rejection first phase. It detaches signals and cleanup
@@ -940,13 +940,13 @@ public:
         RecordingRejectionPreparation&& preparation
     ) noexcept;
 
-    RENDER_API CmdSubmit Submit();
+    RENDER_API CmdSubmit FinishRecording();
 
     /**
      * Seals an independently recorded frontend list and appends its complete
      * payload to this list. No RHI/native submission is created. Command,
      * cached-argument, callback, query, completion and signal order is
-     * preserved; the destination's eventual Submit() remains the sole native
+     * preserved; the destination's eventual FinishRecording() remains the sole native
      * submission boundary.
      *
      * Both lists must target the same queue and resource-state ownership
@@ -1163,7 +1163,7 @@ private:
 
 // Non-copyable, non-movable RAII wrapper used by high-level render code. It guarantees that a
 // visual/timestamp scope is closed on every return path and prevents a scope
-// from leaking across CommandList::Submit(). Keeping the guard immobile also
+// from leaking across CommandList::FinishRecording(). Keeping the guard immobile also
 // prevents a non-top scope from being moved and accidentally popping a nested
 // marker.
 class [[nodiscard]] ScopedGpuMarker {

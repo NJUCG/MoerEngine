@@ -109,7 +109,7 @@ RasterRenderer::RasterRenderer(
     raster_context.UploadExternalFrameBuffers();
 
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics, cmd_list.Submit(), ERHIExecSubmitFlags::FlushGPU
+        EQueueType::Graphics, cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
     );
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
@@ -150,7 +150,7 @@ RasterRenderer::RasterRenderer(
 
     cmd_list.UpdateBindlessArray(bindless_array);
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics, cmd_list.Submit(), ERHIExecSubmitFlags::FlushGPU
+        EQueueType::Graphics, cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
     );
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
@@ -568,7 +568,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
     // any already-recorded resize prefix before scene-update Copy/Graphics
     // sources so source_order remains consistent with execution order.
     if (gpu_profile_frame.Valid() && !cmd_list.IsEmpty()) {
-        CmdSubmit prefix_submit = cmd_list.Submit().DebugLabel(
+        CmdSubmit prefix_submit = cmd_list.FinishRecording().DebugLabel(
             std::format("Raster Frame {}/Prefix", frame_packet.frame_id),
             GpuMarkerPalette::Transfer()
         );
@@ -624,7 +624,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 cmd_list.UpdateBindlessArray(bindless_array);
             }
             RHIExecutor::Get().Submit(
-                EQueueType::Graphics, cmd_list.Submit(), ERHIExecSubmitFlags::FlushGPU
+                EQueueType::Graphics, cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
             );
             RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         }
@@ -839,7 +839,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             // default (native/family zero).
             MOER_PROFILE_SCOPE("Raster.GraphLifetime");
             RenderGraph graph(
-                "RasterFrame", RenderGraph::QueueTopology::FromRHI()
+                "RasterFrame", RenderGraph::DeviceQueueTopology()
             );
             auto compile_and_record = [&](RenderGraph& graph) {
                 if (graph.Compile(render_graph_debug_dump ? RenderGraph::DependencyDiagnostics::Enabled :
@@ -1166,7 +1166,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                 cmd_list.Signal(prefix_accepted, 1);
                 RHIExecutor::Get().Submit(
                     EQueueType::Graphics,
-                    cmd_list.Submit().SetProfilingPhase(ERHIProfilingPhase::Begin),
+                    cmd_list.FinishRecording().SetProfilingPhase(ERHIProfilingPhase::Begin),
                     ERHIExecSubmitFlags::FlushGPU
                 );
                 RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -1380,7 +1380,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
             };
 #if WITH_CUDA
             if (run_cuda) {
-                RenderGraph postprocess_graph("RasterAfterCUDA", RenderGraph::QueueTopology::FromRHI());
+                RenderGraph postprocess_graph("RasterAfterCUDA", RenderGraph::DeviceQueueTopology());
                 import_graph_resources(postprocess_graph);
                 processing_image_resource = graph_resources.lighting_output;
                 add_postprocess(postprocess_graph);
@@ -1451,13 +1451,12 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
     {
         MOER_PROFILE_SCOPE("Raster.SubmitFrame");
         CmdSubmit frame_submit =
-            cmd_list.Submit()
+            cmd_list.FinishRecording()
                 .DebugLabel(
                     std::format("Raster Frame {}", frame_packet.frame_id),
                     GpuMarkerPalette::Frame()
                 )
-                .Signal(timeline, time)
-                .DeleteResources();
+                .Signal(timeline, time);
         if (split_graph_profiling_frame) {
             frame_submit.SetProfilingPhase(ERHIProfilingPhase::End);
         } else {

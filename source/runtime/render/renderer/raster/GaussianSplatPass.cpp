@@ -882,7 +882,7 @@ TextureRef GaussianSplatPass::RecordAccumulation(
     bool is_engine_view, bool needs_reference, BufferRef shadow_data, BindlessArrayRef shadow_bindless,
     Array<TextureRef> shadow_maps
 ) {
-    RenderGraph graph("Gaussian accumulation", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("Gaussian accumulation", RenderGraph::DeviceQueueTopology());
     AddAccumulationToGraph(graph, scene, camera, resolution, is_editor_view, is_invalid_scene, settings,
         std::move(opaque_depth), is_engine_view, needs_reference, std::move(shadow_data), std::move(shadow_bindless), std::move(shadow_maps));
     RecordGraphicsUploadGraph(graph, commands);
@@ -890,7 +890,7 @@ TextureRef GaussianSplatPass::RecordAccumulation(
 }
 TextureRef GaussianSplatPass::RecordDisplay(CommandList& commands, GaussianViewSettings settings) {
     auto& state = *m_impl;
-    RenderGraph graph("Gaussian display", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("Gaussian display", RenderGraph::DeviceQueueTopology());
     GaussianStageGraph stages(graph, "Gaussian.Display");
     GaussianDispatchParams param{};
     param.job = uint4(static_cast<uint>(settings.display_mode), static_cast<uint>(settings.debug_view), 0, 0);

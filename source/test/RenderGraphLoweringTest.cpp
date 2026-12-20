@@ -176,7 +176,7 @@ void TestReverseDependencyUsesCompiledOrder(TestSuite& suite) {
     graph.SetInitialState(shared, RenderGraph::BufferAccessType::ShaderRead,
                           RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
     graph.SetInitialState(produced, RenderGraph::BufferBoundary::Undefined,
-                          RenderGraph::QueueRole::None, RenderGraph::AccessMode::None);
+                          RenderGraph::QueueRole::Ignore, RenderGraph::AccessMode::None);
     std::optional<RenderGraph::PassBuilder> first_builder;
     std::vector<std::string_view> callbacks;
     const auto first_reader = graph.AddRecordPass(
@@ -306,7 +306,7 @@ void TestTextureFanInAndDeterminism(TestSuite& suite) {
     graph.SetInitialState(
         color,
         RenderGraph::TextureBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         range
     );
@@ -509,7 +509,7 @@ void TestDepthAttachmentReadUsesBackendAttachmentLayout(TestSuite& suite) {
     graph.SetInitialState(
         depth,
         RenderGraph::TextureBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     graph.AddRecordPass(
@@ -568,7 +568,7 @@ void TestCompatibleShaderReadersShareVisibility(TestSuite& suite) {
     TextureRef                 texture = MoerNew(FakeTexture)(1, 1, ETextureAspectFlags::COLOR);
     RenderGraph                graph(name);
     const auto                 image = graph.ImportTexture("Input", texture, {.mip_count = 1, .layer_count = 1, .aspects = RenderGraph::TextureAspect::Color});
-    graph.SetInitialState(image, RenderGraph::TextureBoundary::Undefined, RenderGraph::QueueRole::None, RenderGraph::AccessMode::None);
+    graph.SetInitialState(image, RenderGraph::TextureBoundary::Undefined, RenderGraph::QueueRole::Ignore, RenderGraph::AccessMode::None);
     graph.AddRecordPass("Produce", [=](RenderGraph::PassBuilder& pass) {
         pass.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Transfer)
             .Write(image, RenderGraph::TextureAccessType::TransferDestination);
@@ -630,7 +630,7 @@ void TestTransferSourceLowering(TestSuite& suite) {
     graph.SetInitialState(
         color,
         RenderGraph::TextureBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     const auto writer = graph.AddRecordPass(
@@ -1002,7 +1002,7 @@ void TestSameNativePhysicalBarrierRetainsSourceScope(TestSuite& suite) {
     graph.SetInitialState(
         data,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     graph.AddRecordPass(
@@ -1080,7 +1080,7 @@ void TestSameFamilyQueueBarrierLowersToAcquire(TestSuite& suite) {
     graph.SetInitialState(
         data,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     graph.AddRecordPass(
@@ -1156,7 +1156,7 @@ void TestMixedQueueFanInRetainsLocalSourceScope(TestSuite& suite) {
     graph.SetInitialState(
         data,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     graph.AddRecordPass(
@@ -1254,7 +1254,7 @@ void TestCrossFamilyExclusiveOwnershipLowersPairedTransfer(TestSuite& suite) {
     graph.SetInitialState(
         data,
         RenderGraph::TextureBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     const auto producer = graph.AddRecordPass(
@@ -1417,7 +1417,7 @@ void TestCrossFamilyOwnershipFanInUsesOneReleaseOwner(TestSuite& suite) {
         }
     );
     graph.SetInitialState(
-        data, RenderGraph::BufferBoundary::Undefined, RenderGraph::QueueRole::None, RenderGraph::AccessMode::None
+        data, RenderGraph::BufferBoundary::Undefined, RenderGraph::QueueRole::Ignore, RenderGraph::AccessMode::None
     );
     graph.AddRecordPass(
         "GraphicsWrite",
@@ -1707,7 +1707,7 @@ void TestFailClosedContracts(TestSuite& suite) {
         graph.SetInitialState(
             handle,
             RenderGraph::TextureBoundary::Undefined,
-            RenderGraph::QueueRole::None,
+            RenderGraph::QueueRole::Ignore,
             RenderGraph::AccessMode::None
         );
         graph.AddRecordPass(
@@ -1837,7 +1837,7 @@ void TestFailClosedContracts(TestSuite& suite) {
         graph.SetInitialState(
             handle,
             RenderGraph::BufferBoundary::Undefined,
-            RenderGraph::QueueRole::None,
+            RenderGraph::QueueRole::Ignore,
             RenderGraph::AccessMode::None
         );
         graph.AddRecordPass(

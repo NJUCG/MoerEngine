@@ -814,7 +814,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                 state.rt_ctx->FillLowDiscrepancySequence(cmd_list);
                 cmd_list.UpdateBindlessArray(bindless_array);
             }
-            RHIExecutor::Get().Submit(EQueueType::Graphics, cmd_list.Submit(), ERHIExecSubmitFlags::FlushGPU);
+            RHIExecutor::Get().Submit(EQueueType::Graphics, cmd_list.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
             RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         }
 
@@ -1025,7 +1025,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         {
             RenderGraph graph(
                 "Raytracing.Frame",
-                RenderGraph::QueueTopology::FromRHI()
+                RenderGraph::DeviceQueueTopology()
             );
             RTGraphFrameSetupResources setup_resources{};
             const bool setup_passes_added = state.frame_setup_pass->AddPasses(
@@ -1169,7 +1169,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                     static_cast<void>(ensure_next_profile_source(
                         cmd_list, graphics_profile_binding
                     ));
-                    CmdSubmit prefix_submit = cmd_list.Submit().DebugLabel(
+                    CmdSubmit prefix_submit = cmd_list.FinishRecording().DebugLabel(
                         std::format("Raytracing Frame {}/Graph Prefix", frame_packet.frame_id),
                         GpuMarkerPalette::Renderer()
                     );
@@ -1268,7 +1268,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                         // A failed caller-owned graph source must never leak
                         // into the unrelated UI/present tail generation.
                         CmdSubmit rejected_graph_generation =
-                            cmd_list.Submit();
+                            cmd_list.FinishRecording();
                         static_cast<void>(rejected_graph_generation);
                     }
                     // ExecuteFrontendRecordingPlan joins every producer and fails the
@@ -1307,7 +1307,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                     .IsLegacyGpuProfilingSuppressedForGeneration();
             export_submission.Reset(device.CreateFence());
             CmdSubmit export_submit =
-                cmd_list.Submit()
+                cmd_list.FinishRecording()
                     .DebugLabel(
                         std::format("Raytracing Export Frame {}", frame_packet.frame_id),
                         GpuMarkerPalette::Frame()
@@ -1423,7 +1423,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
             // packet.
             frame_tail_marker->Close();
             frame_tail_marker.reset();
-            static_cast<void>(cmd_list.Submit());
+            static_cast<void>(cmd_list.FinishRecording());
             static_cast<void>(ensure_next_profile_source(
                 cmd_list, graphics_profile_binding
             ));
@@ -1444,7 +1444,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
         } catch (...) {
             frame_tail_marker->Close();
             frame_tail_marker.reset();
-            static_cast<void>(cmd_list.Submit());
+            static_cast<void>(cmd_list.FinishRecording());
             static_cast<void>(ensure_next_profile_source(
                 cmd_list, graphics_profile_binding
             ));
@@ -1467,10 +1467,9 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
     frame_tail_marker->Close();
     time++;
     CmdSubmit frame_submit =
-        cmd_list.Submit()
+        cmd_list.FinishRecording()
             .DebugLabel(std::format("Raytracing Frame {}", frame_packet.frame_id), GpuMarkerPalette::Frame())
-            .Signal(timeline, time)
-            .DeleteResources();
+            .Signal(timeline, time);
     if (export_submission.IsActive()) {
         // The final UI/present tail belongs to the same frame transaction as
         // the separately submitted export prefix. A rejected prefix must not

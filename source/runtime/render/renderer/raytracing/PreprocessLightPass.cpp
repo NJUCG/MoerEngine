@@ -517,7 +517,7 @@ bool PrepareLightPass::AddPasses(
             buffer,
             initialized ? RenderGraph::BufferBoundaryState{RenderGraph::BufferAccessType::ShaderRead} :
                           RenderGraph::BufferBoundaryState{RenderGraph::BufferBoundary::Undefined},
-            initialized ? RenderGraph::QueueRole::Graphics : RenderGraph::QueueRole::None,
+            initialized ? RenderGraph::QueueRole::Graphics : RenderGraph::QueueRole::Ignore,
             initialized ? RenderGraph::AccessMode::Read : RenderGraph::AccessMode::None
         );
     };
@@ -531,7 +531,7 @@ bool PrepareLightPass::AddPasses(
         payload->local_light_pdf_initialized ? RenderGraph::TextureBoundaryState{RenderGraph::TextureAccessType::Sampled} :
                                                RenderGraph::TextureBoundaryState{RenderGraph::TextureBoundary::Undefined},
         payload->local_light_pdf_initialized ? RenderGraph::QueueRole::Graphics :
-                                               RenderGraph::QueueRole::None,
+                                               RenderGraph::QueueRole::Ignore,
         payload->local_light_pdf_initialized ? RenderGraph::AccessMode::Read : RenderGraph::AccessMode::None
     );
 

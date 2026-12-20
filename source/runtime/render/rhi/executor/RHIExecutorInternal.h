@@ -13,16 +13,6 @@ inline bool IsSubmissionQueue(EQueueType queue) {
     return queue == EQueueType::Graphics || queue == EQueueType::Compute || queue == EQueueType::Copy;
 }
 
-inline bool SubmitHasWork(const CmdSubmit& submit) {
-    return submit.lifetime || !submit.cmds.empty() || !submit.callbacks.empty() ||
-           !submit.success_callbacks.empty() ||
-           !submit.gpu_completion_tokens.empty() ||
-           !submit.query_tokens.empty() ||
-           !submit.wait_events.empty() ||
-           !submit.signal_events.empty() || submit.b_sync ||
-           submit.b_tick_profiling || submit.b_delete_resources;
-}
-
 struct PreparedCommandListRejection {
     std::optional<CmdSubmit> payload{};
 };

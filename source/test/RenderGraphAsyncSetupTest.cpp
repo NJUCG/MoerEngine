@@ -1205,7 +1205,7 @@ void TestRestrictedPrepareRHIBarrier(
         "RestrictedPrepare",
         7,
         [&](const int& input) {
-            static_cast<void>(restricted_cmd_list.Submit());
+            static_cast<void>(restricted_cmd_list.FinishRecording());
             return input;
         }
     );
@@ -1227,7 +1227,7 @@ void TestRestrictedPrepareRHIBarrier(
         "UnsafePrepare",
         11,
         [&](const int& input) {
-            static_cast<void>(unsafe_cmd_list.Submit());
+            static_cast<void>(unsafe_cmd_list.FinishRecording());
             return input * 2;
         }
     );

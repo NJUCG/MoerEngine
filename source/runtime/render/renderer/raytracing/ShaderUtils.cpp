@@ -94,7 +94,7 @@ void ShaderUtils::GenerateLowDiscrepancySequence(
         data[num++] = static_cast<int8>((v - 0.5f) * radius_scale);
     }
 
-    RenderGraph graph("RT.NeighborOffsets", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("RT.NeighborOffsets", RenderGraph::DeviceQueueTopology());
     const auto output = ImportRTGraphBuffer(graph, "Offsets", BufferRef(_output.GetBuffer()));
     graph.SetInitialState(output, RenderGraph::BufferAccessType::ShaderRead, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
     graph.Export(output, RenderGraph::BufferAccessType::ShaderRead, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
@@ -121,7 +121,7 @@ void ShaderUtils::GenerateMipPdf(
         return;
     }
 
-    RenderGraph graph("RT.EnvironmentPdf", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("RT.EnvironmentPdf", RenderGraph::DeviceQueueTopology());
     const auto input = ImportSampledTexture(graph, "Environment", _env_map.GetTexture());
     const auto output = ImportSampledTexture(graph, "Pdf", _integrated_mips.front().GetTexture());
     uint32      width = _env_map.extent.x, height = _env_map.extent.y;
@@ -168,7 +168,7 @@ void ShaderUtils::GenerateMipsChunk(CommandList& cmd_list, std::span<TextureView
 
 void ShaderUtils::GenerateMips(CommandList& commands, std::span<TextureView> mips) {
     if (mips.size() < 2) { return; }
-    RenderGraph graph("RT.GenerateMips", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("RT.GenerateMips", RenderGraph::DeviceQueueTopology());
     const auto texture = ImportSampledTexture(graph, "Image", mips.front().GetTexture());
     for (uint32 i = 0; i + 1 < mips.size(); i += 5) {
         const auto chunk = mips.subspan(i, std::min<size_t>(6, mips.size() - i));
@@ -193,7 +193,7 @@ void ShaderUtils::SampleTextureCS(
     TextureView  input_texture,
     TextureView  output_texture
 ) {
-    RenderGraph graph("RT.SampleTexture", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("RT.SampleTexture", RenderGraph::DeviceQueueTopology());
     const auto input = ImportSampledTexture(graph, "Input", input_texture.GetTexture());
     const auto output = ImportSampledTexture(graph, "Output", output_texture.GetTexture());
     graph.AddRecordPass(

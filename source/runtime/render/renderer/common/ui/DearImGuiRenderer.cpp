@@ -358,7 +358,7 @@ static uint32 UploadFontAtlasAndCreatePipelines(
 
             RHIExecutor::Get().Submit(
                 EQueueType::Graphics,
-                std::move(cmd_list.Submit()),
+                std::move(cmd_list.FinishRecording()),
                 ERHIExecSubmitFlags::FlushGPU
             );
             RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -950,7 +950,7 @@ void RenderGuiDrawPacket(
     }
     // The parent pass owns image access. This small graph owns only the UI's
     // private upload-ring buffers and leaves them at their documented read states.
-    RenderGraph graph("UI.PrivateBuffers", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("UI.PrivateBuffers", RenderGraph::DeviceQueueTopology());
     const auto  import = [&](const char* name, const BufferRef& buffer, RenderGraph::BufferAccessType state) {
         auto handle = graph.ImportBuffer(name, buffer, {.byte_size = buffer->GetByteSize()});
         graph.SetInitialState(handle, state, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);

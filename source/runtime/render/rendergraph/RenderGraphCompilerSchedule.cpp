@@ -78,7 +78,7 @@ void RenderGraphCompiler::BuildQueuePlan() {
         const auto& pass    = graph.passes[pass_handle.pass_id];
         const auto  binding = graph.queue_topology.Resolve(pass.domain.queue);
         if (graph.compiled_plan.queue_batches.empty() ||
-            graph.compiled_plan.queue_batches.back().queue.role != binding.role) {
+            graph.compiled_plan.queue_batches.back().queue.queue != binding.queue) {
             const uint32 batch_id =
                 static_cast<uint32>(graph.compiled_plan.queue_batches.size());
             graph.compiled_plan.queue_batches.push_back(RenderGraph::CompiledQueueBatch{

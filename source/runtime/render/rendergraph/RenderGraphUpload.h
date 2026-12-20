@@ -25,7 +25,7 @@ inline void RecordGraphicsBufferUpload(
     if (data.empty()) {
         return;
     }
-    RenderGraph graph(name, RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph(name, RenderGraph::DeviceQueueTopology());
     BufferRef   owner(destination.GetBuffer());
     const auto  buffer = graph.ImportBuffer("Destination", owner, {.byte_size = owner->GetByteSize()});
     graph.SetInitialState(
@@ -63,7 +63,7 @@ inline void RecordNewGraphicsTextureUpload(
     if (data.empty()) {
         return;
     }
-    RenderGraph graph(name, RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph(name, RenderGraph::DeviceQueueTopology());
     TextureRef  owner(destination.GetTexture());
     const auto  texture = graph.ImportTexture(
         "Destination", owner, {.mip_count = owner->GetNumMips(), .layer_count = owner->GetNumArray()}
@@ -77,7 +77,7 @@ inline void RecordNewGraphicsTextureUpload(
     graph.SetInitialState(
         texture,
         RenderGraph::TextureBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         range
     );

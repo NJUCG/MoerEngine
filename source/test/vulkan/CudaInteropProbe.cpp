@@ -64,7 +64,7 @@ void RoundTrip(EPixelFormat format, ETextureUsageFlags usage, bool cuda_write) {
             view
         );
         upload.Barriers(std::array{BarrierCreateInfo::Transition(view, transfer_write, sampled, aspect)});
-        RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(EQueueType::Graphics, upload.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
 
         boundary.ReleaseToCuda();
         Check(cudaMemcpy2DFromArrayAsync(
@@ -111,7 +111,7 @@ void RoundTrip(EPixelFormat format, ETextureUsageFlags usage, bool cuda_write) {
             )
         );
         readback.Barriers(std::array{BarrierCreateInfo::Transition(view, transfer_read, sampled, aspect)});
-        RHIExecutor::Get().Submit(EQueueType::Graphics, readback.Submit(), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(EQueueType::Graphics, readback.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
         // Sync drains the completion callbacks as well as the GPU submission.
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         if (actual != expected)

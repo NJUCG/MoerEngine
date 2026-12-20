@@ -161,7 +161,7 @@ std::optional<Array<RHISubmissionRequest>> MaterializeRecordingSources(Recording
             if (source.command_list->IsEmpty() && !metadata_queue_work) {
                 continue;
             }
-            submits.emplace_back(queue, source.command_list->Submit());
+            submits.emplace_back(queue, source.command_list->FinishRecording());
             materialized_source_indices.emplace_back(source_index);
         }
 
@@ -255,7 +255,7 @@ struct DirectSubmissionPreparation {
                 source_index
             );
             const EQueueType queue = command_list.GetQueueType();
-            submits.emplace_back(queue, command_list.Submit());
+            submits.emplace_back(queue, command_list.FinishRecording());
             materialized_source_indices.emplace_back(source_index);
         }
     }
@@ -391,7 +391,7 @@ void RHIExecutor::SubmitRecording(
 
     for (RHIRecordingSource& source : sources) {
         // Publication seals the current CommandList generation. Never trust a
-        // caller-supplied valid view: it may belong to an earlier Submit() and
+        // caller-supplied valid view: it may belong to an earlier FinishRecording() and
         // would leave the actual producer generation Pending on shutdown.
         source.gpu_completion_cancellation =
             source.command_list->GetGpuCompletionCancellationView();

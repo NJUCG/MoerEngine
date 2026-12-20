@@ -90,7 +90,7 @@ void BackendTrackedPublicationMarkerPreservesLegacyOwnership() {
         std::move(publications),
         {}
     );
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
 
     Expect(
         !submit.HasExplicitResourceStateOwnership(),
@@ -168,7 +168,7 @@ void LocalExplicitPayloadAndOwnershipArePreserved() {
         BarrierCreateInfo::Transition(buffer, buffer_src, buffer_dst),
         texture_transition,
     });
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
 
     Expect(
         submit.HasExplicitResourceStateOwnership(),
@@ -216,7 +216,7 @@ void LocalExplicitPayloadAndOwnershipArePreserved() {
     );
 
     // Ownership is per immutable submission, not sticky CommandList state.
-    CmdSubmit reused = list.Submit();
+    CmdSubmit reused = list.FinishRecording();
     Expect(
         !reused.HasExplicitResourceStateOwnership(), "CommandList retained explicit ownership across Submit"
     );
@@ -333,7 +333,7 @@ void ReleaseAndAcquirePayloadsPreserveEndpointAffinity() {
     const auto  release_barriers = make_barriers(release);
     CommandList release_list(EQueueType::Graphics);
     release_list.Barriers(release_barriers);
-    const CmdSubmit release_submit = release_list.Submit();
+    const CmdSubmit release_submit = release_list.FinishRecording();
     ExpectQueueTransferPayload(
         release_submit,
         EQueueType::Graphics,
@@ -351,7 +351,7 @@ void ReleaseAndAcquirePayloadsPreserveEndpointAffinity() {
     const auto  acquire_barriers = make_barriers(acquire);
     CommandList acquire_list(EQueueType::Compute);
     acquire_list.Barriers(acquire_barriers);
-    const CmdSubmit acquire_submit = acquire_list.Submit();
+    const CmdSubmit acquire_submit = acquire_list.FinishRecording();
     ExpectQueueTransferPayload(
         acquire_submit,
         EQueueType::Compute,
@@ -369,7 +369,7 @@ void ReleaseAndAcquirePayloadsPreserveEndpointAffinity() {
     const auto  copy_release_barriers = make_barriers(copy_release);
     CommandList copy_release_list(EQueueType::Graphics);
     copy_release_list.Barriers(copy_release_barriers);
-    const CmdSubmit copy_release_submit = copy_release_list.Submit();
+    const CmdSubmit copy_release_submit = copy_release_list.FinishRecording();
     ExpectQueueTransferPayload(
         copy_release_submit,
         EQueueType::Graphics,
@@ -387,7 +387,7 @@ void ReleaseAndAcquirePayloadsPreserveEndpointAffinity() {
     const auto  copy_acquire_barriers = make_barriers(copy_acquire);
     CommandList copy_acquire_list(EQueueType::Copy);
     copy_acquire_list.Barriers(copy_acquire_barriers);
-    const CmdSubmit copy_acquire_submit = copy_acquire_list.Submit();
+    const CmdSubmit copy_acquire_submit = copy_acquire_list.FinishRecording();
     ExpectQueueTransferPayload(
         copy_acquire_submit,
         EQueueType::Copy,
@@ -417,7 +417,7 @@ void ExpectRejectedWithoutMutation(
     Expect(
         !_list.HasExplicitResourceStateOwnership(), "rejected explicit barrier changed CommandList ownership"
     );
-    CmdSubmit submit = _list.Submit();
+    CmdSubmit submit = _list.FinishRecording();
     Expect(submit.cmds.empty(), "rejected explicit barrier recorded a partial command");
     Expect(
         !submit.HasExplicitResourceStateOwnership(), "rejected explicit barrier changed CmdSubmit ownership"
@@ -443,12 +443,12 @@ void ExternalOwnershipRequiresCompiledSubmission() {
             },
             "external transfer accepted legacy tracking"
         );
-        Expect(legacy.Submit().cmds.empty(), "rejected external transfer partially recorded");
+        Expect(legacy.FinishRecording().cmds.empty(), "rejected external transfer partially recorded");
 
         CommandList compiled(EQueueType::Graphics);
         compiled.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         compiled.Barriers({barrier});
-        const auto submit = compiled.Submit();
+        const auto submit = compiled.FinishRecording();
         Expect(
             submit.resource_state_ownership == ERHIResourceStateOwnership::Compiled,
             "external transfer lost compiled ownership"
@@ -467,7 +467,7 @@ void ExternalOwnershipRequiresCompiledSubmission() {
             },
             "external transfer accepted wrong endpoint"
         );
-        Expect(wrong_queue.Submit().cmds.empty(), "wrong external endpoint partially recorded");
+        Expect(wrong_queue.FinishRecording().cmds.empty(), "wrong external endpoint partially recorded");
 
         barrier.queue_transfer.phase = EBarrierQueueTransferPhase::None;
         CommandList no_phase(EQueueType::Graphics);
@@ -554,7 +554,7 @@ void LegacyBarrierRemainsCompatible() {
             EBufferState::SHADER_RESOURCE,
         }
     );
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(
         !submit.HasExplicitResourceStateOwnership(),
         "legacy barrier unexpectedly disabled backend state ownership"
@@ -574,7 +574,7 @@ void EmptyExplicitBarrierBatchFailsWithoutChangingOwnership() {
     }
 
     Expect(rejected, "empty explicit barrier batch was not rejected");
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(submit.cmds.empty(), "empty explicit barrier batch recorded a command");
     Expect(
         !submit.HasExplicitResourceStateOwnership(),
