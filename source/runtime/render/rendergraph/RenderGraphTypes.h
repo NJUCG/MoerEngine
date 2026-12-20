@@ -245,6 +245,7 @@ enum class GpuWorkType : uint8 {
     Compute,
     RayTracing,
     Transfer,
+    External,
 };
 
 using QueueBinding  = RHIQueueBinding;
@@ -273,6 +274,7 @@ enum class TextureAccessType : uint8 {
     TransferDestination,
     Sampled,
     Storage,
+    External,
     ColorAttachment,
     DepthStencilAttachment,
 };

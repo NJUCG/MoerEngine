@@ -28,6 +28,7 @@ namespace {
         case Type::ColorAttachment:
             return mode == Mode::Write || mode == Mode::ReadWrite;
         case Type::Storage:
+        case Type::External:
         case Type::DepthStencilAttachment:
             return mode == Mode::Read || mode == Mode::Write || mode == Mode::ReadWrite;
         case Type::Unspecified:
@@ -373,6 +374,20 @@ bool RenderGraphCompiler::ValidateExecutionDomain(uint32 pass_index) {
     const auto& pass   = graph.passes[pass_index];
     const auto  queue  = pass.domain.queue;
     const auto  work   = pass.domain.work;
+    if ((work == RenderGraph::GpuWorkType::External) != bool(pass.external)) {
+        return Fail("external work requires AddExternalPass: " + pass.name);
+    }
+    if (pass.external) {
+        const auto& external = *pass.external;
+        if (!external.execute || !external.release.fence || !external.acquire.fence ||
+            !external.release.value || !external.acquire.value || pass.accesses.empty()) {
+            return Fail("external pass requires shared images, a launch and two fence points: " + pass.name);
+        }
+        if (external.release.fence.Get() == external.acquire.fence.Get() &&
+            external.release.value >= external.acquire.value) {
+            return Fail("external signal must advance the release timeline: " + pass.name);
+        }
+    }
     if (queue == RenderGraph::QueueRole::Ignore || work == RenderGraph::GpuWorkType::None) {
         return Fail("pass '" + pass.name + "' has an incomplete execution domain");
     }
@@ -403,6 +418,11 @@ bool RenderGraphCompiler::ValidateAccessState(
     const RenderGraph::ResourceState&       state,
     bool                                    explicit_state
 ) {
+    const auto& pass = graph.passes[pass_index];
+    const auto* external_texture = std::get_if<RenderGraph::TextureAccessType>(&state);
+    if (bool(pass.external) != (external_texture && *external_texture == RenderGraph::TextureAccessType::External)) {
+        return Fail("external image access requires an external pass and vice versa: " + pass.name);
+    }
     if (resource.kind == ResourceKind::Token) {
         return true;
     }
@@ -413,7 +433,6 @@ bool RenderGraphCompiler::ValidateAccessState(
         return true;
     }
 
-    const auto& pass = graph.passes[pass_index];
     bool        supported = false;
     bool        transfer_state = false;
     if (resource.kind == ResourceKind::Texture) {

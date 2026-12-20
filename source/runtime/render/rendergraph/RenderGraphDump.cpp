@@ -84,6 +84,8 @@ const char* ToString(RenderGraph::GpuWorkType work) {
             return "compute";
         case RenderGraph::GpuWorkType::RayTracing:
             return "raytracing";
+        case RenderGraph::GpuWorkType::External:
+            return "external";
         case RenderGraph::GpuWorkType::Transfer:
             return "transfer";
     }
@@ -120,6 +122,8 @@ const char* ToString(RenderGraph::TextureAccessType state) {
             return "transfer-dst";
         case RenderGraph::TextureAccessType::Sampled:
             return "sampled";
+        case RenderGraph::TextureAccessType::External:
+            return "external";
         case RenderGraph::TextureAccessType::Storage:
             return "storage";
         case RenderGraph::TextureAccessType::ColorAttachment:

@@ -114,7 +114,7 @@ bool RenderGraph::RecordAndMergeFrontendCommands(
         return false;
     }
     try {
-        return RecordPlan(&command_list, {}, parallel_recording_enabled, {},
+        return RecordPlan(&command_list, nullptr, {}, parallel_recording_enabled, {},
                           {.enabled = true, .transient_allocator = transient_allocator},
                           gpu_profiling, recording_profile);
     } catch (const std::exception& error) {

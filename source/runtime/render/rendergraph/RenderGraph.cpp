@@ -588,6 +588,17 @@ void RenderGraph::Export(
     AddStateDeclaration(resource.Untyped(), range, ToResourceState(final_state), owner_queue, next_access, false);
 }
 
+RenderGraph::PassHandle RenderGraph::AddExternalPass(
+    std::string_view name, const SetupCallback& setup, ExternalPass external
+) {
+    const auto handle = AddRecordPass(name, [&](PassBuilder& builder) {
+        if (setup) setup(builder);
+        builder.ExecuteOn(QueueRole::Graphics, GpuWorkType::External).SideEffect().TranslateSerialControl();
+    }, [](CommandList&) {}, PassRecordPolicy::Serial);
+    if (IsValidPass(handle)) passes[handle.pass_id].external = std::make_shared<ExternalPass>(std::move(external));
+    return handle;
+}
+
 RenderGraph::PassHandle RenderGraph::AddRecordPass(
     std::string_view     pass_name,
     const SetupCallback& setup,

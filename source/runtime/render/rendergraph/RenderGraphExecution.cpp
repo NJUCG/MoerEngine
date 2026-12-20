@@ -13,8 +13,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
-#include <latch>
 #include <exception>
+#include <latch>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -22,7 +22,6 @@
 #include <utility>
 
 namespace Moer::Render {
-
 
 const RenderGraph::ActiveRecordingOptions& RenderGraph::DefaultActiveRecordingOptions() {
     static const ActiveRecordingOptions options{};
@@ -72,11 +71,27 @@ void DispatchRanges(size_t count, size_t width, Run&& run) {
     joined.wait();
 }
 
-void MergeRecordings(CommandList& destination, Array<SharedPtr<CommandList>>& streams) {
-    if (streams.empty()) return;
-    auto& assembled = *streams.front();
-    for (size_t i = 1; i < streams.size(); ++i) assembled.AppendRecorded(std::move(*streams[i]));
-    destination.AppendRecorded(std::move(assembled));
+struct GraphicsSection {
+    Array<SharedPtr<CommandList>> streams;
+    const RenderGraph::ExternalPass* external = nullptr;
+};
+
+// The graph already lowered all transitions into and out of GENERAL. Keep
+// release at the end of this section and acquire before the next one's barriers.
+SharedPtr<CommandList> SplitExternalTransfers(MaterializedPassState& state) {
+    if (state.accesses.empty()) throw std::logic_error("external pass has no shared images");
+    auto acquire = MakeShared<CommandList>(EQueueType::Graphics);
+    auto after = std::exchange(state.after, {});
+    for (const auto& access : state.accesses) {
+        const auto& texture = std::get<TextureView>(access.resource);
+        auto barrier = BarrierCreateInfo::Transition(texture, access.state, access.state, access.texture_aspects);
+        barrier.queue_transfer = BarrierQueueTransfer::ReleaseToExternal(EQueueType::Graphics);
+        state.after.push_back(barrier);
+        barrier.queue_transfer = BarrierQueueTransfer::AcquireFromExternal(EQueueType::Graphics);
+        acquire->Barriers({barrier});
+    }
+    if (!after.empty()) acquire->Barriers(after);
+    return acquire;
 }
 
 } // namespace
@@ -89,12 +104,66 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
     const GpuProfilingOptions&          gpu_profiling,
     RenderGraphRecordingProfile*        recording_profile
 ) {
-    return RecordPlan(nullptr, configure_recording_source, parallel_recording_enabled, publish_frontend_sources,
+    return RecordPlan(nullptr, nullptr, configure_recording_source, parallel_recording_enabled, publish_frontend_sources,
                       active_recording, gpu_profiling, recording_profile);
+}
+
+CmdSubmit RenderGraph::GraphicsExecution::FinishRecording(CommandList& commands) {
+    auto submit = commands.FinishRecording();
+    if (wait.fence) {
+        submit.Wait(wait.fence.Get(), wait.value);
+        submit.callbacks.emplace_back([owner = wait.fence] {});
+    }
+    if (profile_frame) {
+        submit.SetProfilingPhase(wait.fence ? ERHIProfilingPhase::End : ERHIProfilingPhase::Complete);
+    }
+    wait = {};
+    return submit;
+}
+
+void RenderGraph::GraphicsExecution::SubmitBeforeExternal(CommandList& commands, const ExternalPass& external) {
+    const bool continuation = bool(wait.fence);
+    commands.Signal(external.release.fence, external.release.value);
+    auto prefix = FinishRecording(commands);
+    if (profile_frame) {
+        prefix.SetProfilingPhase(continuation ? ERHIProfilingPhase::Continue : ERHIProfilingPhase::Begin);
+    }
+    RHIExecutor::Get().Submit(std::move(prefix), ERHIExecSubmitFlags::FlushGPU);
+    if (!external.release.fence->WaitSubmitted(external.release.value)) {
+        throw std::runtime_error("graphics release was rejected before external work");
+    }
+    external.execute();
+    // The launch has returned. No other producer can publish a missing signal.
+    const std::atomic_bool do_not_wait{false};
+    if (!external.acquire.fence->WaitSubmitted(external.acquire.value, &do_not_wait)) {
+        throw std::runtime_error("external work did not publish the graphics acquire signal");
+    }
+    wait = external.acquire;
+}
+
+bool RenderGraph::ExecuteGraphicsPlan(
+    CommandList& commands, GraphicsExecution& execution, bool parallel_recording_enabled,
+    const GpuProfilingOptions& gpu_profiling, RenderGraphRecordingProfile* recording_profile
+) {
+    if (commands.GetQueueType() != EQueueType::Graphics || commands.HasManagedRecordingLease() ||
+        execution.wait.fence || GetCurrentRHIThreadRole() == ERHIThreadRole::RecordWorker) {
+        compile_error = "graphics execution requires an independent graphics stream";
+        return false;
+    }
+    try {
+        return RecordPlan(&commands, &execution, {}, parallel_recording_enabled, {}, {.enabled = true},
+                          gpu_profiling, recording_profile);
+    } catch (const std::exception& error) {
+        compile_error = std::string("graphics plan failed: ") + error.what();
+    } catch (...) {
+        compile_error = "graphics plan failed";
+    }
+    return false;
 }
 
 bool RenderGraph::RecordPlan(
     CommandList* destination,
+    GraphicsExecution* graphics_execution,
     const RecordingSourceSetupCallback& configure_recording_source,
     bool parallel_recording_enabled,
     const FrontendSourcePublisher& publish_frontend_sources,
@@ -109,6 +178,12 @@ bool RenderGraph::RecordPlan(
     }
     if (executed) {
         compile_error = "a per-frame RenderGraph can only be executed once";
+        return false;
+    }
+    if (!graphics_execution && std::any_of(passes.begin(), passes.end(), [](const auto& pass) {
+            return bool(pass.external);
+        })) {
+        compile_error = "external work requires ExecuteGraphicsPlan";
         return false;
     }
     MOER_PROFILE_SCOPE("RenderGraph.ExecuteFrontendRecordingPlan");
@@ -414,7 +489,8 @@ bool RenderGraph::RecordPlan(
     // drains its command lists. Only custom publishers observe a separate gate.
     std::optional<RHIRecordingBatch> recording_batch;
     ManagedRecordings recordings;
-    Array<SharedPtr<CommandList>> merged_streams;
+    Array<GraphicsSection> sections;
+    if (destination) sections.emplace_back();
     Array<std::shared_ptr<RHITranslationWorker>> translators;
     try {
         if (active_recording.enabled && publish_frontend_sources) {
@@ -459,8 +535,18 @@ bool RenderGraph::RecordPlan(
                                     TaskGraph::GetInterface().GetWorkerThreadCount() :
                                     1;
     // Keep CPU dispatch boundaries, but allocate one exclusively owned stream
-    // per serial region or weighted parallel range, not one per pass.
+    // per serial region or weighted parallel range.
     for (const auto& dispatch_group : dispatches) {
+        const auto first_pass = units[dispatch_group.first_unit].pass.pass_id;
+        const auto* external = passes[first_pass].external.get();
+        SharedPtr<CommandList> acquire;
+        if (external) {
+            if (!graphics_execution || dispatch_group.unit_count != 1) {
+                compile_error = "external work must have a dedicated recording group";
+                return false;
+            }
+            acquire = SplitExternalTransfers(active_pass_states[first_pass]);
+        }
         const auto ranges = Detail::PartitionRecordingRange(
             units, dispatch_group, worker_count, split_before, timings.estimates
         );
@@ -762,7 +848,9 @@ bool RenderGraph::RecordPlan(
             if (publish_frontend_sources) {
                 publish_frontend_sources(std::move(frontend_sources));
             } else if (destination) {
-                for (auto& source : frontend_sources) merged_streams.push_back(std::move(source.command_list));
+                for (auto& source : frontend_sources) {
+                    sections.back().streams.push_back(std::move(source.command_list));
+                }
             } else {
                 if (!recording_batch) {
                     recording_batch.emplace();
@@ -880,6 +968,11 @@ bool RenderGraph::RecordPlan(
                 );
             }
         }
+        if (external) {
+            sections.back().external = external;
+            sections.emplace_back().streams.push_back(std::move(acquire));
+            translators.clear();
+        }
         pending_gate_guard.Disarm();
     }
     // All workers have joined. Release leases before sealing the complete graph.
@@ -888,7 +981,17 @@ bool RenderGraph::RecordPlan(
             "active recording transaction gate completed before graph commit";
         return false;
     }
-    if (destination) MergeRecordings(*destination, merged_streams);
+    // Assemble all private lists before the first irreversible queue handoff.
+    for (auto& section : sections) {
+        if (section.streams.empty()) continue;
+        auto& streams = section.streams;
+        auto& assembled = *streams.front();
+        for (size_t i = 1; i < streams.size(); ++i) assembled.AppendRecorded(std::move(*streams[i]));
+    }
+    for (auto& section : sections) {
+        if (!section.streams.empty()) destination->AppendRecorded(std::move(*section.streams.front()));
+        if (section.external) graphics_execution->SubmitBeforeExternal(*destination, *section.external);
+    }
     if (recording_batch && !recording_batch->Publish()) {
         compile_error = "failed to publish the completed graph recording";
         return false;

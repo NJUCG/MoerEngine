@@ -264,7 +264,7 @@ void RenderGraphCompiler::BuildFrontendRecordUnits() {
                 .record_policy = pass.record_policy,
                 .recording_workload = pass.recording_workload,
                 .native_translate_class = pass.translate_execution_class,
-
+                .external = bool(pass.external),
             }
         );
     }

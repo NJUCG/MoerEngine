@@ -360,6 +360,32 @@ public:
         );
     }
 
+    // A host launch between two graphics submissions. The callback runs once,
+    // after release submission is accepted. It must wait on release before
+    // accessing the images, enqueue the acquire signal and publish acceptance
+    // before returning. Throw on failure to prevent submission of the suffix.
+    struct ExternalPass {
+        RHIRecordingFencePoint release;
+        RHIRecordingFencePoint acquire;
+        std::function<void()> execute;
+    };
+    PassHandle AddExternalPass(std::string_view name, const SetupCallback& setup, ExternalPass external);
+
+    // The last section stays open for the caller's frame tail and Present.
+    struct RENDER_API GraphicsExecution {
+        bool profile_frame = false;
+        RHIRecordingFencePoint wait;
+        CmdSubmit FinishRecording(CommandList& commands);
+        void SubmitBeforeExternal(CommandList& commands, const ExternalPass& external);
+    };
+    bool ExecuteGraphicsPlan(
+        CommandList& commands,
+        GraphicsExecution& execution,
+        bool parallel_recording_enabled,
+        const GpuProfilingOptions& gpu_profiling = DefaultGpuProfilingOptions(),
+        RenderGraphRecordingProfile* recording_profile = nullptr
+    );
+
     /** The caller explicitly declares CPU recording safety; it is not inferred from GPU access. */
     PassHandle AddRecordPass(
         std::string_view     name,
@@ -510,6 +536,7 @@ private:
         std::vector<ResourceHandle>    references{};
         std::vector<PassHandle>        explicit_dependencies{};
         RecordCallback                 record{};
+        std::shared_ptr<ExternalPass>  external{};
         ExecutionDomain                domain{};
         bool                           side_effect        = false;
         PassRecordPolicy               record_policy      = PassRecordPolicy::Serial;
@@ -530,6 +557,7 @@ private:
     struct RecordingTimings;
     bool RecordPlan(
         CommandList* destination,
+        GraphicsExecution* graphics_execution,
         const RecordingSourceSetupCallback& configure_recording_source,
         bool parallel_recording_enabled,
         const FrontendSourcePublisher& publish_frontend_sources,

@@ -94,6 +94,7 @@ struct CompiledFrontendRecordUnit {
     PassRecordPolicy            record_policy      = PassRecordPolicy::Serial;
     uint32                      recording_workload = 1;
     ERHITranslateExecutionClass native_translate_class{ERHITranslateExecutionClass::Parallel};
+    bool external = false;
 };
 
 /**

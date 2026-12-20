@@ -36,6 +36,7 @@ namespace RenderGraphLoweringDetail {
         case GpuWorkType::RayTracing:
             stages = ERHIPipelineStageFlags::PS_RAY_TRACING_SHADER;
             return true;
+        case GpuWorkType::External:
         case GpuWorkType::Transfer:
             error = "shader resource access is incompatible with Transfer work";
             return false;
@@ -63,6 +64,7 @@ namespace RenderGraphLoweringDetail {
             // distinguishes read-only tests from depth/stencil writes.
             layout = ETextureLayout::TEXTURE_LAYOUT_DEPTH_STENCIL_WRITE;
             return true;
+        case TextureAccessType::External:
         case TextureAccessType::Storage:
             layout = ETextureLayout::TEXTURE_LAYOUT_COMMON;
             return true;
@@ -149,6 +151,11 @@ namespace RenderGraphLoweringDetail {
                 if (HasWrite(access)) {
                     scope.access = Or(scope.access, ERHIAccessFlags::DEPTH_STENCIL_WRITE);
                 }
+                return true;
+            case TextureAccessType::External:
+                scope.stages = ERHIPipelineStageFlags::PS_ALL_COMMANDS;
+                if (HasRead(access)) scope.access = Or(scope.access, ERHIAccessFlags::MEMORY_READ);
+                if (HasWrite(access)) scope.access = Or(scope.access, ERHIAccessFlags::MEMORY_WRITE);
                 return true;
             case TextureAccessType::Storage:
                 if (!ShaderStages(domain.work, scope.stages, error)) {
