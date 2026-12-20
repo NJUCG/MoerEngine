@@ -14,7 +14,7 @@ RT 调试输入与反馈保存在编辑器配置的调试状态中。渲染器�
 
 ## Raster 的并行录制与提交
 
-打开 `[engine.render.raster]` 下的 `render_graph_parallel_recording` 后，RDG 按编译顺序划分连续的 Pass 区间。Raster 保留每单位工作量的 CPU 耗时估计，统计任务内部的前端录制和提前翻译时间。下一次分组沿用这些估计，同时遵守队列、串行控制命令和显式拆分边界。关闭开关时继续使用串行合并路径。
+打开 `[engine.render.raster]` 下的 `render_graph_parallel_recording` 后，RDG 按编译顺序划分连续的 Pass 区间。Raster 按图内唯一的 Pass 名记录前端 CPU 录制耗时。各任务写入自己的样本，整图合并成功后再按 1/8 的权重更新历史。首次出现的 Pass 按声明的工作量估算，每单位 25 μs。调度器以 200 μs 和组内总估算耗时除以 Worker 数的较大值为目标，保持 Pass 完整并遵守队列、串行控制命令和显式拆分边界。关闭开关时继续使用串行合并路径。
 
 每个 Worker 独占一个前端 CommandList。一个区间录制完毕时，Worker 可以直接把独立的图形命令翻译到私有的 Vulkan Context。其他 Worker 此时仍可生成后续命令。每个 Context 独占 CommandPool、主命令缓冲和查询存储。需要访问旧版共享计时器、执行自定义命令、上传、读回或构建加速结构的区间留给后端处理。尚未提前翻译的独立区间在整批校验后仍可以并行翻译。
 
