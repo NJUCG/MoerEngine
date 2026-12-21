@@ -1,3 +1,4 @@
+#include "rhi/RHICommandSubmissionInternal.h"
 #include "rhi/executor/RHIExecutorInternal.h"
 
 #include "log/LogSystem.h"
@@ -7,7 +8,8 @@
 #include <exception>
 #include <utility>
 
-namespace Moer::Render::RHIExecutorDetail {
+namespace Moer::Render {
+using namespace RHISubmissionDetail;
 
 namespace {
 void PublishPayloadCompletionErrors(
@@ -185,7 +187,7 @@ void ResolveRejectedPresent(RHIPresentRequest* present) noexcept {
         present->receipt->Resolve(false);
     } catch (...) {
         try {
-            LOG_ERROR("[RHIExecutor] rejected Present receipt resolver threw");
+            LOG_ERROR("[RHISubmission] rejected Present receipt resolver threw");
         } catch (...) {
         }
     }
@@ -198,7 +200,7 @@ void ResolveRejectedPresent(RHIPresentRequest* present) noexcept {
 // responsibilities, while success callbacks must never run for work that did
 // not reach a GPU queue.  Keep this path backend-neutral and, importantly, run
 // user code only after all executor locks have been released.
-void FinalizeRejectedSubmissions(
+void RHIExecutorDetail::FinalizeRejectedSubmissions(
     Array<CmdSubmit>&& submits,
     std::string_view              reason,
     RHIPresentRequest*            present
@@ -214,7 +216,7 @@ void FinalizeRejectedSubmissions(
 
     try {
         LOG_ERROR(
-            "[RHIExecutor] rejected {} frontend submit(s): {}; callbacks={} "
+            "[RHISubmission] rejected {} frontend submit(s): {}; callbacks={} "
             "success_callbacks_skipped={} signal_events_rejected={}",
             submits.size(),
             reason,
@@ -252,7 +254,7 @@ void FinalizeRejectedSubmissions(
     NotifyPayloadQueries(submits, {}, query_batch);
 
     for (CmdSubmit& entry : submits) {
-        InvokeCallbacksNoThrow(entry.callbacks, "[RHIExecutor] rejected submit");
+        InvokeCallbacksNoThrow(entry.callbacks, "[RHISubmission] rejected submit");
     }
 }
 
@@ -260,7 +262,7 @@ void FinalizeRejectedSubmissions(
 // asynchronously recorded source groups. If sealing one member fails, both
 // already-materialized submits and the untouched suffix must become terminal
 // before any Query or ordinary cleanup callback is allowed to run.
-void FinalizeRejectedCommandListGroup(
+void RHISubmissionDetail::FinalizeRejectedCommandListGroup(
     Array<CommandList>&                                command_lists,
     const Array<GpuCompletionCancellationView>&        completion_cancellations,
     const Array<QueryCancellationView>&                query_cancellations,
@@ -322,13 +324,13 @@ void FinalizeRejectedCommandListGroup(
     }
     NotifyPayloadQueries(submits, prepared, query_batch);
 
-    FinalizeRejectedSubmissions(std::move(submits), reason);
+    RHIExecutorDetail::FinalizeRejectedSubmissions(std::move(submits), reason);
 
     const size_t cleanup_callback_count =
-        CleanupPreparedRejections(prepared, "[RHIExecutor] rejected CommandList group");
+        CleanupPreparedRejections(prepared, "[RHISubmission] rejected CommandList group");
     try {
         LOG_ERROR(
-            "[RHIExecutor] rejected {} CommandList source(s): {}; "
+            "[RHISubmission] rejected {} CommandList source(s): {}; "
             "cleanup_callbacks={}",
             command_lists.size(),
             reason,
@@ -364,7 +366,7 @@ void RejectRecordingSignalMetadata(
 
 } // namespace
 
-void FinalizeRejectedBackendBatch(RHISubmissionBatch&& batch, std::string_view reason) noexcept {
+void RHIExecutorDetail::FinalizeRejectedBackendBatch(RHISubmissionBatch&& batch, std::string_view reason) noexcept {
     RHIPresentRequest* present =
         batch.present.has_value() ? &*batch.present : nullptr;
     FinalizeRejectedSubmissions(
@@ -372,7 +374,7 @@ void FinalizeRejectedBackendBatch(RHISubmissionBatch&& batch, std::string_view r
     );
 }
 
-void FinalizeFailedRecordingSources(
+void RHISubmissionDetail::FinalizeFailedRecordingSources(
     Array<RHIRecordingSource>&&                        sources,
     std::span<const RecordingWaiters>                  waiters,
     std::string_view                                   reason,
@@ -455,15 +457,15 @@ void FinalizeFailedRecordingSources(
         cleanup_callback_count += entry.callbacks.size();
         InvokeCallbacksNoThrow(
             entry.callbacks,
-            "[RHIExecutor] rejected materialized recording"
+            "[RHISubmission] rejected materialized recording"
         );
         entry.callbacks.clear();
         entry.success_callbacks.clear();
     }
-    CleanupPreparedRejections(prepared, "[RHIExecutor] rejected recording");
+    CleanupPreparedRejections(prepared, "[RHISubmission] rejected recording");
     try {
         LOG_ERROR(
-            "[RHIExecutor] rejected {} completed recording source(s): {}; "
+            "[RHISubmission] rejected {} completed recording source(s): {}; "
             "materialized_submits={} cleanup_callbacks={}",
             source_count,
             reason,
@@ -474,4 +476,4 @@ void FinalizeFailedRecordingSources(
     }
 }
 
-} // namespace Moer::Render::RHIExecutorDetail
+} // namespace Moer::Render

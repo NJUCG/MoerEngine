@@ -1,3 +1,4 @@
+#include "rhi/RHICommandSubmissionInternal.h"
 #include "rhi/executor/RHIExecutorInternal.h"
 #include "rhi/RHIThreadOwnership.h"
 
@@ -10,10 +11,55 @@
 
 namespace Moer::Render {
 using namespace RHIExecutorDetail;
+using namespace RHISubmissionDetail;
+
+std::shared_ptr<RHIRecordingGate> RHIRecordingGate::Create(bool initially_complete) {
+    return std::shared_ptr<RHIRecordingGate>(new RHIRecordingGate(initially_complete));
+}
+
+bool RHIRecordingGate::Signal() noexcept {
+    return Complete(ERHIRecordingStatus::Succeeded);
+}
+
+bool RHIRecordingGate::Fail() noexcept {
+    return Complete(ERHIRecordingStatus::Failed);
+}
+
+bool RHIRecordingGate::Complete(ERHIRecordingStatus _status) noexcept {
+    assert(_status != ERHIRecordingStatus::Pending);
+    {
+        std::lock_guard lock(mutex);
+        if (status != ERHIRecordingStatus::Pending) {
+            return false;
+        }
+        status = _status;
+    }
+    cv.notify_all();
+    return true;
+}
+
+bool RHIRecordingGate::IsComplete() const noexcept {
+    return Status() != ERHIRecordingStatus::Pending;
+}
+
+ERHIRecordingStatus RHIRecordingGate::Status() const noexcept {
+    std::lock_guard lock(mutex);
+    return status;
+}
+
+ERHIRecordingStatus RHIRecordingGate::Wait() const noexcept {
+    std::unique_lock lock(mutex);
+    cv.wait(lock, [this] {
+        return status != ERHIRecordingStatus::Pending;
+    });
+    return status;
+}
+
 // The registry never owns a CommandList or takes a position in the submission
 // queue. Sync observes producers already active at its call boundary.
 struct RHIRecordingObservers {
     std::mutex mutex;
+    std::shared_ptr<const RHISubmissionProducer> registration;
     RHIRecordingGateRef joined = RHIRecordingGate::Create();
     Array<RecordingWaiters> waiters;
     bool cancelled = false;
@@ -279,7 +325,7 @@ struct DirectSubmissionPreparation {
 
 } // namespace
 
-void RHIExecutor::Submit(
+void SubmitCommandLists(
     Array<CommandList>&& command_lists,
     ERHIExecSubmitFlags  flags,
     RHIPresentRequest*   present
@@ -297,7 +343,7 @@ void RHIExecutor::Submit(
             }
         )) {
         throw std::logic_error(
-            "RHIExecutor::Submit cannot consume a CommandList group while a managed recording lease is active"
+            "SubmitCommandLists cannot consume a CommandList group while a managed recording lease is active"
         );
     }
 
@@ -327,32 +373,10 @@ void RHIExecutor::Submit(
         preparation.Reject(command_lists, present, "CommandList group materialization failed");
         return;
     }
-    Submit(std::move(preparation.submits), flags, present);
+    RHIExecutor::Get().Submit(std::move(preparation.submits), flags, present);
 }
 
-void RHIExecutor::JoinOpenRecordings() {
-    Array<RHIRecordingGateRef> joins;
-    {
-        std::lock_guard lock(submit_mutex);
-        for (auto& weak : open_recordings) {
-            if (auto observers = weak.lock()) joins.push_back(observers->joined);
-        }
-    }
-    for (const auto& joined : joins) (void)joined->Wait();
-}
-
-void RHIExecutor::CancelOpenRecordings() noexcept {
-    Array<std::weak_ptr<RHIRecordingObservers>> pending;
-    {
-        std::lock_guard lock(submit_mutex);
-        pending.swap(open_recordings);
-    }
-    for (auto& weak : pending) {
-        if (auto observers = weak.lock()) observers->Cancel();
-    }
-}
-
-void RHIExecutor::ObserveRecording(RHIRecordingObserverRef& observers, std::span<const RHIRecordingSource> sources) {
+void ObserveRecording(RHIRecordingObserverRef& observers, std::span<const RHIRecordingSource> sources) {
     for (const auto& source : sources) {
         if (!source.command_list || !IsSubmissionQueue(source.command_list->GetQueueType())) {
             throw std::invalid_argument("invalid graph recording source");
@@ -360,12 +384,15 @@ void RHIExecutor::ObserveRecording(RHIRecordingObserverRef& observers, std::span
     }
     if (!observers) {
         auto entry = std::make_shared<RHIRecordingObservers>();
-        std::lock_guard lock(submit_mutex);
-        if (lifecycle_state != ELifecycleState::Running) {
-            throw std::runtime_error("cannot start graph recording on a stopped executor");
-        }
-        std::erase_if(open_recordings, [](const auto& weak) { return weak.expired(); });
-        open_recordings.emplace_back(entry);
+        // Sync retains only the event. Holding the owner here would prevent
+        // an abandoned producer from waking waiters in its destructor.
+        entry->registration = std::make_shared<RHISubmissionProducer>(
+            [gate = entry->joined] { (void)gate->Wait(); },
+            [weak = std::weak_ptr(entry)] {
+                if (auto owner = weak.lock()) owner->Cancel();
+            }
+        );
+        RHIExecutor::Get().TrackProducer(entry->registration);
         observers = std::move(entry);
     }
 
@@ -383,7 +410,7 @@ void RHIExecutor::ObserveRecording(RHIRecordingObserverRef& observers, std::span
     }
 }
 
-void RHIExecutor::DiscardRecording(RHIRecordingObserverRef& observers, Array<RHIRecordingSource>& sources) noexcept {
+void DiscardRecording(RHIRecordingObserverRef& observers, Array<RHIRecordingSource>& sources) noexcept {
     if (!observers) return;
     RHIThreadRoleScope owner(ERHIThreadRole::RecordWorker);
     if (!sources.empty()) {
@@ -397,7 +424,7 @@ void RHIExecutor::DiscardRecording(RHIRecordingObserverRef& observers, Array<RHI
     observers.reset();
 }
 
-bool RHIExecutor::SubmitRecorded(RHIRecordingObserverRef& observers, Array<RHIRecordingSource>& sources) {
+bool SubmitRecorded(RHIRecordingObserverRef& observers, Array<RHIRecordingSource>& sources) {
     if (!observers || sources.size() != observers->waiters.size()) {
         throw std::logic_error("recorded sources do not match the observed group");
     }
@@ -433,7 +460,7 @@ bool RHIExecutor::SubmitRecorded(RHIRecordingObserverRef& observers, Array<RHIRe
         if (!entry->cancelled) {
             // Shutdown takes the same lock before the queue can stop. Work
             // recorded on an earlier device cannot enter a new one.
-            Submit(std::move(*submits), ERHIExecSubmitFlags::None);
+            RHIExecutor::Get().Submit(std::move(*submits), ERHIExecSubmitFlags::None);
             return entry->joined->Signal();
         }
     }

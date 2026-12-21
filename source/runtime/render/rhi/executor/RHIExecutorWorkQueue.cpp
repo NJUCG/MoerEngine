@@ -5,53 +5,13 @@
 #include "profile/ProfileScope.h"
 #include "rhi/RHIThreadOwnership.h"
 
+#include <algorithm>
 #include <cassert>
+#include <stdexcept>
 #include <exception>
 #include <utility>
 
 namespace Moer::Render {
-
-std::shared_ptr<RHIRecordingGate> RHIRecordingGate::Create(bool initially_complete) {
-    return std::shared_ptr<RHIRecordingGate>(new RHIRecordingGate(initially_complete));
-}
-
-bool RHIRecordingGate::Signal() noexcept {
-    return Complete(ERHIRecordingStatus::Succeeded);
-}
-
-bool RHIRecordingGate::Fail() noexcept {
-    return Complete(ERHIRecordingStatus::Failed);
-}
-
-bool RHIRecordingGate::Complete(ERHIRecordingStatus _status) noexcept {
-    assert(_status != ERHIRecordingStatus::Pending);
-    {
-        std::lock_guard lock(mutex);
-        if (status != ERHIRecordingStatus::Pending) {
-            return false;
-        }
-        status = _status;
-    }
-    cv.notify_all();
-    return true;
-}
-
-bool RHIRecordingGate::IsComplete() const noexcept {
-    return Status() != ERHIRecordingStatus::Pending;
-}
-
-ERHIRecordingStatus RHIRecordingGate::Status() const noexcept {
-    std::lock_guard lock(mutex);
-    return status;
-}
-
-ERHIRecordingStatus RHIRecordingGate::Wait() const noexcept {
-    std::unique_lock lock(mutex);
-    cv.wait(lock, [this] {
-        return status != ERHIRecordingStatus::Pending;
-    });
-    return status;
-}
 
 RHIExecutorWorkQueue::~RHIExecutorWorkQueue() {
     ShutDown();
@@ -68,6 +28,29 @@ void RHIExecutorWorkQueue::Start() {
     accepting = true;
 }
 
+void RHIExecutorWorkQueue::TrackProducer(const std::shared_ptr<const RHISubmissionProducer>& producer) {
+    if (!producer || !producer->wait || !producer->cancel)
+        throw std::invalid_argument("invalid submission producer");
+    std::lock_guard lock(mutex);
+    if (!accepting) throw std::runtime_error("submission queue is stopped");
+    std::erase_if(producers, [](const auto& weak) { return weak.expired(); });
+    producers.emplace_back(producer);
+}
+
+void RHIExecutorWorkQueue::EnqueueSync(RHIExecutorWork&& work) {
+    std::vector<std::shared_ptr<const RHISubmissionProducer>> snapshot;
+    {
+        std::lock_guard lock(mutex);
+        for (const auto& weak : producers) {
+            if (auto producer = weak.lock()) snapshot.emplace_back(std::move(producer));
+        }
+    }
+    // Publication itself needs the queue mutex. Do not take a FIFO position
+    // until every producer in the snapshot has published or abandoned its work.
+    for (const auto& producer : snapshot) producer->wait();
+    Enqueue(std::move(work));
+}
+
 void RHIExecutorWorkQueue::Enqueue(RHIExecutorWork&& work) {
     {
         std::lock_guard lock(mutex);
@@ -81,6 +64,16 @@ void RHIExecutorWorkQueue::Enqueue(RHIExecutorWork&& work) {
 }
 
 void RHIExecutorWorkQueue::ShutDown() {
+    // The executor has already closed producer admission. Let a producer
+    // racing cancellation finish its publication against this generation.
+    decltype(producers) closing;
+    {
+        std::lock_guard lock(mutex);
+        closing.swap(producers);
+    }
+    for (const auto& weak : closing) {
+        if (auto producer = weak.lock()) producer->cancel();
+    }
     {
         std::lock_guard lock(mutex);
         accepting = false;

@@ -3,6 +3,7 @@
 #include "rendergraph/RenderGraphLowering.h"
 #include "rhi/RHIDeviceImpl.h"
 #include "rhi/RHIResource.h"
+#include "rhi/executor/RHIExecutor.h"
 
 #include <algorithm>
 #include <cstdlib>

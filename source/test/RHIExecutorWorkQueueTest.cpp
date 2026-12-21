@@ -2,6 +2,7 @@
 #include "profile/ProfileScope.h"
 #include "renderer/raytracing/RaytracingExportSubmission.h"
 #include "rhi/RHIThreadOwnership.h"
+#include "rhi/RHICommandSubmission.h"
 #include "rhi/executor/RHIExecutor.h"
 #include "rhi/executor/testing/RHIExecutorTestHooksInternal.h"
 
@@ -16,6 +17,7 @@
 #include <iostream>
 #include <mutex>
 #include <optional>
+#include <semaphore>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -1324,7 +1326,7 @@ bool DirectCommandListGroupPreflightRejectsEverySource() {
 
     bool threw = false;
     try {
-        RHIExecutor::Get().Submit(
+        SubmitCommandLists(
             std::move(command_lists),
             ERHIExecSubmitFlags::None,
             &present
@@ -1458,7 +1460,7 @@ bool DirectCommandListGroupActiveLeaseFailsWithoutMutation() {
         command_lists[1].AcquireManagedRecordingLease();
     bool threw_logic_error = false;
     try {
-        RHIExecutor::Get().Submit(
+        SubmitCommandLists(
             std::move(command_lists),
             ERHIExecSubmitFlags::None,
             &present
@@ -1675,7 +1677,7 @@ bool DirectCommandListGroupPartialMaterializationFailureIsAtomic() {
 
     bool submit_threw = false;
     try {
-        RHIExecutor::Get().Submit(
+        SubmitCommandLists(
             std::move(command_lists),
             ERHIExecSubmitFlags::None,
             &present
@@ -1789,7 +1791,7 @@ bool DirectMaterializationOverrideRemovalWaitsForReaders() {
     std::atomic<bool> submit_threw{false};
     std::jthread submit_thread([&] {
         try {
-            RHIExecutor::Get().Submit(
+            SubmitCommandLists(
                 std::move(command_lists),
                 ERHIExecSubmitFlags::None
             );
@@ -1924,8 +1926,8 @@ bool RecordingPreflightFailureTerminalizesEveryQueryGeneration() {
         });
     }
     RHIRecordingObserverRef observers;
-    RHIExecutor::Get().ObserveRecording(observers, sources);
-    if (RHIExecutor::Get().SubmitRecorded(observers, sources)) { return false; }
+    ObserveRecording(observers, sources);
+    if (SubmitRecorded(observers, sources)) { return false; }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     const std::array<QueryFuture, 3> futures{
@@ -2067,8 +2069,8 @@ bool RecordingPreflightFailureTerminalizesEveryCompletionGeneration() {
         });
     }
     RHIRecordingObserverRef observers;
-    RHIExecutor::Get().ObserveRecording(observers, sources);
-    if (RHIExecutor::Get().SubmitRecorded(observers, sources)) { return false; }
+    ObserveRecording(observers, sources);
+    if (SubmitRecorded(observers, sources)) { return false; }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     bool okay = true;
@@ -2177,7 +2179,7 @@ bool RegistrationObservesOnlyTheCurrentQueryGeneration() {
         .completion         = pending_gate,
     });
     RHIRecordingObserverRef observers;
-    RHIExecutor::Get().ObserveRecording(observers, sources);
+    ObserveRecording(observers, sources);
 
     // The pending producer remains opaque during shutdown. Only the refreshed
     // cancellation view can publish Error for its current query generation.
@@ -2199,7 +2201,7 @@ bool RegistrationObservesOnlyTheCurrentQueryGeneration() {
                 );
 
     pending_gate->Signal();
-    RHIExecutor::Get().DiscardRecording(observers, sources);
+    DiscardRecording(observers, sources);
     okay &= Expect(
         current_query_callbacks.load(std::memory_order_acquire) == 1 &&
             current_callback_observed_error.load(std::memory_order_acquire),
@@ -2244,7 +2246,7 @@ bool RegistrationObservesOnlyTheCurrentCompletionGeneration() {
         .completion   = pending_gate,
     });
     RHIRecordingObserverRef observers;
-    RHIExecutor::Get().ObserveRecording(observers, sources);
+    ObserveRecording(observers, sources);
     RHIExecutor::ShutDown();
 
     bool okay = Expect(
@@ -2266,7 +2268,7 @@ bool RegistrationObservesOnlyTheCurrentCompletionGeneration() {
                 );
 
     pending_gate->Signal();
-    RHIExecutor::Get().DiscardRecording(observers, sources);
+    DiscardRecording(observers, sources);
     okay &= Expect(
         current_callbacks.load(std::memory_order_acquire) == 1 &&
             callback_observed_error.load(std::memory_order_acquire),
@@ -2294,7 +2296,7 @@ bool InvalidSourcePreservesProducerOwnership() {
         RHIRecordingObserverRef observers;
         bool rejected = false;
         try {
-            RHIExecutor::Get().ObserveRecording(observers, sources);
+            ObserveRecording(observers, sources);
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
@@ -2304,9 +2306,9 @@ bool InvalidSourcePreservesProducerOwnership() {
         );
         if (okay) {
             sources.pop_back();
-            RHIExecutor::Get().ObserveRecording(observers, sources);
+            ObserveRecording(observers, sources);
             producer->Fail();
-            okay &= Expect(!RHIExecutor::Get().SubmitRecorded(observers, sources), "failed producer was published");
+            okay &= Expect(!SubmitRecorded(observers, sources), "failed producer was published");
         }
     }
     RHIExecutor::ShutDown();
@@ -2494,12 +2496,12 @@ bool FailedRecordingDrainsCleanupExactlyOnce() {
     };
     RHIRecordingObserverRef observers;
     auto ranges = std::span(sources);
-    RHIExecutor::Get().ObserveRecording(observers, ranges.first(1));
-    RHIExecutor::Get().ObserveRecording(observers, ranges.last(1));
+    ObserveRecording(observers, ranges.first(1));
+    ObserveRecording(observers, ranges.last(1));
     failed_gate->Fail();
     bool premature_publish_rejected = false;
     try {
-        (void)RHIExecutor::Get().SubmitRecorded(observers, sources);
+        (void)SubmitRecorded(observers, sources);
     } catch (const std::logic_error&) {
         premature_publish_rejected = true;
     }
@@ -2520,7 +2522,7 @@ bool FailedRecordingDrainsCleanupExactlyOnce() {
 
     okay &= Expect(premature_publish_rejected, "publication was allowed before the second dispatch joined");
     later_gate->Signal();
-    okay &= Expect(!RHIExecutor::Get().SubmitRecorded(observers, sources), "failed group published a partial batch");
+    okay &= Expect(!SubmitRecorded(observers, sources), "failed group published a partial batch");
     sync_thread.join();
     okay &= Expect(
         ordinary_callbacks.load() == 2,
@@ -2571,7 +2573,7 @@ bool FailedCommitRejectsCompletedSources() {
         .commit       = graph_commit,
     });
     RHIRecordingObserverRef observers;
-    RHIExecutor::Get().ObserveRecording(observers, sources);
+    ObserveRecording(observers, sources);
 
     std::atomic<bool> sync_returned{false};
     std::jthread sync_thread([&] {
@@ -2590,7 +2592,7 @@ bool FailedCommitRejectsCompletedSources() {
                 );
 
     graph_commit->Fail();
-    okay &= Expect(!RHIExecutor::Get().SubmitRecorded(observers, sources), "failed graph commit published a batch");
+    okay &= Expect(!SubmitRecorded(observers, sources), "failed graph commit published a batch");
     sync_thread.join();
     okay &= Expect(
         ordinary_callbacks.load() == 1,
@@ -2667,7 +2669,7 @@ bool ShutdownPreservesACompletedSourceUntilCommitHandoff() {
         },
     });
     RHIRecordingObserverRef observers;
-    RHIExecutor::Get().ObserveRecording(observers, sources);
+    ObserveRecording(observers, sources);
     RHIExecutor::ShutDown();
 
     bool okay =
@@ -2697,7 +2699,7 @@ bool ShutdownPreservesACompletedSourceUntilCommitHandoff() {
         );
 
     graph_commit->Fail();
-    RHIExecutor::Get().DiscardRecording(observers, sources);
+    DiscardRecording(observers, sources);
     okay &= Expect(
         list_signal.IsRejected(37) &&
             completion_callbacks.load(
@@ -2818,8 +2820,8 @@ bool MetadataFailureRejectsEveryProducerSignal() {
         },
     });
     RHIRecordingObserverRef observers;
-    RHIExecutor::Get().ObserveRecording(observers, sources);
-    if (RHIExecutor::Get().SubmitRecorded(observers, sources)) { return false; }
+    ObserveRecording(observers, sources);
+    if (SubmitRecorded(observers, sources)) { return false; }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     RHIExecutor::ShutDown();
 
@@ -2877,9 +2879,9 @@ bool MetadataFailureRejectsEveryProducerSignal() {
         },
     });
     RHIRecordingObserverRef failed_observers;
-    RHIExecutor::Get().ObserveRecording(failed_observers, failed_sources);
+    ObserveRecording(failed_observers, failed_sources);
     failed_gate->Fail();
-    okay &= Expect(!RHIExecutor::Get().SubmitRecorded(failed_observers, failed_sources), "a failed graph became executable");
+    okay &= Expect(!SubmitRecorded(failed_observers, failed_sources), "a failed graph became executable");
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     RHIExecutor::ShutDown();
     okay &= Expect(
@@ -2905,13 +2907,13 @@ bool MetadataFailureRejectsEveryProducerSignal() {
         },
     });
     RHIRecordingObserverRef cancelled_observers;
-    RHIExecutor::Get().ObserveRecording(cancelled_observers, cancelled_sources);
+    ObserveRecording(cancelled_observers, cancelled_sources);
     RHIExecutor::ShutDown();
     okay &= Expect(
         cancelled_probe->RejectedValue() == 0,
         "shutdown cancellation touched metadata owned by an opaque producer"
     );
-    RHIExecutor::Get().DiscardRecording(cancelled_observers, cancelled_sources);
+    DiscardRecording(cancelled_observers, cancelled_sources);
     okay &= Expect(cancelled_probe->RejectedValue() == 13,
                    "the graph owner did not reject its deferred metadata on abandonment");
     return okay;
@@ -2971,8 +2973,8 @@ bool SealedGraphWithoutDeviceRejectsOnSync() {
         {.command_list = commands, .completion = RHIRecordingGate::Create(true)}
     };
     RHIRecordingObserverRef observers;
-    RHIExecutor::Get().ObserveRecording(observers, sources);
-    const bool published = RHIExecutor::Get().SubmitRecorded(observers, sources);
+    ObserveRecording(observers, sources);
+    const bool published = SubmitRecorded(observers, sources);
     bool rejected = false;
     try {
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -3007,9 +3009,9 @@ bool ShutdownCancelsOpenGraphAndDrainsPublishedWork() {
     Moer::Array<RHIRecordingSource> pending{{.command_list = pending_list, .completion = pending_gate}};
     Moer::Array<RHIRecordingSource> terminal{{.command_list = terminal_list, .completion = terminal_gate}};
     RHIRecordingObserverRef pending_observers, terminal_observers;
-    RHIExecutor::Get().ObserveRecording(pending_observers, pending);
-    RHIExecutor::Get().ObserveRecording(terminal_observers, terminal);
-    if (!RHIExecutor::Get().SubmitRecorded(terminal_observers, terminal)) { return false; }
+    ObserveRecording(pending_observers, pending);
+    ObserveRecording(terminal_observers, terminal);
+    if (!SubmitRecorded(terminal_observers, terminal)) { return false; }
 
     // Shutdown cancels host waits for the pending graph and drains the sealed batch behind it.
     RHIExecutor::ShutDown();
@@ -3040,7 +3042,7 @@ bool ShutdownCancelsOpenGraphAndDrainsPublishedWork() {
         );
 
     pending_gate->Signal();
-    RHIExecutor::Get().DiscardRecording(pending_observers, pending);
+    DiscardRecording(pending_observers, pending);
     return okay;
 }
 
@@ -3105,12 +3107,12 @@ bool ShutdownDefersAllGraphSignalsUntilProducerCleanup() {
         .completion   = RHIRecordingGate::Create(true),
     });
     RHIRecordingObserverRef observers;
-    RHIExecutor::Get().ObserveRecording(observers, sources);
+    ObserveRecording(observers, sources);
     RHIExecutor::ShutDown();
     if (!Expect(query_callbacks.load() == 0 && ordinary_callbacks.load() == 0 &&
                 !promoted_signal.IsRejected(31) && !promotion_trigger.IsRejected(32),
                 "shutdown drained part of a producer-owned graph")) { return false; }
-    RHIExecutor::Get().DiscardRecording(observers, sources);
+    DiscardRecording(observers, sources);
     CmdSubmit drained_promoted = promoted_list->FinishRecording();
     const std::optional<QueryResult> result =
         promoted_future.TryGet();
@@ -3151,6 +3153,48 @@ bool ShutdownDefersAllGraphSignalsUntilProducerCleanup() {
                    drained_promoted.query_tokens.empty(),
                "newly-terminal source was not destructively drained"
            );
+}
+
+bool SyncJoinsItsProducerSnapshotOutsideTheFifo() {
+    RHIExecutorWorkQueue queue;
+    queue.Start();
+    ResolutionLog log;
+    std::binary_semaphore waiting{0};
+    std::binary_semaphore release{0};
+    std::atomic<int> cancellations{0};
+    std::atomic<int> later_waits{0};
+    auto first = std::make_shared<RHISubmissionProducer>(
+        [&] {
+            waiting.release();
+            (void)release.try_acquire_for(5s);
+        },
+        [&] { ++cancellations; }
+    );
+    queue.TrackProducer(first);
+    std::jthread caller([&] {
+        queue.EnqueueSync([&](ERHIExecutorWorkAction action) { log.Push(3, action); });
+    });
+    bool okay = Expect(waiting.try_acquire_for(2s), "Sync did not observe its producer");
+    auto later = std::make_shared<RHISubmissionProducer>(
+        [&] { ++later_waits; },
+        [&] { ++cancellations; }
+    );
+    queue.TrackProducer(later);
+    queue.Enqueue([&](ERHIExecutorWorkAction action) { log.Push(1, action); });
+    okay &= Expect(log.WaitForSize(1), "a waiting Sync stalled unrelated ready work");
+    queue.Enqueue([&](ERHIExecutorWorkAction action) { log.Push(2, action); });
+    release.release();
+    caller.join();
+    first.reset();
+    queue.ShutDown();
+    using Action = ERHIExecutorWorkAction;
+    const std::vector<std::pair<int, Action>> expected{
+        {1, Action::Execute}, {2, Action::Execute}, {3, Action::Execute}
+    };
+    okay &= Expect(log.Snapshot() == expected, "Sync overtook its producer publication");
+    okay &= Expect(later_waits == 0, "Sync joined a producer registered after its snapshot");
+    okay &= Expect(cancellations == 1, "shutdown failed to cancel just the remaining producer");
+    return okay;
 }
 
 bool StoppedQueueCancelsNewWorkAndRestarts() {
@@ -3324,6 +3368,7 @@ int main() {
         !SealedGraphWithoutDeviceRejectsOnSync() ||
         !ShutdownCancelsOpenGraphAndDrainsPublishedWork() ||
         !ShutdownDefersAllGraphSignalsUntilProducerCleanup() ||
+        !SyncJoinsItsProducerSnapshotOutsideTheFifo() ||
         !StoppedQueueCancelsNewWorkAndRestarts() ||
         !ShutdownDrainsAcceptedReadyWork() ||
         !CompletedWorkEmitsCpuProfiles()) {

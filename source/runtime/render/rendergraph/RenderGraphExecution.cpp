@@ -471,28 +471,28 @@ bool RenderGraph::RecordPlan(
     };
     struct ManagedRecordings {
         Array<ManagedRecordingOwner> owners;
-        RHIRecordingGateRef          observer;
+        RHIRecordingGateRef          commit_gate;
         Array<RHIRecordingSource>    sources;
-        RHIRecordingObserverRef      executor_observers;
+        RHIRecordingObserverRef      submission_observers;
 
         void Track(Array<RHIRecordingSource>&& ranges) {
             // Registration captures this generation's waiters. The remaining
             // handoff must not strand an observed range outside the owner.
             static_assert(std::is_nothrow_move_constructible_v<RHIRecordingSource>);
             sources.reserve(sources.size() + ranges.size());
-            RHIExecutor::Get().ObserveRecording(executor_observers, ranges);
+            ObserveRecording(submission_observers, ranges);
             for (auto& range : ranges) sources.emplace_back(std::move(range));
         }
 
         ~ManagedRecordings() {
             owners.clear();
-            if (observer) { observer->Fail(); }
-            if (executor_observers) RHIExecutor::Get().DiscardRecording(executor_observers, sources);
+            if (commit_gate) { commit_gate->Fail(); }
+            if (submission_observers) DiscardRecording(submission_observers, sources);
         }
 
         bool Finish() noexcept {
             owners.clear();
-            auto gate = std::move(observer);
+            auto gate = std::move(commit_gate);
             return !gate || gate->Signal();
         }
     };
@@ -503,7 +503,7 @@ bool RenderGraph::RecordPlan(
     Array<std::shared_ptr<RHITranslationWorker>> translators;
     try {
         if (active_recording.enabled && publish_frontend_sources) {
-            recordings.observer = RHIRecordingGate::Create();
+            recordings.commit_gate = RHIRecordingGate::Create();
         }
     } catch (const std::exception& exception) {
         compile_error =
@@ -641,7 +641,7 @@ bool RenderGraph::RecordPlan(
             RHIRecordingSource source{
                 .command_list = job.command_list,
                 .completion   = job.completion,
-                .commit       = recordings.observer,
+                .commit       = recordings.commit_gate,
             };
             if (unit.native_translate_class !=
                 ERHITranslateExecutionClass::Parallel) {
@@ -701,7 +701,7 @@ bool RenderGraph::RecordPlan(
                 }
                 if (source.command_list != job.command_list ||
                     source.completion != job.completion ||
-                    source.commit != recordings.observer) {
+                    source.commit != recordings.commit_gate) {
                     compile_error = "recording source configuration changed ownership for pass '" +
                                     pass.name + "'";
                     return false;
@@ -722,8 +722,8 @@ bool RenderGraph::RecordPlan(
                         pass.name + "'; the gate must remain pending until recording finishes";
                     return false;
                 }
-                if (recordings.observer &&
-                    recordings.observer->Status() !=
+                if (recordings.commit_gate &&
+                    recordings.commit_gate->Status() !=
                         ERHIRecordingStatus::Pending) {
                     compile_error =
                         "recording source configuration completed the active "
@@ -901,8 +901,8 @@ bool RenderGraph::RecordPlan(
                     expected_legacy_profile_suppression ||
                 job.command_list->GetTranslateExecutionClass() !=
                     job.translate_execution_class ||
-                (recordings.observer &&
-                 recordings.observer->Status() !=
+                (recordings.commit_gate &&
+                 recordings.commit_gate->Status() !=
                      ERHIRecordingStatus::Pending)) {
                 compile_error =
                     "frontend source publisher mutated pending source state for pass '" +
@@ -1005,8 +1005,7 @@ bool RenderGraph::RecordPlan(
         if (!section.streams.empty()) destination->AppendRecorded(std::move(*section.streams.front()));
         if (section.external) graphics_execution->SubmitBeforeExternal(*destination, *section.external);
     }
-    if (recordings.executor_observers &&
-        !RHIExecutor::Get().SubmitRecorded(recordings.executor_observers, recordings.sources)) {
+    if (recordings.submission_observers && !SubmitRecorded(recordings.submission_observers, recordings.sources)) {
         compile_error = "failed to publish the completed graph recording";
         return false;
     }

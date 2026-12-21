@@ -1,7 +1,8 @@
 #pragma once
 
 #include "misc/Types.h"
-#include "rhi/RHICommand.h"
+#include "rhi/RHICmdSubmit.h"
+#include "rhi/RHIPresentReceipt.h"
 
 #include <optional>
 #include <utility>

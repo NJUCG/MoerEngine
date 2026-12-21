@@ -6,7 +6,7 @@
 #include "rendergraph/RenderGraphCompiledPlan.h"
 #include "rendergraph/RenderGraphResourcePool.h"
 #include "rendergraph/RenderGraphTypes.h"
-#include "rhi/executor/RHIExecutor.h"
+#include "rhi/RHICommandSubmission.h"
 
 #include <functional>
 #include <optional>

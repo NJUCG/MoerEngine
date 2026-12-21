@@ -26,6 +26,7 @@
 #include "rhi/backends/vulkan/VulkanRHIResource.h"
 #include "rhi/backends/vulkan/VulkanResourceStateValidation.h"
 #include "rhi/backends/vulkan/VulkanTimeline.h"
+#include "rhi/RHICommandSubmission.h"
 #include "rhi/executor/RHIExecutor.h"
 #include "shader/ShaderResourceManager.h"
 #include "taskgraph/TaskSystem.h"
@@ -4896,7 +4897,7 @@ void RunUpperTopologyBatch() {
     );
     command_lists.back().AddCallback(append_callback(3));
 
-    RHIExecutor::Get().Submit(
+    SubmitCommandLists(
         std::move(command_lists), ERHIExecSubmitFlags::FlushGPU
     );
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -11677,7 +11678,7 @@ void CheckRecordingDoesNotBlockPublishedWork() {
     auto stream = MakeShared<CommandList>(EQueueType::Graphics);
     Moer::Array<RHIRecordingSource> sources{{.command_list = stream, .completion = gate}};
     RHIRecordingObserverRef observers;
-    RHIExecutor::Get().ObserveRecording(observers, sources);
+    ObserveRecording(observers, sources);
 
     auto done = std::make_shared<std::binary_semaphore>(0);
     CommandList independent(EQueueType::Graphics);
@@ -11685,7 +11686,7 @@ void CheckRecordingDoesNotBlockPublishedWork() {
     RHIExecutor::Get().Submit(independent.FinishRecording());
     const bool retired = done->try_acquire_for(5s);
     gate->Signal();
-    if (!RHIExecutor::Get().SubmitRecorded(observers, sources) || !retired) {
+    if (!SubmitRecorded(observers, sources) || !retired) {
         throw std::runtime_error("an unsealed graph blocked an independent GPU submission");
     }
 }

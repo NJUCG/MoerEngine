@@ -1,3 +1,4 @@
+#include "rhi/RHICommand.h"
 #include "rhi/executor/RHIExecutorBackend.h"
 
 #include <array>

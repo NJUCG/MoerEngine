@@ -398,13 +398,19 @@ void RHIExecutor::ProcessFlushRequest() {
     publication.RejectIfFailed("Flush");
 }
 
+void RHIExecutor::TrackProducer(const std::shared_ptr<const RHISubmissionProducer>& producer) {
+    std::lock_guard lock(submit_mutex);
+    if (lifecycle_state != ELifecycleState::Running)
+        throw std::runtime_error("cannot track a producer on a stopped executor");
+    work_queue.TrackProducer(producer);
+}
+
 void RHIExecutor::Sync(ERHISyncDepth depth) {
     if (RejectOwnedThreadBlockingCall("Sync")) {
         throw std::logic_error("Sync cannot block on an RHI owner thread");
     }
-    JoinOpenRecordings();
     auto completion = std::make_shared<ExecutorSyncCompletion>();
-    work_queue.Enqueue([this, depth, completion](ERHIExecutorWorkAction action) {
+    work_queue.EnqueueSync([this, depth, completion](ERHIExecutorWorkAction action) {
         try {
             if (action == ERHIExecutorWorkAction::Execute) {
                 ProcessSyncRequest(depth);
@@ -527,9 +533,7 @@ void RHIExecutor::ShutDown() {
         backend_to_cancel->BeginShutdown();
     }
 
-    // Release host observers of producer-owned graphs, then drain the sealed
-    // FIFO before detaching the backend. Only a producer may drain its lists.
-    executor.CancelOpenRecordings();
+    // Close producer admission and drain sealed work before detaching the backend.
     executor.work_queue.ShutDown();
 
     {

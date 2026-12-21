@@ -3,7 +3,6 @@
 #include "rhi/executor/RHIExecutor.h"
 
 #include <exception>
-#include <span>
 #include <string_view>
 
 // Implementation details shared by request preparation, publication and rejection.
@@ -12,15 +11,6 @@ namespace Moer::Render::RHIExecutorDetail {
 inline bool IsSubmissionQueue(EQueueType queue) {
     return queue == EQueueType::Graphics || queue == EQueueType::Compute || queue == EQueueType::Copy;
 }
-
-struct RecordingWaiters {
-    GpuCompletionCancellationView completion;
-    QueryCancellationView         query;
-};
-
-struct PreparedCommandListRejection {
-    std::optional<CmdSubmit> payload{};
-};
 
 void ReportExecutorFailure(
     std::string_view          operation,
@@ -34,28 +24,6 @@ void FinalizeRejectedSubmissions(
     Array<CmdSubmit>&& submits,
     std::string_view              reason,
     RHIPresentRequest*            present = nullptr
-) noexcept;
-
-void FinalizeRejectedCommandListGroup(
-    Array<CommandList>&                                command_lists,
-    const Array<GpuCompletionCancellationView>&        completion_cancellations,
-    const Array<QueryCancellationView>&                query_cancellations,
-    Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
-    Array<PreparedCommandListRejection>&               prepared,
-    const Array<size_t>&                               materialized_source_indices,
-    Array<CmdSubmit>&&                      submits,
-    RHIPresentRequest*                                 present,
-    std::string_view                                   reason
-) noexcept;
-
-void FinalizeFailedRecordingSources(
-    Array<RHIRecordingSource>&&                        sources,
-    std::span<const RecordingWaiters>                  waiters,
-    std::string_view                                   reason,
-    Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
-    Array<PreparedCommandListRejection>&               prepared,
-    Array<CmdSubmit>                        materialized_submits              = {},
-    std::span<const size_t>                            metadata_signal_transfer_prefixes = {}
 ) noexcept;
 
 void FinalizeRejectedBackendBatch(RHISubmissionBatch&& batch, std::string_view reason) noexcept;

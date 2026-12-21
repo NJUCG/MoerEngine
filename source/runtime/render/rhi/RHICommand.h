@@ -853,7 +853,7 @@ public:
 
     // Transaction-wide rejection first phase. It detaches signals and cleanup
     // callbacks, destroys the rejected GPU payload, and installs a fresh
-    // generation without running externally re-entrant code. RHIExecutor
+    // generation without running externally re-entrant code. The submitter
     // publishes and notifies only after every sibling crosses this boundary.
     [[nodiscard]] RENDER_API CmdSubmit
     PrepareRecordingRejectionDrain();
