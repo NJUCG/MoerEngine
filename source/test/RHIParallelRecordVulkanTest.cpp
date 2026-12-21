@@ -1719,24 +1719,55 @@ void CheckResourceProgramAssembly() {
         throw std::runtime_error("resource program changed barrier and upload order");
     }
 
-    // An enclosing scope must not let a locally valid upload bypass its declarations.
+    // A native child has no command stream left to validate against an
+    // enclosing scope. Reject the invalid merge without consuming either side.
     CommandList parent(queue);
     parent.BeginResourceAccesses({}, "ParentWithoutUpload");
-    CommandList child(queue);
-    child.CopyFrom(OwnedBytes(value), buffer->GetView(), "NestedUpload");
-    child.RecordNativeCommands(CommandList::CreateTranslationWorker().get());
-    parent.AppendRecorded(std::move(child));
-    parent.EndResourceAccesses();
-    auto outer = parent.FinishRecording();
-    if (!outer.recordings.empty()) throw std::runtime_error("nested scope retained an isolated recording");
+    CommandList isolated(queue);
+    isolated.CopyFrom(OwnedBytes(value), buffer->GetView(), "IsolatedUpload");
+    isolated.RecordNativeCommands(CommandList::CreateTranslationWorker().get());
+    bool refused = false;
+    try {
+        parent.AppendRecorded(std::move(isolated));
+    } catch (const std::logic_error&) {
+        refused = true;
+    }
+    if (!refused || isolated.FinishRecording().recordings.size() != 1 || parent.CanAppendNativeRanges()) {
+        throw std::runtime_error("invalid native merge consumed a child or split its parent scope");
+    }
+
+    // The graph must see the enclosing scope before dispatch. Its upload can
+    // rely on an outer declaration, but must still fail if that declaration is absent.
+    const auto nested_upload = [&](CommandList& destination) {
+        RenderGraph graph("NestedUpload");
+        graph.AddRecordPass(
+            "NestedUpload",
+            [](RenderGraph::PassBuilder& pass) { pass.SideEffect(); },
+            [&](CommandList& commands) { commands.CopyFrom(OwnedBytes(value), buffer->GetView(), "NestedUpload"); },
+            RenderGraph::PassRecordPolicy::ParallelAllowed
+        );
+        RenderGraph::GraphicsExecution execution;
+        if (!graph.Compile() || !graph.ExecuteGraphicsPlan(destination, execution, true)) {
+            throw std::runtime_error("nested graph failed to record within the parent scope");
+        }
+        destination.EndResourceAccesses();
+        auto outer = execution.FinishRecording(destination);
+        if (!outer.recordings.empty()) throw std::runtime_error("nested scope retained an isolated recording");
+        return outer;
+    };
+    auto outer = nested_upload(parent);
     bool rejected = false;
     try {
         (void)Validator::Compile(outer);
     } catch (const std::logic_error& error) {
         rejected = std::string_view(error.what()).find("undeclared resource") != std::string_view::npos;
     }
-    if (!rejected) {
-        throw std::runtime_error("nested range bypassed parent resource validation");
+    if (!rejected) throw std::runtime_error("nested range bypassed parent resource validation");
+    CommandList declared(queue);
+    const std::array accesses{RHIResourceAccess{buffer->GetView(), write}};
+    declared.BeginResourceAccesses(accesses, "ParentWithUpload");
+    if (Validator::Compile(nested_upload(declared)).empty()) {
+        throw std::runtime_error("nested upload lost the parent declaration");
     }
 }
 
@@ -1781,7 +1812,11 @@ void RunCompiledSubmissionContract() {
              "mixed_program=verified nested_scope=revalidated");
 }
 
-void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
+enum class SubrangeMode { Separate, Merged, DeferredCopy };
+
+void RunCompiledSubrangeSubmission(EQueueType queue, SubrangeMode mode = SubrangeMode::Separate) {
+    const bool merged = mode != SubrangeMode::Separate;
+    std::binary_semaphore copy_recorded{0};
     auto&                  device      = RenderDevice::Get();
     const auto             usage       = EBufferUsageFlags::TRANSFER_SRC | EBufferUsageFlags::TRANSFER_DST;
     auto                   source      = device.CreateBuffer<uint32>("compiled_source", 64, usage);
@@ -1811,9 +1846,12 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
         RHIExecutor::Get().Submit(std::move(first), ERHIExecSubmitFlags::FlushGPU);
     }
 
-    // The copy consumes the upload's exported state. Exercise both an earlier
-    // submission and a single submission with three independently recorded CBs.
+    // A deferred copy must consume the upload's final state and still
+    // precede the independently recorded readback in the same submission.
     CommandList consume(queue);
+    if (mode == SubrangeMode::DeferredCopy) {
+        consume.AddCustomCommand(MakeUnique<TranslateProbeCommand>(&copy_recorded), "DeferredCopy");
+    }
     consume.Barriers(
         std::array{BarrierCreateInfo::Transition(destination_range, undefined, write)}, queue, queue
     );
@@ -1834,7 +1872,10 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
     if (merged && (packet.recordings.size() != 3 ||
         std::ranges::any_of(packet.recordings, [](const auto& recording) { return !recording; }) ||
         future.Status() != ReadbackStatus::Pending))
-        throw std::runtime_error("upload, copy and pending readback must all be translated before submission");
+        throw std::runtime_error("upload, copy and pending readback must retain three ordered ranges");
+    if (mode == SubrangeMode::DeferredCopy && copy_recorded.try_acquire()) {
+        throw std::runtime_error("copy bypassed its backend-only command");
+    }
     RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
     const auto result = future.Get();
     const auto actual = result.CopyAs<uint32>();
@@ -1843,6 +1884,11 @@ void RunCompiledSubrangeSubmission(EQueueType queue, bool merged = false) {
         throw std::runtime_error("compiled cross-submit subrange readback mismatch");
     }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
+    if (mode == SubrangeMode::DeferredCopy) {
+        if (!copy_recorded.try_acquire()) throw std::runtime_error("backend did not record the deferred copy");
+        LOG_INFO("[TESTCASE][PASS] name=DeferredCopyBetweenNativeRanges submits=1 readback=verified");
+        return;
+    }
     LOG_INFO(
         "[TESTCASE][PASS] name=CompiledSubrangeSubmission queue={} submits={} readback=verified",
         static_cast<uint32>(queue), merged ? 1 : 2
@@ -14390,7 +14436,8 @@ int main(int argc, const char** argv) {
         RunOrderedCommandBufferBatch();
         if (parallel) RunProfiledRangeWorkers();
         RunPrivateTranslationContracts();
-        RunCompiledSubrangeSubmission(EQueueType::Graphics, true);
+        RunCompiledSubrangeSubmission(EQueueType::Graphics, SubrangeMode::Merged);
+        RunCompiledSubrangeSubmission(EQueueType::Graphics, SubrangeMode::DeferredCopy);
         RunOrderedReadback(parallel);
         RunActiveRdgExplicitBarrierReadback(parallel);
         RunActiveRdgAsyncQueueDag(parallel);
