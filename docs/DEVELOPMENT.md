@@ -361,7 +361,9 @@ Raster 和光追主图都通过 `RenderGraph::ExecuteGraphicsPlan` 录制。启�
 `Renderer::SubmitGraphicsFrame` 统一附加帧时间线信号和可选的主窗口 Present 请求。
 普通帧的主图只需一次 Graphics 提交。外部工作和导出读回的边界见[渲染帧的数据与资源边界](RENDERER_FRAME_OWNERSHIP.md)。
 
-Vulkan 提交统一由 `RHIExecutor` 调度。Translate 接收整份原生录制结果，或完整翻译一份 RHI 命令流。
+Vulkan 提交统一由 `RHIExecutor` 调度。启用区间翻译时，Worker 录好的命令缓冲直接保留。
+依赖队列环境的区间携带自己的命令和参数，等待后端录制。相邻区间无需重放。
+直接使用 RHI 或没有提前翻译的路径仍可交付一份封闭的 RHI 命令流。
 Submission 独占原生提交，Completion 在 GPU 完成后发布结果、执行回调和回收资源。
 直接调用 Queue 的 `Execute/Present/Wait` 会被拒绝，依赖随提交包交给 Executor。
 调用方使用 `CommandList::FinishRecording()` 封闭一代命令。`CmdSubmit` 携带唯一的目标队列，
@@ -370,19 +372,22 @@ Submission 独占原生提交，Completion 在 GPU 完成后发布结果、执�
 共用一个原生提交结果和完成点。
 `ProcessSubmissionRequests` 在执行器线程暂存或发布命令，`ProcessFlushRequest` 和
 `ProcessSyncRequest` 分别处理发布与同步边界。
-Executor 模块集中在 `source/runtime/render/rhi/executor/`，调用方通过
-`rhi/executor/RHIExecutor.h` 使用公共入口。实现按责任分开：
-`RHIExecutor.cpp` 保留入口、批次发布和生命周期；
-`RHIExecutorRecording.cpp` 负责将录制结果封装为提交请求并应用元数据；
-`RHIExecutorRejection.cpp` 负责失败、取消时的结果通知和清理；
-`RHIExecutorBackend.cpp` 负责后端工厂及非 Vulkan 队列适配。
-`RHIExecutorWorkQueue` 持有 Executor 工作线程，所有操作统一通过 `Enqueue` 入队。
-调用方持有的 Graphics 命令列表由调用方封闭并提交，`Sync` 不会代为交付。
+提交前端位于 `rhi/RHICommandSubmission.cpp`。它负责封闭命令列表、附加队列同步信息，并在失败时
+通过 `RHISubmissionRejection.cpp` 统一发布结果和清理资源。直接交付一组 `CommandList` 的入口为
+`SubmitCommandLists`。Executor 的两个 `Submit` 重载只接收单个或成组的 `CmdSubmit`。
+
+`rhi/executor/RHIExecutor.cpp` 负责批次发布和执行器生命周期，`RHIExecutorBackend.cpp` 创建后端执行器并适配
+非 Vulkan 队列。`RHIExecutorWorkQueue` 持有工作线程。调用方持有的 Graphics 命令列表由调用方封闭并提交，
+`Sync` 不会代为交付。
+
 `ExecuteFrontendRecordingPlan` 保留独立的队列提交。例如，运行时资源先经 Copy 上传，再由 Graphics 接管。
-RDG 持有各区间的命令列表，在派发任务前通过 `ObserveRecording` 登记汇合点和当前代的取消通知。
-`Sync` 等待此前登记的录制，其他已准备好的提交可以先进入 FIFO。
-全部任务结束、录制租约释放后，`SubmitRecorded` 封闭各列表，按编译顺序一次性交付。
-关停时执行器先唤醒等待查询和 GPU 完成结果的线程。生产者停止后，图的所有者通过 `DiscardRecording`
+RDG 在派发任务前通过 `ObserveRecording` 保存各列表当前代的取消通知。每张独立提交的图只向工作队列
+登记一次等待和取消操作。全部任务结束、录制租约释放后，提交前端通过 `SubmitRecorded` 封闭各列表，
+按编译顺序一次性交付。工作队列只保留对 `RHISubmissionProducer` 的弱引用，列表、录制租约和图的提交条件归前端管理。
+
+`Sync` 在调用线程等待此前登记的生产者交付或放弃提交，然后才将同步请求排进 FIFO。等待期间其他已就绪的
+提交仍可执行。关停时，旧工作线程的停止令牌使等待中的同步请求失效，避免它们进入重启后的队列。
+提交前端先唤醒等待查询和 GPU 完成结果的线程。生产者停止后，图的所有者通过 `DiscardRecording`
 拒绝未交付的信号并清理回调。FIFO 按顺序处理已接收的工作，停止接收后到达的新请求在调用线程取消。
 如果此时尚未创建设备，已封闭的提交走后端创建失败的拒绝路径，信号和清理回调仍会收到结果。
 `RHIExecutorInternal.h` 只声明实现文件间共享的辅助函数。
@@ -408,8 +413,8 @@ RHI 阶段线程禁止通过 Query / GPU completion Future 阻塞等待尚未终
 
 原生提交成功后先保存结果，再发布其他状态，后续 CPU bookkeeping 异常不能把已接受的工作误当作未提交。
 
-Executor 为封闭的提交预留队列序号。Recorder 接收 Worker 已录制的 CB，按需补充队列计时命令，
-或在后端完整录制需要串行处理的命令流。所有 CB 共用本次提交的结果和回收边界。
+Executor 为封闭的提交预留队列序号。Recorder 按编译顺序组装已录制的 CB 和后端补录的区间，
+按需补充队列计时命令。所有 CB 共用本次提交的结果和回收边界。
 Device 为 Graphics、Compute、Copy 各持有一个 Recorder；原来的 Context 池、隔离区和录制统计迁入 Recorder，
 没有增加第二份池或工作线程。录制中的 Context 随提交包转交，Completion 发布查询结果并执行 Context 回调后，
 才调用 Recorder 的 `RecycleContext` 复用或隔离。Device 先排空并销毁 Queue，再销毁 Recorder。
@@ -449,5 +454,5 @@ UI frame packet 状态推进和 Culling 共享读回槽仍保留串行约束。D
 接受/完成后的状态更新继续归提交回调所有；原来的 MainThread、CpuPrepare、ExternalControl
 执行模型及 caller-owned CommandList 衔接已经移除。
 NRD 的前端录制可以并行，操作 NRI 可变缓存的原生命令保持 `SerialControl`。
-Vulkan 为它预留命令缓冲，等整份提交确定采用原生录制结果后再由封闭线程执行。
-若需要完整回退，预留的命令缓冲直接丢弃，SDK 调用只在后端执行一次。
+在区间翻译路径中，Vulkan 为 NRD 预留命令缓冲，所有录制任务汇合后由封闭线程执行一次 SDK 调用。
+在封闭前放弃该区间时，预留的命令缓冲随录制资源回收，SDK 调用不会发生。
