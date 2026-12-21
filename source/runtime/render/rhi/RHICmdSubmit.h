@@ -32,18 +32,9 @@ enum class ERHIProfilingPhase : uint8 {
     End,
 };
 
-// Resource dependency contract for one immutable submit. Vulkan requires
-// Compiled: command order, ranges and complete src/dst barriers come from the
-// caller (normally RDG). BackendTracked is retained for other RHI backends;
-// Vulkan rejects it before native recording.
-enum class ERHIResourceStateOwnership : uint8 {
-    BackendTracked,
-    Compiled,
-};
-
 // One recording generation owns its direct resources and any opaque owners
-// supplied by custom commands / bindless users. Sealed submissions share this
-// immutable payload when split; retirement owns it through all callback tiers.
+// supplied by custom commands / bindless users. Retirement retains the payload
+// through all callback tiers.
 struct RHICommandLifetime {
     UnorderedMap<RHIResource*, CountableRef<RHIResource>> resources;
     Array<std::shared_ptr<const void>>                    owners;
@@ -51,8 +42,13 @@ struct RHICommandLifetime {
 
 // Owns a private, unsubmitted native recording. Discarding the stream must
 // release its storage without publishing any GPU work or completion results.
+struct RHITranslationWorker;
 struct RHIRecordedCommands {
     virtual ~RHIRecordedCommands() = default;
+    virtual RHITranslationWorker& Translator() const = 0;
+
+    // Only ranges with serial work need the owner after all producers join.
+    virtual void Seal() {}
 };
 
 // Optional timing boundaries for a single producer. Only the synchronous
@@ -63,30 +59,30 @@ struct RHIPassRecordingSample {
     double translation_us = 0;
 };
 
-// One batch per ordered merge. All producers join before this generation can
-// be submitted. The native outputs keep the workspace alive until handoff.
-struct RHITranslationBatch {
-    virtual ~RHITranslationBatch() = default;
-    virtual std::unique_ptr<RHIRecordedCommands> TryTranslate(
-        std::span<const UniquePtr<Command>> commands,
-        const TCachedArgArray&              arguments,
-        std::span<RHIPassRecordingSample>   samples
+// One exclusive translator per recording task. Ranges of a single submission
+// share its workspace. The native outputs keep it alive through handoff.
+struct RHITranslationWorker {
+    explicit RHITranslationWorker(EQueueType queue) : queue(queue) {}
+    virtual ~RHITranslationWorker() = default;
+    const EQueueType queue;
+    // A translated range is final. Backends may take ownership of a delayed
+    // range's command storage. Failure rejects recording, never requests replay.
+    virtual std::unique_ptr<RHIRecordedCommands> Translate(
+        Array<UniquePtr<Command>>& commands,
+        TCachedArgArray&           arguments,
+        std::span<RHIPassRecordingSample> samples
     ) = 0;
 };
 
-struct RHITranslationRange {
-    size_t                               begin;
-    size_t                               end;
-    std::unique_ptr<RHIRecordedCommands> recording{};
-};
-
 struct CmdSubmit {
-    // Recorded commands, resource lifetime, cached arguments, and split segments.
+    // The recording target is fixed when the command list is sealed. A batch
+    // may span queues. Native buffers here share a single completion point.
+    EQueueType queue{EQueueType::Ignore};
     std::shared_ptr<const RHICommandLifetime> lifetime;
     Array<UniquePtr<Command>>                 cmds;
     TCachedArgArray                           cached_args;
-    Array<RHISubmitSegment>                   segments;
-    Array<RHITranslationRange>                translation_ranges;
+    // Ordered ranges or an unpartitioned direct stream. Never a second copy of both.
+    Array<std::unique_ptr<RHIRecordedCommands>> recordings;
 
     // Completion callbacks, GPU completion tokens, and query tokens.
     Array<std::function<void(void)>> callbacks;
@@ -108,12 +104,7 @@ struct CmdSubmit {
 
     // Execution policy, profiling phase, and debug label metadata.
     bool b_sync{false}; // force sync queue timeline
-    // Kept as a compatibility bit for code which treats profiling as a submit
-    // capability. profiling_phase is authoritative for split frames.
-    bool                       b_tick_profiling{false};
     ERHIProfilingPhase         profiling_phase{ERHIProfilingPhase::Disabled};
-    bool                       b_delete_resources{false};
-    ERHIResourceStateOwnership resource_state_ownership{ERHIResourceStateOwnership::BackendTracked};
     ERHITranslateExecutionClass translate_execution_class{ERHITranslateExecutionClass::Parallel};
     // Non-zero only for a validated upper-level queue DAG. Backends may use
     // this to relax conservative cross-queue total ordering while retaining
@@ -155,39 +146,22 @@ struct CmdSubmit {
         return std::move(*this);
     }
 
-    CmdSubmit&& SetResourceStateOwnership(ERHIResourceStateOwnership ownership) {
-        resource_state_ownership = ownership;
-        return std::move(*this);
-    }
-
-    bool HasExplicitResourceStateOwnership() const noexcept {
-        return resource_state_ownership != ERHIResourceStateOwnership::BackendTracked;
-    }
-
-    CmdSubmit&& DeleteResources() {
-        b_delete_resources = true;
-        return std::move(*this);
-    }
-
     CmdSubmit&& TickProfiling() {
-        b_tick_profiling = true;
-        profiling_phase  = ERHIProfilingPhase::Complete;
-        return std::move(*this);
+        return SetProfilingPhase(ERHIProfilingPhase::Complete);
     }
 
     CmdSubmit&& SetProfilingPhase(ERHIProfilingPhase phase) {
-        profiling_phase  = phase;
-        b_tick_profiling = phase != ERHIProfilingPhase::Disabled;
+        profiling_phase = phase;
         return std::move(*this);
     }
 
-    ERHIProfilingPhase ProfilingPhase() const noexcept {
-        // Preserve Complete semantics for any legacy producer which still
-        // writes the compatibility bit directly.
-        return profiling_phase != ERHIProfilingPhase::Disabled ?
-                   profiling_phase :
-               b_tick_profiling ? ERHIProfilingPhase::Complete :
-                                  ERHIProfilingPhase::Disabled;
+    ERHIProfilingPhase ProfilingPhase() const noexcept { return profiling_phase; }
+
+    // Empty command streams may still own completion callbacks, queries and synchronization.
+    bool HasWork() const noexcept {
+        return lifetime || !recordings.empty() || !cmds.empty() || !callbacks.empty() || !success_callbacks.empty() ||
+               !gpu_completion_tokens.empty() || !query_tokens.empty() || !wait_events.empty() ||
+               !signal_events.empty() || b_sync || EmitsProfilingQueries();
     }
 
     bool EmitsProfilingQueries() const noexcept {

@@ -20,7 +20,6 @@ inline void InitializeGraphicsTextures(std::span<const TextureRef> textures, Ren
         throw std::invalid_argument("graphics texture initialization requires a sampled or transfer-source boundary");
     }
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     std::unordered_set<Texture*>   initialized;
     std::vector<BarrierCreateInfo> barriers;
     for (const auto& texture : textures) {
@@ -47,7 +46,7 @@ inline void InitializeGraphicsTextures(std::span<const TextureRef> textures, Ren
         return;
     }
     commands.Barriers(barriers);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
 }
 
 inline void InitializeGraphicsTexture(TextureRef texture, RenderGraph::TextureAccessType boundary = RenderGraph::TextureAccessType::Sampled) {

@@ -11,7 +11,6 @@ namespace Moer::Render {
 
 using RenderGraphDetail::AppendJoined;
 using RenderGraphDetail::ToBarrierState;
-using RenderGraphDetail::ToRHIQueue;
 
 namespace {
 
@@ -48,13 +47,13 @@ void AppendInstruction(
            << " transient_alias=" << instruction.transient_alias
            << " queue_acquire=" << instruction.queue_acquire
            << " transfer_src_role="
-           << static_cast<uint32>(instruction.transfer_source.role)
+           << static_cast<uint32>(instruction.transfer_source.queue)
            << " transfer_src_native="
            << instruction.transfer_source.native_queue_id
            << " transfer_src_family="
            << instruction.transfer_source.family_id
            << " transfer_dst_role="
-           << static_cast<uint32>(instruction.transfer_destination.role)
+           << static_cast<uint32>(instruction.transfer_destination.queue)
            << " transfer_dst_native="
            << instruction.transfer_destination.native_queue_id
            << " transfer_dst_family="
@@ -89,9 +88,9 @@ bool RenderGraphLowering::MaterializeInstruction(
             barrier.queue_transfer = {};
             return true;
         }
-        const auto src_queue = ToRHIQueue(instruction.transfer_source.role);
+        const auto src_queue = instruction.transfer_source.queue;
         const auto dst_queue =
-            ToRHIQueue(instruction.transfer_destination.role);
+            instruction.transfer_destination.queue;
         if ((src_queue != EQueueType::Graphics &&
              src_queue != EQueueType::Compute &&
              src_queue != EQueueType::Copy) ||
@@ -188,6 +187,7 @@ void RenderGraphLowering::LoweredPlan::Clear() {
     prologue.clear();
     passes.clear();
     queue_syncs.clear();
+    bindings.clear();
 }
 
 const RenderGraphLowering::PassInstructions*
@@ -213,14 +213,6 @@ RenderGraphLowering::LoweredPlan::After(RenderGraph::PassHandle pass) const {
     return instructions == nullptr ? std::span<const LoweredInstruction>{} :
                                      std::span<const LoweredInstruction>{instructions->after};
 }
-
-std::span<const RenderGraphLowering::PhysicalBinding>
-RenderGraphLowering::LoweredPlan::Keepalive(RenderGraph::PassHandle pass) const {
-    const auto* instructions = FindPass(pass);
-    return instructions == nullptr ? std::span<const PhysicalBinding>{} :
-                                     std::span<const PhysicalBinding>{instructions->keepalive};
-}
-
 
 std::string RenderGraphLowering::LoweredPlan::Dump() const {
     std::ostringstream stream;
@@ -248,11 +240,9 @@ std::string RenderGraphLowering::LoweredPlan::Dump() const {
         stream << "\n";
     }
     for (const auto& pass : passes) {
-        stream << "pass=" << pass.pass.pass_id << " keepalive=[";
-        AppendJoined(stream, pass.keepalive, ",", [](std::ostream& out, const PhysicalBinding& binding) {
-            out << binding.resource.resource_id;
-        });
-        stream << "] before=" << pass.before.size() << " after=" << pass.after.size() << "\n";
+        stream << "pass=" << pass.pass.pass_id << " accesses=" << pass.accesses.size()
+               << " references=" << pass.references.size() << " before=" << pass.before.size()
+               << " after=" << pass.after.size() << "\n";
         for (const auto& instruction : pass.before) {
             stream << "  before ";
             AppendInstruction(stream, instruction);

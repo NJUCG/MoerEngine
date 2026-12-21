@@ -92,7 +92,10 @@ inline std::vector<RecordingDispatch> BuildRecordingDispatches(
     for (const auto& group : plan.frontend_dispatch_groups) {
         const bool parallel = can_parallel &&
             group.record_policy == RenderGraph::PassRecordPolicy::ParallelAllowed;
-        if (!parallel && !dispatches.empty() && !dispatches.back().parallel) {
+        // A release and the following acquire retire on different submissions.
+        const bool external_boundary = plan.frontend_record_units[group.first_unit].external ||
+            (group.first_unit && plan.frontend_record_units[group.first_unit - 1].external);
+        if (!external_boundary && !parallel && !dispatches.empty() && !dispatches.back().parallel) {
             dispatches.back().unit_count += group.unit_count;
         } else {
             dispatches.push_back({group.first_unit, group.unit_count, parallel});

@@ -314,7 +314,7 @@ bool ToneMappingPass::AddPasses(
                               RenderGraph::BufferBoundaryState{RenderGraph::BufferBoundary::Undefined},
                 initialized ?
                     RenderGraph::QueueRole::Graphics :
-                    RenderGraph::QueueRole::None,
+                    RenderGraph::QueueRole::Ignore,
                 initialized ?
                     RenderGraph::AccessMode::Read :
                     RenderGraph::AccessMode::None

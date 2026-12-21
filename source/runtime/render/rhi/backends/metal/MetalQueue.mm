@@ -73,20 +73,6 @@ void ValidateBarrier(const BarrierCmd& barrier) {
             Unsupported("this graphics buffer barrier range");
         }
     };
-    for (const auto& item : barrier.ReadTextures()) {
-        validate_texture(item.handle, item.mip_level, item.mip_cnt,
-                         item.array_layer, item.array_cnt);
-    }
-    for (const auto& item : barrier.WriteTextures()) {
-        validate_texture(item.handle, item.mip_level, item.mip_cnt,
-                         item.array_layer, item.array_cnt);
-    }
-    for (const auto& item : barrier.ReadBuffers()) {
-        validate_buffer(item.handle, item.offset, item.byte_size);
-    }
-    for (const auto& item : barrier.WriteBuffers()) {
-        validate_buffer(item.handle, item.offset, item.byte_size);
-    }
     for (const auto& item : barrier.ExplicitTextures()) {
         if (item.queue_transfer.phase != EBarrierQueueTransferPhase::None) {
             Unsupported("an explicit graphics queue ownership transfer");
@@ -657,8 +643,7 @@ public:
         std::lock_guard lock(mutex_);
         if (!submit.wait_events.empty() || !submit.signal_events.empty() ||
             !submit.gpu_completion_tokens.empty() || !submit.query_tokens.empty() ||
-            submit.b_tick_profiling || submit.profiling_phase != ERHIProfilingPhase::Disabled ||
-            submit.b_delete_resources) {
+            submit.EmitsProfilingQueries()) {
             Unsupported("copy submission synchronization or profiling");
         }
         bool has_gpu_work = false;

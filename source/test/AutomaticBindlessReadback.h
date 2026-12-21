@@ -155,7 +155,6 @@ inline void CheckSharedDescriptors() {
     const uint32                word     = 83;
     const std::array<uint32, 2> texels{0xff00001du, 0xff000047u};
     CommandList                 commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.Barriers({BarrierCreateInfo::Transition(texture->GetView(), initial, transfer, ETextureAspectFlags::COLOR)});
     commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(&word), sizeof(word)), slice);
     commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(texels.data()), sizeof(texels)), texture->GetView());
@@ -177,7 +176,7 @@ inline void CheckSharedDescriptors() {
     table->UnbindBuffer(buffer);
     if (table->AllocateTexture(other->GetView()) == image || table->AllocateBuffer(input->GetView(0, 4)) == buffer)
         throw std::runtime_error("An unsubmitted command lost its bindless slots");
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     if (!future.WaitFor(std::chrono::seconds(10)))
         throw std::runtime_error("Shared descriptor readback timed out");
     const auto                  result = future.Get();
@@ -225,7 +224,6 @@ inline void CheckAutomaticBindlessReadback() {
     const auto  src      = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ);
     const auto  dst      = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_WRITE);
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.Barriers({BarrierCreateInfo::Transition(color->GetView(), initial, transfer, ETextureAspectFlags::COLOR)});
     commands.CopyFrom(bytes(texel), color->GetView());
     commands.CopyFrom(bytes(values), input->GetView());
@@ -238,7 +236,7 @@ inline void CheckAutomaticBindlessReadback() {
     auto reference = run(ordinary);
     commands.Barriers({BarrierCreateInfo::Transition(output->GetView(), src, write)});
     auto converted = run(indexed);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     for (auto* future : {&reference, &converted}) {
         if (!future->Valid() || !future->WaitFor(std::chrono::seconds(10)))
             throw std::runtime_error("Automatic bindless readback did not complete");
@@ -262,7 +260,6 @@ inline void CheckIndexedUniform() {
     using Stage = ERHIPipelineStageFlags;
     using Access = ERHIAccessFlags;
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.CopyFrom({reinterpret_cast<const byte*>(values.data()), sizeof(values)}, source->GetView());
     commands.Barriers({BarrierCreateInfo::Transition(
         source->GetView(), BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_WRITE),
@@ -275,7 +272,7 @@ inline void CheckIndexedUniform() {
         BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ)
     )});
     auto future = commands.Readback(output->GetView());
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     if (!future.WaitFor(std::chrono::seconds(10)))
         throw std::runtime_error("ConstantBuffer readback timed out");
     const auto result = future.Get().CopyAs<uint32>();
@@ -292,7 +289,6 @@ inline void CheckIndexedFormats() {
     using Stage = ERHIPipelineStageFlags;
     using Access = ERHIAccessFlags;
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const float value = 1.5f;
     commands.CopyFrom({reinterpret_cast<const byte*>(&value), sizeof(value)}, source->GetView());
     commands.Barriers({BarrierCreateInfo::Transition(
@@ -307,7 +303,7 @@ inline void CheckIndexedFormats() {
         BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ)
     )});
     auto future = commands.Readback(output->GetView());
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     if (!future.WaitFor(std::chrono::seconds(10)) || future.Get().ReadValue<uint32>() != 139)
         throw std::runtime_error("Indexed texel buffer descriptors lost their view formats");
     std::cout << "[PASS] Indexed uint/float views and typed UAV match\n";
@@ -330,7 +326,6 @@ inline void CheckIndexedWrites() {
     const auto sampled = BarrierState::Texture(Stage::PS_COMPUTE_SHADER, Access::SHADER_READ, Layout::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     const auto written = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE);
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.Barriers({BarrierCreateInfo::Transition(
         color->GetView(), BarrierState::Texture(Stage::PS_NONE, Access::UNDEFINED, Layout::TEXTURE_LAYOUT_UNDEFINED),
         storage, ETextureAspectFlags::COLOR
@@ -345,7 +340,7 @@ inline void CheckIndexedWrites() {
         result->GetView(), written, BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ)
     )});
     auto future = commands.Readback(result->GetView());
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     if (!future.WaitFor(std::chrono::seconds(10)) || future.Get().ReadValue<uint32>() != 52)
         throw std::runtime_error("Automatic storage image or raw UAV did not survive the transition to SRV");
     std::cout << "[PASS] Automatic raw and rgba16f UAV writes read back through SRVs\n";
@@ -365,7 +360,6 @@ inline void CheckIndexedSlices() {
         values[i * words] = 1000 + i;
 
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(values.data()), count * stride), input->GetView());
     using Stage  = ERHIPipelineStageFlags;
     using Access = ERHIAccessFlags;
@@ -381,7 +375,7 @@ inline void CheckIndexedSlices() {
         output->GetView(), BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE), BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ)
     )});
     auto future = commands.Readback(output->GetView());
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     if (!future.Valid() || !future.WaitFor(std::chrono::seconds(10)))
         throw std::runtime_error("Indexed slice readback did not complete");
     const auto result = future.Get();
@@ -423,7 +417,6 @@ inline void CheckIndexedGraphicsReadback() {
     const auto     sampled = BarrierState::Texture(Stage::PS_VERTEX_SHADER | Stage::PS_FRAGMENT_SHADER, Access::SHADER_READ, Layout::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     constexpr auto aspect  = ETextureAspectFlags::COLOR;
     CommandList    commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     commands.Barriers({BarrierCreateInfo::Transition(input->GetView(), initial, dst, aspect), BarrierCreateInfo::Transition(output->GetView(), initial, draw, aspect)});
     uint32 texel = 0xff000061u;
     commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(&texel), sizeof(texel)), input->GetView());
@@ -433,7 +426,7 @@ inline void CheckIndexedGraphicsReadback() {
     commands.Gfx(pipeline, input, Sampler(SF_LINEAR, SAM_CLAMP_TO_EDGE)).Draw(Rect2D(0, 0, 1, 1), std::move(draws), ColorAttachment{.target = output.Get(), .action = AC_CLEAR_STORE});
     commands.Barriers({BarrierCreateInfo::Transition(output->GetView(), draw, src, aspect)});
     auto future = commands.Readback(output->GetView());
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     if (!future.Valid() || !future.WaitFor(std::chrono::seconds(10)))
         throw std::runtime_error("Indexed graphics readback did not complete");
     const auto result = future.Get();

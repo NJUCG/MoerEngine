@@ -143,7 +143,7 @@ void VulkanCommandProfiler::ResetSplitFrame() noexcept {
 }
 
 void VulkanCommandProfiler::FinishRecording(const CmdSubmit& submit, double elapsed_ms) noexcept {
-    if (submit.cmds.empty()) {
+    if (submit.cmds.empty() && submit.recordings.empty()) {
         return;
     }
     try {

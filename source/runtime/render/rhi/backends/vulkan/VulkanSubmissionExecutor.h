@@ -20,10 +20,6 @@
 #include <utility>
 
 namespace Moer::Render {
-namespace VulkanSubmissionDetail {
-struct VulkanSegmentMaterializationResult;
-}
-
 // Schedules Vulkan recording and ordered native submission.
 // Translate may record independent lanes in parallel; Submission owns queue operations.
 // Native queues handle GPU completion and resource retirement.
@@ -65,14 +61,6 @@ private:
         SubmissionKey key{};
         EQueueType    queue_type{EQueueType::Ignore};
         uint64        async_queue_scope{0};
-
-#if MOER_VULKAN_TEST_SUPPORT
-        // Test-only provenance from the original source and its segments.
-        uint32 original_source_index{0};
-        uint32 source_segment_index{0};
-        uint32 source_segment_count{1};
-        bool   cross_native_predecessor_wait{false};
-#endif
 
         // Recording progress and packet ownership during the thread handoff.
         bool                                   attempted{false};  // Translation started.
@@ -144,8 +132,7 @@ private:
     void ProcessBatch(RHISubmissionBatch& batch, size_t& first_unconsumed_source, std::shared_ptr<BatchExecution>& execution_state);
     bool PrepareBatch(
         RHISubmissionBatch&                                         batch,
-        size_t&                                                     first_unconsumed_source,
-        VulkanSubmissionDetail::VulkanSegmentMaterializationResult& materialization
+        size_t&                                                     first_unconsumed_source
     );
     bool CanPipelineBatch(const RHISubmissionBatch& batch) const;
     bool PrepareSource(RHISubmissionBatch& batch, size_t source_index, bool pipeline);
@@ -261,7 +248,6 @@ private:
 
     // One-time topology and scheduling diagnostics.
     bool                          logged_multi_source_topology{false};
-    bool                          logged_multi_segment_topology{false};
     bool                          logged_async_queue_scope{false};
     bool                          logged_parallel_translate_wave{false};
     bool                          logged_cross_batch_pipeline{false};

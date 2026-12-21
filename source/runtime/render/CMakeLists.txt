@@ -46,7 +46,6 @@ endif()
 # Compile inside Render only when enabled so backend-private symbols stay private.
 if (MOER_VULKAN_TEST_SUPPORT AND NOT APPLE)
     target_sources(${target_name} PRIVATE
-        "${moer_source_dir}/test/vulkan/VulkanSubmissionProbe.cpp"
         "${moer_source_dir}/test/vulkan/VulkanSubmissionTestHooks.cpp"
         "${moer_source_dir}/test/vulkan/VulkanFaultInjection.cpp"
     )

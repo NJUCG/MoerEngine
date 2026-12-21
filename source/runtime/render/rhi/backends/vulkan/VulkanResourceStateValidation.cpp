@@ -530,8 +530,8 @@ VulkanResourceStateValidator::Program VulkanResourceStateValidator::Compile(cons
 VulkanResourceStateValidator::Program VulkanResourceStateValidator::Compile(
     std::span<const UniquePtr<Command>> commands, const TCachedArgArray& cached_args
 ) {
-    Program                              program;
-    const ResourceAccessScopeCmd*        scope = nullptr;
+    Program program;
+    const ResourceAccessScopeCmd* scope = nullptr;
     Array<const ResourceAccessScopeCmd*> parents;
     for (const auto& owner : commands) {
         if (!owner) {

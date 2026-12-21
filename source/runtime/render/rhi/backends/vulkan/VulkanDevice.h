@@ -74,7 +74,7 @@ public:
     CopyQueue& GetCopyQueue() override;
 
     VulkanCommandRecorder& GetCommandRecorder(EQueueType type);
-    std::shared_ptr<RHITranslationBatch> CreateGraphicsTranslationBatch() override;
+    std::shared_ptr<RHITranslationWorker> CreateTranslationWorker(EQueueType queue) override;
 
     RHIQueueTopology GetQueueTopology() const override;
     void WaitIdle() override;

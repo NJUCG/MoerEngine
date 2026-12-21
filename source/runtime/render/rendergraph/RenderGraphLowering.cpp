@@ -36,6 +36,7 @@ namespace RenderGraphLoweringDetail {
         case GpuWorkType::RayTracing:
             stages = ERHIPipelineStageFlags::PS_RAY_TRACING_SHADER;
             return true;
+        case GpuWorkType::External:
         case GpuWorkType::Transfer:
             error = "shader resource access is incompatible with Transfer work";
             return false;
@@ -63,6 +64,7 @@ namespace RenderGraphLoweringDetail {
             // distinguishes read-only tests from depth/stencil writes.
             layout = ETextureLayout::TEXTURE_LAYOUT_DEPTH_STENCIL_WRITE;
             return true;
+        case TextureAccessType::External:
         case TextureAccessType::Storage:
             layout = ETextureLayout::TEXTURE_LAYOUT_COMMON;
             return true;
@@ -149,6 +151,11 @@ namespace RenderGraphLoweringDetail {
                 if (HasWrite(access)) {
                     scope.access = Or(scope.access, ERHIAccessFlags::DEPTH_STENCIL_WRITE);
                 }
+                return true;
+            case TextureAccessType::External:
+                scope.stages = ERHIPipelineStageFlags::PS_ALL_COMMANDS;
+                if (HasRead(access)) scope.access = Or(scope.access, ERHIAccessFlags::MEMORY_READ);
+                if (HasWrite(access)) scope.access = Or(scope.access, ERHIAccessFlags::MEMORY_WRITE);
                 return true;
             case TextureAccessType::Storage:
                 if (!ShaderStages(domain.work, scope.stages, error)) {
@@ -270,7 +277,7 @@ void RenderGraphLowering::Lowerer::WidenReadScope(
     }
 }
 
-bool RenderGraphLowering::Lowerer::BuildPassesAndKeepalive() {
+bool RenderGraphLowering::Lowerer::BuildPassAccesses() {
     candidate.Clear();
     candidate.queue_syncs = std::move(lowered_queue_syncs);
     candidate.prologue.reserve(compiled.prologue_barriers.size());
@@ -286,13 +293,11 @@ bool RenderGraphLowering::Lowerer::BuildPassesAndKeepalive() {
         }
     }
 
-    std::pmr::vector<std::pmr::vector<RenderGraph::ResourceHandle>> resources_by_pass(
-        graph.passes.size(), &scratch
-    );
+    candidate.bindings.resize(graph.resources.size());
     shader_read_stages.clear();
     for (const auto& access : compiled.accesses) {
         if (graph.resources[access.resource.resource_id].kind != ResourceKind::Token) {
-            const auto binding = BindingFor(access.resource);
+            const auto& binding = BindingFor(access.resource);
             Scope      scope;
             if (!MapScope(access.state, access.mode, access.domain, scope, error)) {
                 return false;
@@ -322,11 +327,6 @@ bool RenderGraphLowering::Lowerer::BuildPassesAndKeepalive() {
                 declaration.resource = BufferView(binding.buffer.Get(), range.offset, range.size, 1);
                 FindMutablePass(access.pass)->accesses.push_back(declaration);
             }
-            auto& resources = resources_by_pass[access.pass.pass_id];
-            // Compiler emits each pass in resource/cell order; retain one binding per resource.
-            if (resources.empty() || resources.back() != access.resource) {
-                resources.push_back(access.resource);
-            }
         }
     }
     for (const auto& barrier : compiled.barriers) {
@@ -342,36 +342,12 @@ bool RenderGraphLowering::Lowerer::BuildPassesAndKeepalive() {
             shader_read_stages[{barrier.resource.resource_id, native_queue, barrier.after_state}] |= scope.stages;
         }
     }
-    for (auto& pass_entry : candidate.passes) {
-        auto& resources = resources_by_pass[pass_entry.pass.pass_id];
-        for (const auto resource : graph.passes[pass_entry.pass.pass_id].references) {
-            if (graph.resources[resource.resource_id].kind != ResourceKind::Token) {
-                resources.push_back(resource);
-            }
-        }
-        if (!graph.passes[pass_entry.pass.pass_id].references.empty()) {
-            std::sort(
-                resources.begin(),
-                resources.end(),
-                [](RenderGraph::ResourceHandle lhs, RenderGraph::ResourceHandle rhs) {
-                    return lhs.resource_id < rhs.resource_id;
-                }
-            );
-            resources.erase(
-                std::unique(
-                    resources.begin(),
-                    resources.end(),
-                    [](RenderGraph::ResourceHandle lhs, RenderGraph::ResourceHandle rhs) {
-                        return lhs.resource_id == rhs.resource_id;
-                    }
-                ),
-                resources.end()
-            );
-        }
-        pass_entry.keepalive.reserve(resources.size());
-        for (const auto resource : resources) {
-            MOER_RDG_COUNT(KeepaliveBindings, 1);
-            pass_entry.keepalive.push_back(BindingFor(resource));
+    for (auto& pass : candidate.passes) {
+        for (const auto handle : graph.passes[pass.pass.pass_id].references) {
+            if (graph.resources[handle.resource_id].kind == ResourceKind::Token) { continue; }
+            const auto& binding = BindingFor(handle);
+            if (binding.texture) { pass.references.push_back(binding.texture.Get()); }
+            if (binding.buffer)  { pass.references.push_back(binding.buffer.Get()); }
         }
     }
     return true;
@@ -757,7 +733,7 @@ bool RenderGraphLowering::Lowerer::ConvertAndPlaceBarriers() {
                 }
                 const auto& source_binding =
                     compiled.queue_batches[source_batch].queue;
-                if (source_binding.role != source.domain.queue) {
+                if (source_binding.queue != source.domain.queue) {
                     return Fail(
                         "ownership source domain disagrees with its queue batch"
                     );
@@ -868,17 +844,6 @@ bool RenderGraphLowering::Lowerer::ConvertAndPlaceBarriers() {
             acquire.transfer_source = release_binding;
             acquire.transfer_destination = destination_binding;
 
-            const auto keepalive = std::find_if(
-                release_pass->keepalive.begin(),
-                release_pass->keepalive.end(),
-                [&](const PhysicalBinding& binding) {
-                    return binding.resource == instruction.physical.resource &&
-                           binding.Identity() == instruction.physical.Identity();
-                }
-            );
-            if (keepalive == release_pass->keepalive.end()) {
-                release_pass->keepalive.push_back(instruction.physical);
-            }
             MOER_RDG_COUNT(InstructionGrowths, release_pass->after.size() == release_pass->after.capacity());
             release_pass->after.push_back(std::move(release));
             MOER_RDG_COUNT(InstructionGrowths, acquire_pass->before.size() == acquire_pass->before.capacity());
@@ -936,8 +901,8 @@ bool RenderGraphLowering::Lowerer::Run() {
         return false;
     }
 
-    MOER_RDG_PHASE_NEXT("RenderGraph.Lower.BuildPassesAndKeepalive");
-    if (!BuildPassesAndKeepalive()) {
+    MOER_RDG_PHASE_NEXT("RenderGraph.Lower.BuildPassAccesses");
+    if (!BuildPassAccesses()) {
         return false;
     }
 

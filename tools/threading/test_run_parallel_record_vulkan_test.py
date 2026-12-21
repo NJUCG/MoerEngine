@@ -15,12 +15,6 @@ try:
 except ImportError:
     import run_parallel_record_vulkan_test as runner
 
-def completion_probe_line() -> str:
-    return (
-        "[TESTCASE][PASS] name=MultiSegmentCompletionAggregateCpuProbe "
-        "suffix_first=deferred prefix_second=ordinary1_success0 replay=0\n"
-    )
-
 def pipeline_line(
     window: int,
     native_alias: str,
@@ -146,22 +140,11 @@ def queued_present_shutdown_line() -> str:
         "native_submit=0 owners=stopped replay=0\n"
     )
 
-def present_source_contract_line() -> str:
+def resource_state_validation_line() -> str:
     return (
-        "[TESTCASE][PASS] name=PresentSourceContractRejection "
-        "rejected=17 null=true usage=true transfer_src=true samples=true "
-        "format=true compressed=true mip=true layer=true offset=true extent=true "
-        "fresh=true accepted_export=true stale_clear=true "
-        "compiled_same_batch=true backend_rejected=true "
-        "marker_then_clear=true accepted_mutation_clear=true "
-        "rejected_mutation_preserves=true accepted_copy_mutation=true "
-        "marker_then_segmented_state_change=true "
-        "accepted_prefix_rejected_suffix=true copy_commit=verified "
-        "wrong_queue_clear=true rejected_export_clear=true "
-        "bindless_source_order=true bindless_refcount=true "
-        "bindless_rejected_update=true bindless_segments=true "
-        "bindless_cross_queue=verified bindless_parallel_record=true "
-        "valid_override=4 owner=Submission\n"
+        "[TESTCASE][PASS] name=ResourceStateValidation "
+        "ordinary_copy=true compatible_reads=true rejected_state_preserved=true "
+        "bindless_candidates=true subresources=true accepted_prefix=true\n"
     )
 
 def presentation_idle_line() -> str:
@@ -173,7 +156,7 @@ def presentation_idle_line() -> str:
 def present_boundary_line(bridge: str = "required") -> str:
     prefix_native = "2" if bridge == "required" else "0"
     return (
-        present_source_contract_line()
+        resource_state_validation_line()
         + serial_control_boundary_line()
         + "[TESTCASE][PASS] name=PresentPipelineBoundary "
         "outcome=Recreate order=Prefix,Bridge?,Present,Later "
@@ -234,34 +217,16 @@ def occlusion_query_line() -> str:
 
 def timestamp_query_success_batch_line() -> str:
     return (
-        "[TESTCASE][PASS] "
-        "name=TimestampQuerySuccessfulBatchPublication "
-        "sources=2 queues=Graphics,Graphics batch_sequence=7 "
-        "signals=terminal_before_query_callbacks "
-        "queries=batch_published_before_notify "
-        "cross_future_wait=ready owner=Completion "
-        "query_callbacks=exactly_once "
-        "ordinary_callbacks=exactly_once "
-        "success_callbacks=exactly_once "
-        "native_submit=2 native_owner=Submission replay=0\n"
-        "[TESTCASE][PASS] "
-        "name=TimestampQueryCrossQueueBatchPublication "
-        "sources=2 queues=Graphics,Compute native_alias=false "
-        "queries=batch_published_before_notify "
-        "cross_future_wait=ready owner=Completion "
-        "queue_local_sync=blocked_until_group_settled "
-        "callbacks=exactly_once replay=0\n"
-        "[TESTCASE][PASS] "
-        "name=TimestampQueryMixedMultiSegmentCallbackTiers "
-        "original_sources=2 executable_sources=3 "
-        "source0_segments=2 source1_query=true "
-        "order=Query,AllOrdinary,AllSuccess "
-        "owner=Completion callbacks=exactly_once replay=0\n"
+        "[TESTCASE][PASS] name=TimestampQueryIndependentCompletion cross_queue=false "
+        "peer_pending=true local_callback_tiers=verified queue_local_sync=independent\n"
+        "[TESTCASE][PASS] name=TimestampQueryIndependentCompletion cross_queue=true "
+        "peer_pending=true local_callback_tiers=verified queue_local_sync=independent\n"
         "[TESTCASE][PASS] "
         "name=TimestampQueryCopyOnlyPayloadArrival "
         "sources=2 queues=Graphics,Copy "
         "copy_payload=query_only copy_query=Error "
-        "group_arrival=verified owner=Completion "
+        "copy_completion=Ready completion_only_copy=Ready "
+        "independent_retirement=verified owner=Completion "
         "callbacks=exactly_once native_submit=2 replay=0\n"
         "[TESTCASE][PASS] "
         "name=TimestampQueryCopySupported "
@@ -306,7 +271,7 @@ def timestamp_query_line() -> str:
         "recovery_submit=accepted owner=Completion callbacks=exactly_once "
         "replay=0\n"
         "[TESTCASE][PASS] name=TimestampQueryPreflightRejection "
-        "reason=multi-segment-query sources=2 status=Error owner=Completion "
+        "reason=invalid-command sources=2 status=Error owner=Completion "
         "batch_terminal_before_notify=true bounded_cross_future_wait=true "
         "ordinary_callback=exactly_once query_callback=exactly_once "
         "success_callback=0 native_submit=0 replay=0\n"
@@ -318,8 +283,8 @@ def timestamp_query_mid_failure_line() -> str:
         "queues=Graphics,Graphics native_prefix_submit=1 "
         "suffix_translate=main-thread-released suffix_status=Error "
         "prefix_completion=Ready suffix_completion=Error "
-        "pre_terminal_callback_entry=0 batch_terminal_before_notify=true "
-        "bounded_cross_future_wait=true owner=Completion "
+        "prefix_retired_before_suffix=true independent_notification=true "
+        "owner=Completion "
         "callbacks=exactly_once replay=0\n"
     )
 
@@ -350,8 +315,7 @@ def pass_line(
     production_heavy: str = "false",
 ) -> str:
     return (
-        completion_probe_line()
-        + "[TESTCASE][PASS] name=CompiledOrderedReadback "
+        "[TESTCASE][PASS] name=CompiledOrderedReadback "
         f"mode={mode} worker_fault={fault} production_gate={production_gate} "
         f"production_heavy={production_heavy} iterations=24\n"
         "[TESTCASE][PASS] name=AsyncQueueParallelTranslateSmoke "
@@ -364,22 +328,6 @@ def pass_line(
         "[TESTCASE][PASS] name=ParallelTranslateRecoverableRejection "
         "distinct_native=true suffix_recorded=true signals=rejected "
         "callbacks=exactly_once runtime=recovered same_scope_reentry=Compute\n"
-        "[TESTCASE][PASS] name=MultiSegmentSourceExecution "
-        "source=1 segments=2 queues=Graphics,Compute native_alias=false "
-        "first_ready_lanes=G,C observed_submit_order=G,C "
-        "source_segments=0:0/2,0:1/2 predecessor_waits=1 "
-        "compute_saw_graphics_finished=false native_owner=Submission "
-        "callbacks=exactly_once signal=success replay=0\n"
-        "[TESTCASE][PASS] name=MultiSegmentCopyRoundTrip "
-        "source=1 segments=3 queues=Graphics,Copy,Graphics native_alias=false "
-        "observed_submit_order=G,Copy,G source_segments=0:0/3,0:1/3,0:2/3 "
-        "predecessor_waits=2 native_owner=Submission callbacks=exactly_once "
-        "signal=success readback=verified replay=0\n"
-        "[TESTCASE][PASS] name=MultiSegmentRecoverableRejection "
-        "source=1 segments=2 dependency=rejected distinct_native=true "
-        "suffix_recorded=true native_rejected=0 "
-        "callbacks=ordinary1_success0 signal=rejected native_accepted=1 "
-        "recovered_callbacks=ordinary1_success1 runtime=recovered replay=0\n"
         "[TESTCASE][PASS] name=ActiveRdgGraphicsCopyRoundTrip "
         f"mode={mode} ownership=release-acquire transfers=2 gpu_syncs=2 "
         "graphics_native=0 copy_native=2 native_alias=false readback=verified\n"
@@ -1489,7 +1437,7 @@ class VulkanRunnerTests(unittest.TestCase):
                         ],
                     )
 
-    def test_declared_gpu_matrix_contains_all_19_unique_modes(self) -> None:
+    def test_declared_gpu_matrix_contains_all_supported_modes(self) -> None:
         modes = [test_case.mode for test_case in runner.VULKAN_TEST_CASES]
         self.assertEqual(
             set(modes),
@@ -1499,7 +1447,6 @@ class VulkanRunnerTests(unittest.TestCase):
                 "serial",
                 "parallel",
                 "translate-hard",
-                "multi-segment-hard",
                 "pipeline-window1",
                 "pipeline-window2",
                 "present-boundary",
@@ -1515,8 +1462,8 @@ class VulkanRunnerTests(unittest.TestCase):
                 "gpu-scope-stream",
             },
         )
-        self.assertEqual(len(modes), 19)
-        self.assertEqual(len(set(modes)), 19)
+        self.assertEqual(len(modes), 18)
+        self.assertEqual(len(set(modes)), 18)
         self.assertEqual(set(modes), set(runner.VULKAN_TEST_CASE_BY_MODE))
 
     def test_direct_queue_rejection_requires_every_boundary_guarantee(self) -> None:
@@ -1556,8 +1503,8 @@ class VulkanRunnerTests(unittest.TestCase):
             (
                 "timestamp-query-mid-failure",
                 timestamp_query_mid_failure_line().replace(
-                    "pre_terminal_callback_entry=0",
-                    "pre_terminal_callback_entry=1",
+                    "prefix_retired_before_suffix=true",
+                    "prefix_retired_before_suffix=false",
                 ),
             ),
             (
@@ -1781,50 +1728,21 @@ class VulkanRunnerTests(unittest.TestCase):
             timestamp_query_success_batch_line(),
         )
 
-    def test_timestamp_query_success_batch_rejects_partial_publication(
-        self,
-    ) -> None:
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "incomplete batch publication contract",
-        ):
+    def test_timestamp_query_requires_both_queue_combinations(self) -> None:
+        with self.assertRaisesRegex(runner.VulkanTestError, "same-queue or cross-queue"):
             runner.validate_log(
                 "timestamp-query-success-batch",
-                timestamp_query_success_batch_line().replace(
-                    "queries=batch_published_before_notify",
-                    "queries=per_packet_notify",
-                ),
+                timestamp_query_success_batch_line().replace("cross_queue=true", "cross_queue=false"),
             )
 
-    def test_timestamp_query_success_batch_rejects_early_queue_sync(
-        self,
-    ) -> None:
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "incomplete cross-queue settlement contract",
-        ):
-            runner.validate_log(
-                "timestamp-query-success-batch",
-                timestamp_query_success_batch_line().replace(
-                    "queue_local_sync=blocked_until_group_settled",
-                    "queue_local_sync=returned_before_group_settled",
-                ),
-            )
-
-    def test_timestamp_query_success_batch_rejects_mixed_tier_inversion(
-        self,
-    ) -> None:
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "incomplete mixed-topology callback-tier contract",
-        ):
-            runner.validate_log(
-                "timestamp-query-success-batch",
-                timestamp_query_success_batch_line().replace(
-                    "order=Query,AllOrdinary,AllSuccess",
-                    "order=Query,SuccessInsideOrdinary",
-                ),
-            )
+    def test_timestamp_query_requires_independent_completion(self) -> None:
+        for field in ("peer_pending=true", "local_callback_tiers=verified", "queue_local_sync=independent",
+                      "copy_completion=Ready", "completion_only_copy=Ready", "independent_retirement=verified"):
+            with self.subTest(field=field), self.assertRaises(runner.VulkanTestError):
+                runner.validate_log(
+                    "timestamp-query-success-batch",
+                    timestamp_query_success_batch_line().replace(field, "missing=true", 1),
+                )
 
     def test_timestamp_query_success_batch_rejects_copy_isolation_failure(
         self,
@@ -1980,7 +1898,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_present_boundary_requires_every_invoked_subtest_marker(self) -> None:
         for marker_name in (
-            "PresentSourceContractRejection",
+            "ResourceStateValidation",
             "PresentationIdleBoundary",
             "PresentRetryRecovery",
         ):
@@ -1994,14 +1912,16 @@ class VulkanRunnerTests(unittest.TestCase):
                     ),
                 )
 
-    def test_present_source_contract_accepts_qualified_queue_skips(self) -> None:
-        runner.validate_log(
-            "present-boundary",
-            present_boundary_line()
-            .replace("rejected=17", "rejected=15")
-            .replace("copy_commit=verified", "copy_commit=skipped")
-            .replace("bindless_cross_queue=verified", "bindless_cross_queue=skipped"),
-        )
+    def test_present_boundary_checks_all_resource_state_results(self) -> None:
+        for field in (
+            "ordinary_copy", "compatible_reads", "rejected_state_preserved",
+            "bindless_candidates", "subresources", "accepted_prefix",
+        ):
+            with self.subTest(field=field), self.assertRaises(runner.VulkanTestError):
+                runner.validate_log(
+                    "present-boundary",
+                    present_boundary_line().replace(f"{field}=true", f"{field}=false"),
+                )
 
     def test_serial_control_boundary_requires_blocked_later_translate(
         self,
@@ -2121,32 +2041,6 @@ class VulkanRunnerTests(unittest.TestCase):
     def test_serial_accepts_only_pass_marker(self) -> None:
         runner.validate_log("serial", pass_line("serial", "false"))
 
-    def test_completion_aggregate_cpu_probe_contract_is_accepted(self) -> None:
-        runner.validate_log("serial", pass_line("serial", "false"))
-
-    def test_completion_aggregate_cpu_probe_marker_is_required(self) -> None:
-        text = replace_testcase_marker(
-            pass_line("serial", "false"),
-            "MultiSegmentCompletionAggregateCpuProbe",
-            "",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "completion aggregate CPU probe marker",
-        ):
-            runner.validate_log("serial", text)
-
-    def test_completion_aggregate_cpu_probe_fields_are_required(self) -> None:
-        text = pass_line("serial", "false").replace(
-            "prefix_second=ordinary1_success0",
-            "prefix_second=ordinary1_success1",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "completion aggregate CPU probe contract",
-        ):
-            runner.validate_log("serial", text)
-
     def test_marker_parser_accepts_unique_fields(self) -> None:
         marker = runner._testcase_marker(
             "UniqueFields",
@@ -2173,8 +2067,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_regular_mode_requires_parallel_translate_contracts(self) -> None:
         text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] name=CompiledOrderedReadback "
+            "[TESTCASE][PASS] name=CompiledOrderedReadback "
             "mode=serial worker_fault=false production_gate=false "
             "production_heavy=false iterations=24\n"
         )
@@ -2266,190 +2159,6 @@ class VulkanRunnerTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(
             runner.VulkanTestError, "incomplete recoverable"
-        ):
-            runner.validate_log("serial", text)
-
-    def test_multi_segment_requires_stable_source_segment_identity(self) -> None:
-        text = pass_line("serial", "false").replace(
-            "source_segments=0:0/2,0:1/2",
-            "source_segments=0:0/2,1:1/2",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "multi-segment source execution",
-        ):
-            runner.validate_log("serial", text)
-
-    def test_multi_segment_requires_deterministic_alias_observation(self) -> None:
-        text = pass_line("serial", "false").replace(
-            "compute_saw_graphics_finished=false",
-            "compute_saw_graphics_finished=true",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "multi-segment source execution",
-        ):
-            runner.validate_log("serial", text)
-
-    def test_multi_segment_queue_skip_contract_is_accepted(self) -> None:
-        text = replace_testcase_marker(
-            pass_line("serial", "false"),
-            "MultiSegmentSourceExecution",
-            "[TESTCASE][SKIP] name=MultiSegmentSourceExecution "
-            "reason=queue_unavailable graphics_native=0 compute_native=1",
-        )
-        text = replace_testcase_marker(
-            text,
-            "MultiSegmentRecoverableRejection",
-            "[TESTCASE][SKIP] name=MultiSegmentRecoverableRejection "
-            "reason=queue_unavailable graphics_native=0 compute_native=1",
-        )
-        runner.validate_log("serial", text)
-
-    def test_multi_segment_queue_skip_requires_topology_fields(self) -> None:
-        text = replace_testcase_marker(
-            pass_line("serial", "false"),
-            "MultiSegmentSourceExecution",
-            "[TESTCASE][SKIP] name=MultiSegmentSourceExecution "
-            "reason=queue_unavailable graphics_native=0",
-        )
-        text = replace_testcase_marker(
-            text,
-            "MultiSegmentRecoverableRejection",
-            "[TESTCASE][SKIP] name=MultiSegmentRecoverableRejection "
-            "reason=queue_unavailable graphics_native=0 compute_native=1",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "invalid Phase15C multi-segment SKIP contract",
-        ):
-            runner.validate_log("serial", text)
-
-    def test_multi_segment_recovery_skip_requires_topology_fields(self) -> None:
-        text = replace_testcase_marker(
-            pass_line("serial", "false"),
-            "MultiSegmentSourceExecution",
-            "[TESTCASE][SKIP] name=MultiSegmentSourceExecution "
-            "reason=queue_unavailable graphics_native=0 compute_native=1",
-        )
-        text = replace_testcase_marker(
-            text,
-            "MultiSegmentRecoverableRejection",
-            "[TESTCASE][SKIP] name=MultiSegmentRecoverableRejection "
-            "reason=queue_unavailable compute_native=1",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "invalid Phase15C multi-segment SKIP contract",
-        ):
-            runner.validate_log("serial", text)
-
-    def test_multi_segment_alias_requires_serial_translate_and_no_wait(
-        self,
-    ) -> None:
-        text = pass_line("serial", "false").replace(
-            "native_alias=false first_ready_lanes=G,C",
-            "native_alias=true first_ready_lanes=G,C",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "multi-segment source execution",
-        ):
-            runner.validate_log("serial", text)
-
-    def test_multi_segment_copy_requires_real_native_submit_order(self) -> None:
-        text = pass_line("serial", "false").replace(
-            "observed_submit_order=G,Copy,G",
-            "observed_submit_order=G,G,Copy",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "multi-segment Copy round-trip",
-        ):
-            runner.validate_log("serial", text)
-
-    def test_multi_segment_copy_alias_requires_no_predecessor_waits(self) -> None:
-        text = pass_line("serial", "false").replace(
-            "queues=Graphics,Copy,Graphics native_alias=false",
-            "queues=Graphics,Copy,Graphics native_alias=true",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "multi-segment Copy round-trip",
-        ):
-            runner.validate_log("serial", text)
-
-    def test_multi_segment_copy_native_alias_contract_is_accepted(self) -> None:
-        text = pass_line("serial", "false")
-        text = text.replace(
-            "queues=Graphics,Copy,Graphics native_alias=false",
-            "queues=Graphics,Copy,Graphics native_alias=true",
-        ).replace(
-            "source_segments=0:0/3,0:1/3,0:2/3 predecessor_waits=2",
-            "source_segments=0:0/3,0:1/3,0:2/3 predecessor_waits=0",
-        )
-        runner.validate_log("serial", text)
-
-    def test_multi_segment_copy_skip_contract_is_accepted(self) -> None:
-        text = replace_testcase_marker(
-            pass_line("serial", "false"),
-            "MultiSegmentCopyRoundTrip",
-            "[TESTCASE][SKIP] name=MultiSegmentCopyRoundTrip "
-            "reason=copy_queue_unavailable graphics_native=0 copy_native=2",
-        )
-        runner.validate_log("serial", text)
-
-    def test_multi_segment_copy_skip_requires_topology_fields(self) -> None:
-        text = replace_testcase_marker(
-            pass_line("serial", "false"),
-            "MultiSegmentCopyRoundTrip",
-            "[TESTCASE][SKIP] name=MultiSegmentCopyRoundTrip "
-            "reason=copy_queue_unavailable graphics_native=0",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "invalid Phase15C multi-segment Copy SKIP contract",
-        ):
-            runner.validate_log("serial", text)
-
-    def test_multi_segment_native_alias_contract_is_accepted(self) -> None:
-        text = pass_line("serial", "false")
-        text = text.replace(
-            "native_alias=false first_ready_lanes=G,C",
-            "native_alias=true first_ready_lanes=G",
-        ).replace(
-            "source_segments=0:0/2,0:1/2 predecessor_waits=1",
-            "source_segments=0:0/2,0:1/2 predecessor_waits=0",
-        ).replace(
-            "compute_saw_graphics_finished=false",
-            "compute_saw_graphics_finished=true",
-        ).replace(
-            "dependency=rejected distinct_native=true suffix_recorded=true",
-            "dependency=rejected distinct_native=false suffix_recorded=false",
-        )
-        runner.validate_log("serial", text)
-
-    def test_multi_segment_rejection_requires_aggregate_success_suppression(
-        self,
-    ) -> None:
-        text = pass_line("serial", "false").replace(
-            "callbacks=ordinary1_success0 signal=rejected",
-            "callbacks=ordinary1_success1 signal=rejected",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "multi-segment recoverable rejection",
-        ):
-            runner.validate_log("serial", text)
-
-    def test_multi_segment_rejection_must_skip_native_submit(self) -> None:
-        text = pass_line("serial", "false").replace(
-            "suffix_recorded=true native_rejected=0",
-            "suffix_recorded=true native_rejected=1",
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError,
-            "multi-segment recoverable rejection",
         ):
             runner.validate_log("serial", text)
 
@@ -2622,8 +2331,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_translate_hard_requires_retirement_and_fault_summary(self) -> None:
         text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
+            "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
             "distinct_native=true suffix_recorded=true suffix_queue=Copy "
             "native_submit=0 signals=failed callbacks=exactly_once "
             "hard_latch=later_batch_failed replay=0\n"
@@ -2635,8 +2343,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_translate_hard_rejects_native_submit_after_fault(self) -> None:
         text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
+            "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
             "distinct_native=true suffix_recorded=true suffix_queue=Copy "
             "native_submit=0 signals=failed callbacks=exactly_once "
             "hard_latch=later_batch_failed replay=0\n"
@@ -2651,8 +2358,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_translate_hard_accepts_native_alias_without_suffix_recording(self) -> None:
         text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
+            "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
             "distinct_native=false suffix_recorded=false suffix_queue=Copy "
             "native_submit=0 signals=failed callbacks=exactly_once "
             "hard_latch=later_batch_failed replay=0\n"
@@ -2664,8 +2370,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_translate_hard_requires_copy_no_submit_no_replay(self) -> None:
         base = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
+            "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
             "distinct_native=true suffix_recorded=true suffix_queue=Copy "
             "native_submit=0 signals=failed callbacks=exactly_once "
             "hard_latch=later_batch_failed replay=0\n"
@@ -2694,8 +2399,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_translate_hard_rejects_duplicate_retirement_markers(self) -> None:
         text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
+            "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
             "distinct_native=true suffix_recorded=true suffix_queue=Copy "
             "native_submit=0 signals=failed callbacks=exactly_once "
             "hard_latch=later_batch_failed replay=0\n"
@@ -2714,8 +2418,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_translate_hard_rejects_conflicting_fault_summaries(self) -> None:
         text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
+            "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
             "distinct_native=true suffix_recorded=true suffix_queue=Copy "
             "native_submit=0 signals=failed callbacks=exactly_once "
             "hard_latch=later_batch_failed replay=0\n"
@@ -2733,8 +2436,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_translate_hard_rejects_duplicate_fault_summary_fields(self) -> None:
         text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
+            "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
             "distinct_native=true suffix_recorded=true suffix_queue=Copy "
             "native_submit=0 signals=failed callbacks=exactly_once "
             "hard_latch=later_batch_failed replay=0\n"
@@ -2749,8 +2451,7 @@ class VulkanRunnerTests(unittest.TestCase):
 
     def test_translate_hard_rejects_multi_digit_fault_count_prefix(self) -> None:
         text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
+            "[TESTCASE][PASS] name=ParallelTranslateFailureRetirement "
             "distinct_native=true suffix_recorded=true suffix_queue=Copy "
             "native_submit=0 signals=failed callbacks=exactly_once "
             "hard_latch=later_batch_failed replay=0\n"
@@ -2762,86 +2463,6 @@ class VulkanRunnerTests(unittest.TestCase):
             runner.VulkanTestError, "hard-fault ownership summary"
         ):
             runner.validate_log("translate-hard", text)
-
-    def test_multi_segment_hard_requires_aggregate_retirement(self) -> None:
-        text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] "
-            "name=MultiSegmentPrefixSubmitSuffixTranslateFailure "
-            "source=1 segments=2 queues=Graphics,Graphics "
-            "prefix_translated=true source_submitted=0:0/2 "
-            "native_accepted_prefix=1 native_owner=Submission "
-            "callbacks=ordinary1_success0 signal=failed "
-            "later_callbacks=ordinary1_success0 "
-            "hard_latch=later_batch_failed replay=0\n"
-            "[VulkanFault][Summary] first_fault_count=1 "
-            "native_submit_after_fault=0 native_present_after_fault=0 "
-            "device_lost=false\n"
-        )
-        runner.validate_log("multi-segment-hard", text)
-
-    def test_multi_segment_hard_rejects_early_source_success(self) -> None:
-        text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] "
-            "name=MultiSegmentPrefixSubmitSuffixTranslateFailure "
-            "source=1 segments=2 queues=Graphics,Graphics "
-            "prefix_translated=true source_submitted=0:0/2 "
-            "native_accepted_prefix=1 native_owner=Submission "
-            "callbacks=ordinary1_success1 signal=failed "
-            "later_callbacks=ordinary1_success0 "
-            "hard_latch=later_batch_failed replay=0\n"
-            "[VulkanFault][Summary] first_fault_count=1 "
-            "native_submit_after_fault=0 native_present_after_fault=0 "
-            "device_lost=false\n"
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError, "aggregate retirement contract"
-        ):
-            runner.validate_log("multi-segment-hard", text)
-
-    def test_multi_segment_hard_requires_exactly_one_native_prefix(self) -> None:
-        text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] "
-            "name=MultiSegmentPrefixSubmitSuffixTranslateFailure "
-            "source=1 segments=2 queues=Graphics,Graphics "
-            "prefix_translated=true source_submitted=0:0/2 "
-            "native_accepted_prefix=2 native_owner=Submission "
-            "callbacks=ordinary1_success0 signal=failed "
-            "later_callbacks=ordinary1_success0 "
-            "hard_latch=later_batch_failed replay=0\n"
-            "[VulkanFault][Summary] first_fault_count=1 "
-            "native_submit_after_fault=0 native_present_after_fault=0 "
-            "device_lost=false\n"
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError, "aggregate retirement contract"
-        ):
-            runner.validate_log("multi-segment-hard", text)
-
-    def test_multi_segment_hard_rejects_duplicate_fault_summaries(self) -> None:
-        text = (
-            completion_probe_line()
-            + "[TESTCASE][PASS] "
-            "name=MultiSegmentPrefixSubmitSuffixTranslateFailure "
-            "source=1 segments=2 queues=Graphics,Graphics "
-            "prefix_translated=true source_submitted=0:0/2 "
-            "native_accepted_prefix=1 native_owner=Submission "
-            "callbacks=ordinary1_success0 signal=failed "
-            "later_callbacks=ordinary1_success0 "
-            "hard_latch=later_batch_failed replay=0\n"
-            "[VulkanFault][Summary] first_fault_count=1 "
-            "native_submit_after_fault=0 native_present_after_fault=0 "
-            "device_lost=false\n"
-            "[VulkanFault][Summary] first_fault_count=1 "
-            "native_submit_after_fault=3 native_present_after_fault=0 "
-            "device_lost=false\n"
-        )
-        with self.assertRaisesRegex(
-            runner.VulkanTestError, "expected exactly one marker"
-        ):
-            runner.validate_log("multi-segment-hard", text)
 
 if __name__ == "__main__":
     unittest.main()

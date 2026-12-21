@@ -65,10 +65,6 @@ NrdDenoisePass::PreparedCommand NrdDenoisePass::Prepare(
     return PreparedCommand{
         .interface        = std::move(interface),
         .frame            = std::move(prepared_frame),
-        .submission_fence = RenderDevice::Get().CreateFence(),
-        .submission_value = 1,
-        .graph_submission_fence =
-            RenderDevice::Get().CreateFence(),
     };
 }
 
@@ -235,41 +231,6 @@ void NrdDenoisePass::Process(
         command.frame,
         "Radiance Denoising"
     );
-    // This signal belongs to the same immutable CmdSubmit as the NRD custom
-    // command. Fence::WaitSubmitted therefore distinguishes native queue
-    // acceptance from frontend recording-handoff admission.
-    cmd_list.Signal(
-        command.submission_fence,
-        command.submission_value
-    );
-}
-
-bool NrdDenoisePass::CommitAcceptedSubmission(
-    const PreparedCommand& command,
-    const FenceRef&        frame_fence,
-    uint64                 frame_value,
-    uint64                 graph_submission_value_count
-) {
-    if (!command.IsValid() || !frame_fence || frame_value == 0 ||
-        !frame_fence->WaitSubmitted(frame_value)) {
-        return false;
-    }
-    // A recoverably rejected graph source must not be hidden by a later
-    // accepted final tail. Every managed source receives a monotonically
-    // increasing value on this transaction fence; inspect each value because
-    // a later accepted value does not erase an earlier explicit rejection.
-    for (uint64 value = 1; value <= graph_submission_value_count;
-         ++value) {
-        if (!command.graph_submission_fence->WaitSubmitted(value)) {
-            return false;
-        }
-    }
-    if (!command.submission_fence->WaitSubmitted(
-            command.submission_value
-        )) {
-        return false;
-    }
-    return command.interface->CommitFrame(command.frame);
 }
 
 } // namespace Moer::Render::Raytracing

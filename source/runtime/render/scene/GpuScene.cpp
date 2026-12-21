@@ -65,7 +65,7 @@ ImportSceneBuffer(RenderGraph& graph, const BufferRef& buffer, RenderGraph::Buff
 }
 
 void RecordSceneBlasBuild(CommandList& commands, Array<AccelerationStructureBuildParam> params) {
-    RenderGraph                      graph("Scene.BuildBLAS", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph                      graph("Scene.BuildBLAS", RenderGraph::DeviceQueueTopology());
     Array<RenderGraph::BufferHandle> inputs, outputs;
     for (const auto& param : params) {
         outputs.push_back(ImportSceneBuffer(
@@ -113,7 +113,7 @@ void RecordSceneTlasBuild(CommandList& commands, const RaytracingSceneRef& scene
         return;
     }
     auto*       build = static_cast<const UpdateRaytracingSceneCmd*>(command.get());
-    RenderGraph graph("Scene.BuildTLAS", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("Scene.BuildTLAS", RenderGraph::DeviceQueueTopology());
     const auto  output = ImportSceneBuffer(
         graph,
         BufferRef(build->Tlas()->GetUnderlyingBuffer()),

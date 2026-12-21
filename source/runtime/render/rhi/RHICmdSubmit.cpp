@@ -19,8 +19,8 @@ void CmdSubmit::MoveFrom(CmdSubmit&& other, bool clear_all_source) noexcept {
     lifetime                     = std::move(other.lifetime);
     cmds                         = std::move(other.cmds);
     cached_args                  = std::move(other.cached_args);
-    segments                     = std::move(other.segments);
-    translation_ranges           = std::move(other.translation_ranges);
+    queue                        = std::exchange(other.queue, EQueueType::Ignore);
+    recordings           = std::move(other.recordings);
     callbacks                    = std::move(other.callbacks);
     success_callbacks            = std::move(other.success_callbacks);
     gpu_completion_tokens        = std::move(other.gpu_completion_tokens);
@@ -31,10 +31,7 @@ void CmdSubmit::MoveFrom(CmdSubmit&& other, bool clear_all_source) noexcept {
     signal_events                = std::move(other.signal_events);
     signal_rejection_keepalives  = std::move(other.signal_rejection_keepalives);
     b_sync                       = other.b_sync;
-    b_tick_profiling             = other.b_tick_profiling;
     profiling_phase              = other.profiling_phase;
-    b_delete_resources           = other.b_delete_resources;
-    resource_state_ownership     = other.resource_state_ownership;
     translate_execution_class    = other.translate_execution_class;
     async_queue_scope            = other.async_queue_scope;
     debug_label                  = std::move(other.debug_label);
@@ -52,7 +49,6 @@ void CmdSubmit::MoveFrom(CmdSubmit&& other, bool clear_all_source) noexcept {
         other.callbacks.clear();
         other.success_callbacks.clear();
         other.cached_args.clear();
-        other.segments.clear();
         other.wait_events.clear();
         other.debug_label.clear();
     }
@@ -107,7 +103,6 @@ CmdSubmit::~CmdSubmit() {
     auto                             rejected_lifetime = std::move(lifetime);
     Array<UniquePtr<Command>>        rejected_cmds = std::move(cmds);
     TCachedArgArray                  rejected_cached_args = std::move(cached_args);
-    Array<RHISubmitSegment>          rejected_segments = std::move(segments);
     Array<std::function<void(void)>> rejected_callbacks = std::move(callbacks);
     Array<std::function<void(void)>> rejected_success_callbacks = std::move(success_callbacks);
     Array<GpuCompletionToken>        rejected_completion_tokens = std::move(gpu_completion_tokens);
@@ -125,10 +120,7 @@ CmdSubmit::~CmdSubmit() {
     gpu_completion_publish_batch = {};
     query_publish_batch          = {};
     b_sync                       = false;
-    b_tick_profiling             = false;
     profiling_phase              = ERHIProfilingPhase::Disabled;
-    b_delete_resources           = false;
-    resource_state_ownership     = ERHIResourceStateOwnership::BackendTracked;
     translate_execution_class    = ERHITranslateExecutionClass::Parallel;
     async_queue_scope            = 0;
 
@@ -152,7 +144,6 @@ CmdSubmit::~CmdSubmit() {
     (void)rejected_lifetime;
     (void)rejected_cmds;
     (void)rejected_cached_args;
-    (void)rejected_segments;
     (void)rejected_callbacks;
     (void)rejected_success_callbacks;
     (void)rejected_wait_events;

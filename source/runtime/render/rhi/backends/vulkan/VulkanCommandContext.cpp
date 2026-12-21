@@ -18,6 +18,13 @@ VulkanCommandList& VulkanCommandContext::AcquireCommandList() {
     return *command_lists[used_lists++];
 }
 
+VkCommandBuffer VulkanCommandContext::AcquireSecondaryBuffer() {
+    if (used_secondaries == secondary_buffers.size()) {
+        secondary_buffers.push_back(command_pool.AllocateBuffer(VK_COMMAND_BUFFER_LEVEL_SECONDARY));
+    }
+    return secondary_buffers[used_secondaries++];
+}
+
 bool VulkanCommandContext::ResetCommandPool() {
     if (device->IsDeviceLost()) {
         device->RecordSkippedCommandPoolReset();
@@ -65,6 +72,7 @@ bool VulkanCommandContext::Reset() {
     image_acquisition_pending = false;
     for (size_t index = 0; index < used_lists; ++index) command_lists[index]->OnPoolReset();
     used_lists = 0;
+    used_secondaries = 0;
     return true;
 }
 

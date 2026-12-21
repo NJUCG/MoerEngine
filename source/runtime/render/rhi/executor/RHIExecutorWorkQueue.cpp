@@ -13,61 +13,6 @@
 
 namespace Moer::Render {
 
-std::shared_ptr<RHIRecordingGate> RHIRecordingGate::Create(bool initially_complete) {
-    // The constructor is deliberately private so a gate always has shared
-    // ownership while it is registered with the Executor worker.
-    return std::shared_ptr<RHIRecordingGate>(new RHIRecordingGate(initially_complete));
-}
-
-bool RHIRecordingGate::Signal() noexcept {
-    return Complete(ERHIRecordingStatus::Succeeded);
-}
-
-bool RHIRecordingGate::Fail() noexcept {
-    return Complete(ERHIRecordingStatus::Failed);
-}
-
-bool RHIRecordingGate::Complete(ERHIRecordingStatus _status) noexcept {
-    assert(_status != ERHIRecordingStatus::Pending);
-    {
-        std::lock_guard lock(mutex);
-        if (status != ERHIRecordingStatus::Pending) {
-            return false;
-        }
-        status = _status;
-    }
-    cv.notify_all();
-    return true;
-}
-
-bool RHIRecordingGate::IsComplete() const noexcept {
-    return Status() != ERHIRecordingStatus::Pending;
-}
-
-ERHIRecordingStatus RHIRecordingGate::Status() const noexcept {
-    std::lock_guard lock(mutex);
-    return status;
-}
-
-ERHIRecordingStatus RHIRecordingGate::Wait() const noexcept {
-    std::unique_lock lock(mutex);
-    cv.wait(lock, [this] {
-        return status != ERHIRecordingStatus::Pending;
-    });
-    return status;
-}
-
-std::optional<ERHIRecordingStatus> RHIRecordingGate::Wait(std::stop_token _stop_token) const noexcept {
-    std::unique_lock lock(mutex);
-    const bool       completed = cv.wait(lock, _stop_token, [this] {
-        return status != ERHIRecordingStatus::Pending;
-    });
-    if (!completed) {
-        return std::nullopt;
-    }
-    return status;
-}
-
 RHIExecutorWorkQueue::~RHIExecutorWorkQueue() {
     ShutDown();
 }
@@ -79,148 +24,97 @@ void RHIExecutorWorkQueue::Start() {
     }
     assert(!worker.joinable());
     assert(pending.empty());
-    assert(!worker_busy);
-    // Publish admission only after the worker has been created successfully.
-    // std::jthread construction can throw (for example when the OS cannot
-    // allocate another thread); in that case the queue must remain stopped so
-    // callers cannot enqueue work that has no owner to drain it.
-    worker    = std::jthread([this](std::stop_token _stop_token) {
-        Run(_stop_token);
-    });
+    worker = std::jthread([this] { Run(); });
     accepting = true;
 }
 
-void RHIExecutorWorkQueue::Enqueue(
-    RHIExecutorWork&& work
-) {
-    if (std::any_of(work.prerequisites.begin(), work.prerequisites.end(), [](const RHIRecordingGateRef& gate) {
-            return !gate;
-        })) {
-        throw std::invalid_argument("executor work contains a missing prerequisite gate");
-    }
-    bool cancel = false;
+void RHIExecutorWorkQueue::TrackProducer(const std::shared_ptr<const RHISubmissionProducer>& producer) {
+    if (!producer || !producer->wait || !producer->cancel)
+        throw std::invalid_argument("invalid submission producer");
+    std::lock_guard lock(mutex);
+    if (!accepting || worker.get_stop_token().stop_requested())
+        throw std::runtime_error("submission queue is stopped");
+    std::erase_if(producers, [](const auto& weak) { return weak.expired(); });
+    producers.emplace_back(producer);
+}
+
+void RHIExecutorWorkQueue::EnqueueSync(RHIExecutorWork&& work) {
+    std::vector<std::shared_ptr<const RHISubmissionProducer>> snapshot;
+    std::stop_token lifetime;
     {
         std::lock_guard lock(mutex);
-        if (!accepting) {
-            cancel = true;
-        } else {
-            pending.emplace_back(std::move(work));
+        if (accepting) {
+            lifetime = worker.get_stop_token();
+            for (const auto& weak : producers) {
+                if (auto producer = weak.lock()) snapshot.emplace_back(std::move(producer));
+            }
         }
     }
-    if (cancel) {
+    if (!lifetime.stop_possible()) {
         InvokeCallbackNoThrow(work, ERHIExecutorWorkAction::Cancel);
         return;
     }
-    work_cv.notify_all();
+    // Publication itself needs the queue mutex. Do not take a FIFO position
+    // until every producer in the snapshot has published or abandoned its work.
+    for (const auto& producer : snapshot) producer->wait();
+    EnqueueReady(std::move(work), lifetime);
+}
+
+void RHIExecutorWorkQueue::Enqueue(RHIExecutorWork&& work) {
+    EnqueueReady(std::move(work), {});
+}
+
+void RHIExecutorWorkQueue::EnqueueReady(RHIExecutorWork&& work, const std::stop_token& lifetime) {
+    {
+        std::lock_guard lock(mutex);
+        // Sync may have been descheduled across a complete shutdown/restart.
+        // Check the original worker lifetime atomically with FIFO insertion.
+        if (accepting && !lifetime.stop_requested()) {
+            pending.emplace_back(std::move(work));
+            work_cv.notify_one();
+            return;
+        }
+    }
+    InvokeCallbackNoThrow(work, ERHIExecutorWorkAction::Cancel);
 }
 
 void RHIExecutorWorkQueue::ShutDown() {
+    // The executor has already closed producer admission. Let a producer
+    // racing cancellation finish its publication against this generation.
+    decltype(producers) closing;
+    {
+        std::lock_guard lock(mutex);
+        if (!accepting) return;
+        // Invalidate Sync snapshots now. Run still drains accepted work
+        // until the producers have been cancelled and the FIFO closes.
+        worker.request_stop();
+        closing.swap(producers);
+    }
+    for (const auto& weak : closing) {
+        if (auto producer = weak.lock()) producer->cancel();
+    }
     {
         std::lock_guard lock(mutex);
         accepting = false;
     }
-
-    if (worker.joinable()) {
-        worker.request_stop();
-        work_cv.notify_all();
-        worker.join();
-    }
-
-    std::unique_lock lock(mutex);
-    idle_cv.wait(lock, [this] {
-        return !worker_busy && pending.empty();
-    });
+    work_cv.notify_one();
+    if (worker.joinable()) worker.join();
 }
 
-bool RHIExecutorWorkQueue::IsIdle() const noexcept {
-    std::lock_guard lock(mutex);
-    return pending.empty() && !worker_busy;
-}
-
-void RHIExecutorWorkQueue::Run(std::stop_token _stop_token) noexcept {
+void RHIExecutorWorkQueue::Run() noexcept {
     Platform::SetCurrentThreadName("Moer RHI Executor");
     RHIThreadRoleScope owner_scope(ERHIThreadRole::Executor);
-
-    while (true) {
-        RHIExecutorWork work{};
-        if (!WaitAndPopWork(work, _stop_token)) {
-            break;
-        }
-
-        MOER_PROFILE_SCOPE("RHI.Executor.Work");
-        const ERHIExecutorWorkAction action =
-            WaitForPrerequisites(work.prerequisites, _stop_token);
-        InvokeCallbackNoThrow(work, action);
-
+    for (;;) {
+        RHIExecutorWork work;
         {
-            std::lock_guard lock(mutex);
-            worker_busy = false;
+            std::unique_lock lock(mutex);
+            work_cv.wait(lock, [this] { return !pending.empty() || !accepting; });
+            if (pending.empty()) return;
+            work = std::move(pending.front());
+            pending.pop_front();
         }
-        idle_cv.notify_all();
-
-        if (action == ERHIExecutorWorkAction::Cancel) {
-            break;
-        }
-    }
-
-    CancelPendingWork();
-}
-
-bool RHIExecutorWorkQueue::WaitAndPopWork(
-    RHIExecutorWork& work,
-    std::stop_token  _stop_token
-) {
-    std::unique_lock lock(mutex);
-    work_cv.wait(lock, _stop_token, [this] {
-        return !pending.empty();
-    });
-    if (pending.empty()) {
-        assert(_stop_token.stop_requested());
-        return false;
-    }
-    work = std::move(pending.front());
-    pending.pop_front();
-    worker_busy = true;
-    return true;
-}
-
-ERHIExecutorWorkAction RHIExecutorWorkQueue::WaitForPrerequisites(
-    std::span<const RHIRecordingGateRef> prerequisites,
-    std::stop_token                      _stop_token
-) {
-    MOER_PROFILE_SCOPE("RHI.Executor.WaitForPrerequisites");
-    ERHIExecutorWorkAction action = ERHIExecutorWorkAction::Execute;
-    for (const RHIRecordingGateRef& prerequisite : prerequisites) {
-        assert(prerequisite);
-        ERHIRecordingStatus status = prerequisite->Status();
-        if (status == ERHIRecordingStatus::Pending) {
-            const std::optional<ERHIRecordingStatus> result = prerequisite->Wait(_stop_token);
-            if (!result) {
-                return ERHIExecutorWorkAction::Cancel;
-            }
-            status = *result;
-        }
-        // A failed producer does not make its siblings safe to inspect.
-        // Wait for every producer unless shutdown interrupts the wait.
-        if (status == ERHIRecordingStatus::Failed) {
-            action = ERHIExecutorWorkAction::Reject;
-        }
-    }
-    return action;
-}
-
-void RHIExecutorWorkQueue::CancelPendingWork() {
-    MOER_PROFILE_SCOPE("RHI.Executor.CancelPendingWork");
-    std::deque<RHIExecutorWork> cancelled_work{};
-    {
-        std::lock_guard lock(mutex);
-        cancelled_work.swap(pending);
-        worker_busy = false;
-    }
-    idle_cv.notify_all();
-
-    for (RHIExecutorWork& work : cancelled_work) {
-        InvokeCallbackNoThrow(work, ERHIExecutorWorkAction::Cancel);
+        MOER_PROFILE_SCOPE("RHI.Executor.Work");
+        InvokeCallbackNoThrow(work, ERHIExecutorWorkAction::Execute);
     }
 }
 
@@ -228,12 +122,12 @@ void RHIExecutorWorkQueue::InvokeCallbackNoThrow(
     RHIExecutorWork&       work,
     ERHIExecutorWorkAction action
 ) noexcept {
-    if (!work.callback) {
+    if (!work) {
         return;
     }
     MOER_PROFILE_SCOPE("RHI.Executor.WorkCallback");
     try {
-        work.callback(action);
+        work(action);
     } catch (const std::exception& exception) {
         try {
             LOG_ERROR(

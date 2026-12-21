@@ -93,7 +93,7 @@ void GaussianImageExport::Request(
     const std::filesystem::path& path,
     uint64                       request_id
 ) {
-    RenderGraph graph("Gaussian PNG export", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("Gaussian PNG export", RenderGraph::DeviceQueueTopology());
     if (AddToGraph(graph, display, frame_status, resolution, path, request_id).IsValid())
         RecordGraphicsUploadGraph(graph, commands);
 }

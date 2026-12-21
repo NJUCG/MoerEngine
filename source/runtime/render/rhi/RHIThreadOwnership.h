@@ -27,10 +27,9 @@ RENDER_API const char*    RHIThreadRoleName(ERHIThreadRole role) noexcept;
 // Calling one from any stage owner can therefore form a self-join.
 RENDER_API bool IsRHIBlockingCallAllowedOnCurrentThread() noexcept;
 
-// Restricted RenderGraph Prepare callbacks are CPU-only. This intentionally
-// remains a shallow runtime boundary: ordinary CPU work is allowed, while
-// command-list mutation/submission and RenderDevice resource creation reject
-// access on the current thread. Explicit unsafe Prepare callbacks opt out.
+// Translation consumes a closed command stream. Only the backend's private
+// recording workspace may change. Restricted graph setup callbacks also
+// reject public RHI mutations. Neither guard can inspect arbitrary C++ captures.
 RENDER_API bool IsRHICommandAccessRestricted() noexcept;
 RENDER_API void ValidateRHICommandAccess(std::string_view operation);
 

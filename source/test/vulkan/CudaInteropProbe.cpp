@@ -4,9 +4,9 @@
 #include "rhi/executor/RHIExecutor.h"
 
 #include <algorithm>
-#include <array>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 using namespace Moer;
@@ -25,97 +25,156 @@ void RoundTrip(EPixelFormat format, ETextureUsageFlags usage, bool cuda_write) {
     auto neighbour = device.CreateTexture("CudaInteropNeighbour", Extent3D(width, height, 1), format, usage);
     auto texture   = device.CreateTexture("CudaInteropReadback", Extent3D(width, height, 1), format, usage);
     Raster::CudaTexture         imported(device, texture);
-    Raster::CudaInteropBoundary boundary(device, {texture});
+    Raster::CudaInteropBoundary boundary(device);
     cudaArray_t                 array{};
     Check(cudaGetMipmappedArrayLevel(&array, imported.cudaMipmappedImageArray, 0));
-    const auto undefined = BarrierState::Texture(
-        ERHIPipelineStageFlags::PS_NONE, ERHIAccessFlags::UNDEFINED, ETextureLayout::TEXTURE_LAYOUT_UNDEFINED
-    );
-    const auto transfer_write = BarrierState::Texture(
-        ERHIPipelineStageFlags::PS_TRANSFER,
-        ERHIAccessFlags::TRANSFER_WRITE,
-        ETextureLayout::TEXTURE_LAYOUT_TRANSFER_DST
-    );
-    const auto transfer_read = BarrierState::Texture(
-        ERHIPipelineStageFlags::PS_TRANSFER,
-        ERHIAccessFlags::TRANSFER_READ,
-        ETextureLayout::TEXTURE_LAYOUT_TRANSFER_SRC
-    );
-    const auto sampled = BarrierState::Texture(
-        ERHIPipelineStageFlags::PS_ALL_COMMANDS,
-        ERHIAccessFlags::SHADER_READ,
-        ETextureLayout::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    );
-    const auto          view   = texture->GetView();
-    const auto          aspect = texture->GetAspectFlags();
+    using Access = RenderGraph::TextureAccessType;
+    using Queue  = RenderGraph::QueueRole;
+    const auto view = texture->GetView();
+    const auto owner = std::this_thread::get_id();
     std::vector<uint32> expected(width * height), actual(width * height);
     for (uint32 iteration = 0; iteration != 3; ++iteration) {
         for (size_t i = 0; i != expected.size(); ++i)
             expected[i] = 0x3e800000u + uint32(i) + iteration;
-        CommandList upload;
-        upload.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-        upload.Barriers(std::array{
-            BarrierCreateInfo::Transition(view, iteration ? sampled : undefined, transfer_write, aspect)
+        RenderGraph graph("CudaRoundTrip", RenderGraph::DeviceQueueTopology());
+        const auto image = graph.ImportTexture("Shared", texture, {
+            .aspects = format == PF_D32_SFLOAT ? RenderGraph::TextureAspect::Depth :
+                                                RenderGraph::TextureAspect::Color
         });
-        upload.CopyFrom(
-            std::span<const Moer::byte>(
-                reinterpret_cast<const Moer::byte*>(expected.data()), expected.size() * sizeof(uint32)
-            ),
-            view
-        );
-        upload.Barriers(std::array{BarrierCreateInfo::Transition(view, transfer_write, sampled, aspect)});
-        RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::FlushGPU);
-
-        boundary.ReleaseToCuda();
-        Check(cudaMemcpy2DFromArrayAsync(
-            actual.data(),
-            width * sizeof(uint32),
-            array,
-            0,
-            0,
-            width * sizeof(uint32),
-            height,
-            cudaMemcpyDeviceToHost,
-            boundary.stream_to_run
-        ));
-        Check(cudaStreamSynchronize(boundary.stream_to_run));
-        if (actual != expected)
-            throw std::runtime_error("Vulkan writes are not visible to CUDA");
-        if (cuda_write) {
-            for (auto& value : expected)
-                value += 17;
-            Check(cudaMemcpy2DToArrayAsync(
-                array,
-                0,
-                0,
-                expected.data(),
-                width * sizeof(uint32),
-                width * sizeof(uint32),
-                height,
-                cudaMemcpyHostToDevice,
-                boundary.stream_to_run
-            ));
+        if (iteration) {
+            graph.SetInitialState(image, Access::Sampled, Queue::Graphics, RenderGraph::AccessMode::Read);
+        } else {
+            graph.SetInitialState(
+                image, RenderGraph::TextureBoundary::Undefined, Queue::Ignore, RenderGraph::AccessMode::None
+            );
         }
-        boundary.AcquireFromCuda();
-
-        std::fill(actual.begin(), actual.end(), 0xdeadbeefu);
-        CommandList readback;
-        readback.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
-        readback.Barriers(std::array{BarrierCreateInfo::Transition(view, sampled, transfer_read, aspect)});
-        // Owning texture readbacks intentionally exclude depth formats. Keep the
-        // destination alive until RHI Sync has retired the copy callback.
-        readback.CopyFrom(
-            view,
-            std::span<Moer::byte>(
-                reinterpret_cast<Moer::byte*>(actual.data()), actual.size() * sizeof(uint32)
-            )
+        graph.AddRecordPass(
+            "Upload",
+            [&](RenderGraph::PassBuilder& pass) {
+                pass.ExecuteOn(Queue::Graphics, RenderGraph::GpuWorkType::Transfer)
+                    .Write(image, Access::TransferDestination);
+            },
+            [&](CommandList& commands) {
+                commands.CopyFrom(
+                    std::span<const Moer::byte>(
+                        reinterpret_cast<const Moer::byte*>(expected.data()), expected.size() * sizeof(uint32)
+                    ),
+                    view
+                );
+            },
+            RenderGraph::PassRecordPolicy::ParallelAllowed
         );
-        readback.Barriers(std::array{BarrierCreateInfo::Transition(view, transfer_read, sampled, aspect)});
-        RHIExecutor::Get().Submit(EQueueType::Graphics, readback.Submit(), ERHIExecSubmitFlags::FlushGPU);
-        // Sync drains the completion callbacks as well as the GPU submission.
+        int launches = 0;
+        graph.AddExternalPass(
+            "CUDA",
+            [&](RenderGraph::PassBuilder& pass) {
+                if (cuda_write) pass.ReadWrite(image, Access::External);
+                else pass.Read(image, Access::External);
+            },
+            boundary.MakeExternalPass([&] {
+                if (std::this_thread::get_id() != owner || ++launches != 1)
+                    throw std::runtime_error("CUDA launch must run once on the graph owner");
+                Check(cudaMemcpy2DFromArrayAsync(
+                    actual.data(),
+                    width * sizeof(uint32),
+                    array,
+                    0,
+                    0,
+                    width * sizeof(uint32),
+                    height,
+                    cudaMemcpyDeviceToHost,
+                    boundary.stream_to_run
+                ));
+                Check(cudaStreamSynchronize(boundary.stream_to_run));
+                if (actual != expected)
+                    throw std::runtime_error("Vulkan writes are not visible to CUDA");
+                if (cuda_write) {
+                    for (auto& value : expected)
+                        value += 17;
+                    Check(cudaMemcpy2DToArrayAsync(
+                        array,
+                        0,
+                        0,
+                        expected.data(),
+                        width * sizeof(uint32),
+                        width * sizeof(uint32),
+                        height,
+                        cudaMemcpyHostToDevice,
+                        boundary.stream_to_run
+                    ));
+                }
+            })
+        );
+        // Two adjacent external passes still need an ordered acquire and a fresh release.
+        if (iteration == 2) {
+            graph.AddExternalPass(
+                "VerifyCUDA",
+                [&](RenderGraph::PassBuilder& pass) { pass.Read(image, Access::External); },
+                boundary.MakeExternalPass([&] {
+                    if (++launches != 2) throw std::runtime_error("external passes ran out of order");
+                    Check(cudaMemcpy2DFromArrayAsync(
+                        actual.data(), width * sizeof(uint32), array, 0, 0, width * sizeof(uint32),
+                        height, cudaMemcpyDeviceToHost, boundary.stream_to_run
+                    ));
+                })
+            );
+        }
+        graph.AddRecordPass(
+            "Readback",
+            [&](RenderGraph::PassBuilder& pass) {
+                pass.ExecuteOn(Queue::Graphics, RenderGraph::GpuWorkType::Transfer)
+                    .Read(image, Access::TransferSource)
+                    .SideEffect();
+            },
+            [&](CommandList& commands) {
+                commands.CopyFrom(
+                    view,
+                    std::span<Moer::byte>(
+                        reinterpret_cast<Moer::byte*>(actual.data()), actual.size() * sizeof(uint32)
+                    )
+                );
+            },
+            RenderGraph::PassRecordPolicy::ParallelAllowed
+        );
+        graph.Export(image, Access::Sampled, Queue::Graphics);
+        CommandList commands;
+        RenderGraph::GraphicsExecution execution{};
+        if (!graph.Compile()) throw std::runtime_error(graph.GetCompileError());
+        if (graph.RecordAndMergeFrontendCommands(commands, false) || !commands.IsEmpty() || launches)
+            throw std::runtime_error("a record-only graph must reject external work before recording");
+        if (!graph.ExecuteGraphicsPlan(commands, execution, iteration != 0))
+            throw std::runtime_error(graph.GetCompileError());
+        if (launches != (iteration == 2 ? 2 : 1) || !execution.wait.fence)
+            throw std::runtime_error("missing external launch or acquire wait");
+        if (iteration == 2 && actual != expected)
+            throw std::runtime_error("second CUDA pass did not observe the first pass output");
+        std::fill(actual.begin(), actual.end(), 0xdeadbeefu);
+        RHIExecutor::Get().Submit(execution.FinishRecording(commands), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         if (actual != expected)
             throw std::runtime_error("Vulkan readback after CUDA ownership does not match");
+    }
+    // A broken external producer must not leave the host or the Vulkan queue
+    // waiting for an unpublished signal. Discard this image after the release.
+    RenderGraph broken("MissingExternalSignal", RenderGraph::DeviceQueueTopology());
+    const auto shared = broken.ImportTexture("Shared", texture, {
+        .aspects = format == PF_D32_SFLOAT ? RenderGraph::TextureAspect::Depth :
+                                            RenderGraph::TextureAspect::Color
+    });
+    broken.SetInitialState(shared, Access::Sampled, Queue::Graphics, RenderGraph::AccessMode::Read);
+    auto release = device.CreateFence();
+    bool launched = false;
+    broken.AddExternalPass(
+        "Broken",
+        [&](RenderGraph::PassBuilder& pass) { pass.Read(shared, Access::External); },
+        {.release = {release, 1}, .acquire = {device.CreateFence(), 1}, .execute = [&] { launched = true; }}
+    );
+    broken.Export(shared, Access::Sampled, Queue::Graphics);
+    CommandList commands;
+    RenderGraph::GraphicsExecution execution{};
+    if (!broken.Compile() || broken.ExecuteGraphicsPlan(commands, execution, true) ||
+        !launched || execution.wait.fence || !release->Wait(1)) {
+        throw std::runtime_error("missing external signal was not rejected: " + broken.GetCompileError());
     }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     std::cout << "[TESTCASE][PASS] CudaVulkanRoundTrip format=" << uint32(format)

@@ -200,33 +200,33 @@ void Recorder::Copy(const Command& command) {
 void CopyQueueAdapter::CopyFrom(BufferView src, BufferView dst) {
     CommandList list;
     list.CopyFrom(src, dst);
-    Execute(list.Submit());
+    Execute(list.FinishRecording());
 }
 void CopyQueueAdapter::CopyFrom(TextureView src, TextureView dst) {
     CommandList list;
     list.CopyFrom(src, dst);
-    Execute(list.Submit());
+    Execute(list.FinishRecording());
 }
 void CopyQueueAdapter::CopyFrom(TextureView src, BufferView dst) {
     CommandList list;
     list.CopyFrom(src, dst);
-    Execute(list.Submit());
+    Execute(list.FinishRecording());
 }
 void CopyQueueAdapter::CopyFrom(BufferView src, TextureView dst) {
     CommandList list;
     list.CopyFrom(src, dst);
-    Execute(list.Submit());
+    Execute(list.FinishRecording());
 }
 void CopyQueueAdapter::CopyFrom(std::span<byte> data, BufferView dst) {
     CommandList list;
     Array<byte> owned(data.begin(), data.end());
     list.CopyFrom(std::move(owned), dst);
-    Execute(list.Submit());
+    Execute(list.FinishRecording());
 }
 void CopyQueueAdapter::CopyFrom(std::span<byte> data, TextureView dst) {
     CommandList list;
     Array<byte> owned(data.begin(), data.end());
     list.CopyFrom(std::move(owned), dst);
-    Execute(list.Submit());
+    Execute(list.FinishRecording());
 }
 } // namespace Moer::Render::D3D12

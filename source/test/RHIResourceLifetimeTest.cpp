@@ -78,7 +78,7 @@ void TextureUploadOwnsSourceBytes() {
         list.CopyFrom(std::span<const byte>(pixels), texture->GetView());
         std::fill(pixels.begin(), pixels.end(), byte{0xff});
     }
-    auto submit = list.Submit();
+    auto submit = list.FinishRecording();
     Expect(destroyed == 0, "texture upload lost the destination at sealing");
     Expect(submit.cmds.size() == 1 && submit.cmds.front()->Type() == Command::EType::UploadTexture,
            "expected one texture upload");
@@ -114,7 +114,7 @@ void RecordingAndCallbacksOwnDirectResources() {
         success = true;
     });
     {
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         Expect(list.IsEmpty(), "sealing left an owner in the next recording generation");
         // Backends discard translated commands before releasing callback tiers.
         submit.cmds.clear();
@@ -155,7 +155,7 @@ void AttachmentsAndMeshInputsAreOwned() {
     }
     Expect(buffers + textures + pipelines == 0, "draw recorded borrowed inputs");
     {
-        auto submit = list.Submit();
+        auto submit = list.FinishRecording();
         submit.cmds.clear();
         Expect(buffers + textures + pipelines == 0, "draw owners did not survive translation");
     }
@@ -204,8 +204,8 @@ void SubmitReplacementKeepsRejectedObserversAlive() {
         new_list.ClearResource(BufferView(new_buffer), 0u);
     }
     {
-        auto old_submit = old_list.Submit();
-        auto new_submit = new_list.Submit();
+        auto old_submit = old_list.FinishRecording();
+        auto new_submit = new_list.FinishRecording();
         old_submit      = std::move(new_submit);
         Expect(rejected_observer_ran, "replacement did not notify its completion observer");
         Expect(old_destroyed == 1 && new_destroyed == 0, "submit replacement retained the wrong generation");
@@ -222,7 +222,7 @@ void OpaqueOwnersSurviveSealing() {
     owner.reset();
     Expect(!list.IsEmpty(), "owner-only recording was treated as empty");
     {
-        auto submit = list.Submit();
+        auto submit = list.FinishRecording();
         Expect(!weak.expired(), "opaque owner died at sealing");
     }
     Expect(weak.expired(), "opaque owner leaked after retirement");

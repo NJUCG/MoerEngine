@@ -56,11 +56,11 @@ Render::TextureRef RuntimeAssets::GetDefaultEnvMap() const {
 void RuntimeAssets::LoadTextures() {
     ScopedLogTimer startup_timer("[Startup][RuntimeAssets] LoadTextures total");
     using namespace Render;
-    RenderGraph graph("RuntimeAssets.Upload", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("RuntimeAssets.Upload", RenderGraph::DeviceQueueTopology());
     Array<RenderGraph::TextureHandle> resources;
     const auto upload = [&](const TextureRef& texture, std::span<const byte> bytes) {
         const auto handle = graph.ImportTexture(texture->GetName(), texture, {});
-        graph.SetInitialState(handle, RenderGraph::TextureBoundary::Undefined, RenderGraph::QueueRole::None, RenderGraph::AccessMode::None);
+        graph.SetInitialState(handle, RenderGraph::TextureBoundary::Undefined, RenderGraph::QueueRole::Ignore, RenderGraph::AccessMode::None);
         graph.Export(handle, RenderGraph::TextureAccessType::Sampled, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
         graph.AddRecordPass(
             std::format("Upload.{}", texture->GetName()),
@@ -124,7 +124,7 @@ void RuntimeAssets::LoadTextures() {
             {},
             false,
             {},
-            {.enabled = true, .state_ownership = ERHIResourceStateOwnership::Compiled}
+            {.enabled = true}
         )) {
         throw std::runtime_error("Runtime asset graph: " + graph.GetCompileError());
     }

@@ -42,9 +42,7 @@ struct CudaResource {
         LOG_INFO("CudaPass: Created CUDA Kernel Vulkan image buffer");
 
         // MARK: semaphore
-        cuda_boundary = MakeUnique<CudaInteropBoundary>(
-            context, std::initializer_list<TextureRef>{_previousPassOutputTexture}
-        );
+        cuda_boundary = MakeUnique<CudaInteropBoundary>(context.device);
         LOG_INFO("CudaPass: Created CUDA Imported Vulkan semaphore");
     }
 
@@ -76,19 +74,18 @@ public:
         cuda_res.CreateAllocate(context, previousPassOutputTexture);
     }
 
-    uint32 Process(RasterContext& context, const RasterConfig& ui_config, uint32 input_image) {
-        if (ui_config.ai_is_cuda_enabled == false)
-            return input_image;
-        if (!context.cmd_list.IsEmpty()) {
-            throw std::logic_error("CUDA requires a submitted compiled graphics prefix");
-        }
+    void AddToGraph(RenderGraph& graph, RenderGraph::TextureHandle image) {
+        graph.AddExternalPass(
+            "CUDA",
+            [image](RenderGraph::PassBuilder& pass) {
+                pass.ReadWrite(image, RenderGraph::TextureAccessType::External);
+            },
+            cuda_res.cuda_boundary->MakeExternalPass([this] { Launch(); })
+        );
+    }
 
-        // signal
-
-        cuda_res.cuda_boundary->ReleaseToCuda();
-
-        // cuda
-
+private:
+    void Launch() {
         const static uint64 TILE = 16;
         dim3                threadsPerBlock(TILE, TILE);
         dim3                blocksPerGrid(
@@ -109,14 +106,8 @@ public:
 
         // wait
 
-        cuda_res.cuda_boundary->AcquireFromCuda();
-
-        // return
-
-        return input_image;
     }
 
-private:
     RasterContext& context;
     CudaResource   cuda_res;
 };

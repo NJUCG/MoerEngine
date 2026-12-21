@@ -23,8 +23,10 @@ struct VulkanBindingInfo {
     // For stage sets, an absent argument denotes the shared parameter UBO.
     // Table sets are bound as a whole and never read individual arguments.
     std::optional<uint32> argument;
-    uint32                heap_push_offset = 0;
-    std::optional<uint32> heap_byte_offset; // In the shared per-draw descriptor allocation.
+
+    // Descriptor heap mapping. Both offsets are in bytes.
+    uint32                push_data_offset = 0; // Position of the base, index or address in push data.
+    std::optional<uint32> descriptor_offset;    // Relative to the shared per-draw descriptor allocation.
 };
 
 struct VulkanSetLayout {

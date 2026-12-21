@@ -342,7 +342,6 @@ void MeasureLifecycle(const Options& options, const PhysicalResources& physical)
         {
             RenderGraph graph("LifecycleBenchmark");
             Moer::Render::CommandList commands;
-            commands.SetResourceStateOwnership(Moer::Render::ERHIResourceStateOwnership::Compiled);
             BuildGraph(graph, options, physical, &recorded_passes);
             built = Clock::now();
             if (!graph.Compile(options.diagnostics) || !graph.RecordAndMergeFrontendCommands(commands, false)) {
@@ -397,7 +396,6 @@ TimingResult MeasurePhase(const Options& options, const PhysicalResources& physi
             throw std::runtime_error(graph.GetCompileError());
         }
         Moer::Render::CommandList commands;
-        commands.SetResourceStateOwnership(Moer::Render::ERHIResourceStateOwnership::Compiled);
         RenderGraphLowering::LoweredPlan lowered;
         std::string error;
         const auto begin = Clock::now();
@@ -441,7 +439,6 @@ AllocationResult MeasureAllocations(
         throw std::runtime_error(graph.GetCompileError());
     }
     Moer::Render::CommandList commands;
-    commands.SetResourceStateOwnership(Moer::Render::ERHIResourceStateOwnership::Compiled);
     RenderGraphLowering::LoweredPlan lowered;
     std::string error;
     bool compiled = false;

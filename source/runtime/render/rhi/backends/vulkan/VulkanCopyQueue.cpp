@@ -121,13 +121,7 @@ VulkanPendingSubmission VulkanCopyQueue::ReserveSubmission(CmdSubmit&& submit) n
     };
     recorded.execution_lease = std::move(execution_lease);
     try {
-        const bool has_queue_work = !recorded.submit.cmds.empty() || !recorded.submit.wait_events.empty() ||
-                                    !recorded.submit.signal_events.empty() || !recorded.submit.callbacks.empty() ||
-                                    !recorded.submit.success_callbacks.empty() ||
-                                    !recorded.submit.gpu_completion_tokens.empty() ||
-                                    !recorded.submit.query_tokens.empty() || recorded.submit.b_sync ||
-                                    recorded.submit.b_tick_profiling || recorded.submit.b_delete_resources;
-        if (!has_queue_work) {
+        if (!recorded.submit.HasWork()) {
             recorded.submission_outcome  = VulkanOperationResult{};
             recorded.completion_enqueued = true;
             return recorded;

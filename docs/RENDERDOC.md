@@ -78,7 +78,7 @@ queue.Execute(
 );
 ```
 
-`ScopedGpuMarker` 不可复制、不可移动。它必须比内部 marker 活得更久，并在 `CommandList::Submit()` 之前析构或显式 `Close()`。Debug 构建会检查 scope 欠栈、类型不匹配、未闭合提交等错误；Release 构建会尽量安全收束损坏的 scope 栈。
+`ScopedGpuMarker` 不可复制、不可移动。它必须比内部 marker 活得更久，并在 `CommandList::FinishRecording()` 之前析构或显式 `Close()`。Debug 构建会检查 scope 欠栈、类型不匹配、未闭合提交等错误。Release 构建会尽量安全收束损坏的 scope 栈。
 
 ## 命名与粒度约定
 
@@ -90,7 +90,7 @@ queue.Execute(
 - `Timestamp`：同时产生 GPU timestamp 的稳定 profiling key。
 - `Transfer`：RHI 自动生成的 upload、copy、clear 等原生命令标签。
 
-同一次 `CommandList::Submit()` 中，每个 timestamp key 必须唯一。不要把 frame id、对象地址等动态内容放进 timestamp key；需要区分重复工作时，应使用 `CSM0`、`+X` 等稳定后缀。Debug 构建会对重复 key 断言，Release 构建会把后续重复项降级为纯可视 marker，避免覆盖 profiler 数据。
+同一次 `CommandList::FinishRecording()` 中，每个 timestamp key 必须唯一。不要把 frame id、对象地址等动态内容放进 timestamp key。需要区分重复工作时，应使用 `CSM0`、`+X` 等稳定后缀。Debug 构建会对重复 key 断言，Release 构建会把后续重复项降级为纯可视 marker，避免覆盖 profiler 数据。
 
 RHI scope 是命令重排器的独占层边界，能保证 barrier 和命令落在正确 marker 内。代价是过细的 marker 会限制重排空间，因此应在 pass/subpass 级使用；逐 draw/逐 dispatch 的诊断优先依赖自动命令名或临时调试 marker。
 

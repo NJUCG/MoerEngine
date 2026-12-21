@@ -34,6 +34,9 @@ public:
     using Instruction = std::variant<RHIResourceAccess, BarrierCreateInfo>;
     using Program     = Array<Instruction>;
 
+    // Translation can assemble a single program from ordinary commands and
+    // closed, independently compiled ranges. The program only contains views
+    // and explicit states. Accepted GPU state is still owned by Submission.
     static Program Compile(const CmdSubmit& submit);
     static Program Compile(std::span<const UniquePtr<Command>> commands, const TCachedArgArray& cached_args);
     VulkanResourceStateValidator(VulkanDevice& device, EQueueType queue, const Program& program, const CmdSubmit* submit = nullptr, VulkanTimeline* timeline = nullptr, uint64 point = 0);

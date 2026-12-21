@@ -1,5 +1,4 @@
 #include "VulkanSubmissionExecutor.h"
-#include "VulkanSubmissionMaterialization.h"
 #include "VulkanTimeline.h"
 
 #include "VulkanCommandRecorder.h"
@@ -37,18 +36,6 @@ bool SameNativeQueue(const RHIQueueTopology& topology, EQueueType lhs, EQueueTyp
     return topology.Resolve(lhs).native_queue_id == topology.Resolve(rhs).native_queue_id;
 }
 
-bool SubmitContainsQuery(const CmdSubmit& submit) {
-    return !submit.query_tokens.empty() ||
-           std::any_of(
-               submit.cmds.begin(),
-               submit.cmds.end(),
-               [](const UniquePtr<Command>& command) {
-                   return command &&
-                          command->Type() == Command::EType::Query;
-               }
-           );
-}
-
 bool IsNativeQueue(EQueueType queue) {
     return queue == EQueueType::Graphics || queue == EQueueType::Compute ||
            queue == EQueueType::Copy;
@@ -73,7 +60,7 @@ bool IsCopyCommand(Command::EType type) {
         case Command::EType::Scope:
         case Command::EType::ResourceAccessScope:
         // Timestamp Query commands are legal ordering boundaries inside one
-        // Copy segment. Multi-segment sources still reject all queries above,
+        // Copy queue.
         // and VulkanCopyQueue performs token/queue/LIFO preflight before native
         // command-buffer recording.
         case Command::EType::Query:
@@ -83,10 +70,10 @@ bool IsCopyCommand(Command::EType type) {
     }
 }
 
-bool IsParallelTranslateCandidate(const RHISubmissionRequest& entry) {
+bool IsParallelTranslateCandidate(const CmdSubmit& entry) {
     return IsNativeQueue(entry.queue) &&
-           entry.submit.translate_execution_class == ERHITranslateExecutionClass::Parallel &&
-           entry.submit.HasExplicitResourceStateOwnership() && entry.submit.async_queue_scope != 0;
+           entry.translate_execution_class == ERHITranslateExecutionClass::Parallel &&
+           entry.async_queue_scope != 0;
 }
 
 BatchPreflightResult RejectPreflight(
@@ -103,131 +90,29 @@ BatchPreflightResult RejectPreflight(
 }
 
 BatchPreflightResult ValidateBatch(const RHISubmissionBatch& batch) {
-    const RHISubmissionTopologyPlan& topology = batch.topology;
-    if (!topology.IsValid()) {
-        return RejectPreflight("invalid topology", topology.error_source_index);
-    }
-    if (topology.source_plans.size() != batch.submits.size()) {
-        return RejectPreflight("source/topology count mismatch");
+    if (batch.submits.size() > std::numeric_limits<uint32>::max()) {
+        return RejectPreflight("too many submissions in one batch");
     }
     if (batch.present && (!batch.present->swapchain || batch.present->source.texture == nullptr)) {
         return RejectPreflight("invalid Present request");
     }
 
-    size_t expected_segment_begin = 0;
     for (size_t source_index = 0; source_index < batch.submits.size(); ++source_index) {
-        const RHISubmissionRequest& entry           = batch.submits[source_index];
-        const CmdSubmit&            submit          = entry.submit;
-        const RHISourceSubmitPlan&  source_plan     = topology.source_plans[source_index];
-        const bool                  submit_has_work = !submit.cmds.empty() || SubmitHasSideEffects(submit);
-
-        if (!IsNativeQueue(entry.queue)) {
+        const CmdSubmit& submit = batch.submits[source_index];
+        if (!IsNativeQueue(submit.queue)) {
             return RejectPreflight("invalid source queue", source_index);
         }
-        if (source_plan.source_key.op_seq != batch.sequence ||
-            source_plan.source_key.submit_idx != source_index || source_plan.root_queue != entry.queue ||
-            source_plan.command_count != submit.cmds.size() ||
-            source_plan.execution_class != submit.translate_execution_class ||
-            source_plan.has_side_effects != submit_has_work) {
-            return RejectPreflight("source plan does not match payload", source_index);
+        if (submit.translate_execution_class != ERHITranslateExecutionClass::Parallel &&
+            submit.translate_execution_class != ERHITranslateExecutionClass::SerialControl) {
+            return RejectPreflight("invalid translation class", source_index);
         }
-        if (source_plan.segment_plan_begin != expected_segment_begin) {
-            return RejectPreflight("non-contiguous source plans", source_index);
-        }
-
-        const RHISubmitSegment synthesized_segment{
-            .queue = source_plan.root_queue,
-            .begin = 0,
-            .end   = submit.cmds.size(),
-        };
-        const std::span<const RHISubmitSegment> source_segments =
-            submit.segments.empty() ? std::span<const RHISubmitSegment>(&synthesized_segment, 1) :
-                                      std::span<const RHISubmitSegment>(submit.segments);
-        const size_t expected_segment_count = submit_has_work ? source_segments.size() : 0;
-        if (source_plan.segment_plan_count != expected_segment_count) {
-            return RejectPreflight("source retention does not match payload", source_index);
-        }
-
-        const bool multi_segment = expected_segment_count > 1;
-        if (multi_segment && (!submit.HasExplicitResourceStateOwnership() || submit.async_queue_scope == 0)) {
-            return RejectPreflight(
-                "multi-segment source requires explicit state and async scope", source_index
-            );
-        }
-        if (multi_segment && SubmitContainsQuery(submit)) {
-            // A timestamp pair is allocator-local and must not cross
-            // a materialized native command-buffer/queue segment boundary.
-            return RejectPreflight(
-                "multi-segment source contains timestamp query", source_index
-            );
-        }
-        if (multi_segment && (submit.b_sync || submit.b_delete_resources ||
-                              submit.ProfilingPhase() != ERHIProfilingPhase::Disabled)) {
-            return RejectPreflight("multi-segment source contains unsupported control payload", source_index);
-        }
-
-        std::optional<size_t> runtime_payload_segment{};
-        for (size_t segment_index = expected_segment_count; segment_index > 0; --segment_index) {
-            if (source_segments[segment_index - 1].queue != EQueueType::Copy) {
-                runtime_payload_segment = segment_index - 1;
-                break;
+        for (size_t command_index = 0; command_index < submit.cmds.size(); ++command_index) {
+            const auto& command = submit.cmds[command_index];
+            if (!command || command->Type() >= Command::EType::Count) {
+                return RejectPreflight("invalid command", source_index, command_index);
             }
-        }
-        if (!runtime_payload_segment &&
-            (!submit.cached_args.empty() || !submit.debug_label.empty() || submit.b_sync ||
-             submit.b_delete_resources || submit.ProfilingPhase() != ERHIProfilingPhase::Disabled)) {
-            return RejectPreflight("Copy-only source contains unsupported runtime payload", source_index);
-        }
-
-        for (size_t segment_index = 0; segment_index < expected_segment_count; ++segment_index) {
-            const size_t flat_segment_index = expected_segment_begin + segment_index;
-            if (flat_segment_index >= topology.segments.size()) {
-                return RejectPreflight("source segment is out of range", source_index);
-            }
-            const RHISubmitSegment&         descriptor   = source_segments[segment_index];
-            const RHISubmissionSegmentPlan& segment_plan = topology.segments[flat_segment_index];
-            if (segment_plan.key.op_seq != batch.sequence ||
-                segment_plan.key.submit_idx != flat_segment_index ||
-                segment_plan.source_key != source_plan.source_key ||
-                segment_plan.source_segment_index != segment_index ||
-                segment_plan.segment.queue != descriptor.queue ||
-                segment_plan.segment.begin != descriptor.begin ||
-                segment_plan.segment.end != descriptor.end ||
-                segment_plan.execution_class != source_plan.execution_class ||
-                segment_plan.inherit_source_wait_events != (segment_index == 0) ||
-                segment_plan.inherit_source_signal_events_and_callbacks !=
-                    (segment_index + 1 == expected_segment_count) ||
-                segment_plan.inherit_source_runtime_payload !=
-                    (runtime_payload_segment.has_value() && *runtime_payload_segment == segment_index)) {
-                return RejectPreflight("segment plan does not match source", source_index);
-            }
-            for (const SubmissionKey& dependency : segment_plan.dependencies) {
-                if (dependency.op_seq != batch.sequence || dependency.submit_idx >= flat_segment_index) {
-                    return RejectPreflight(
-                        "source segment has an unknown or non-preceding dependency", source_index
-                    );
-                }
-            }
-
-            if (expected_segment_count == 1 &&
-                (descriptor.queue != source_plan.root_queue || descriptor.begin != 0 ||
-                 descriptor.end != submit.cmds.size())) {
-                return RejectPreflight("single segment does not match root queue", source_index);
-            }
-
-            for (size_t command_index = descriptor.begin; command_index < descriptor.end; ++command_index) {
-                const UniquePtr<Command>& command = submit.cmds[command_index];
-                if (!command) {
-                    return RejectPreflight("null command", source_index, command_index);
-                }
-                if (command->Type() >= Command::EType::Count) {
-                    return RejectPreflight("invalid command type", source_index, command_index);
-                }
-                if (descriptor.queue == EQueueType::Copy && !IsCopyCommand(command->Type())) {
-                    return RejectPreflight(
-                        "unsupported command on Copy segment", source_index, command_index
-                    );
-                }
+            if (submit.queue == EQueueType::Copy && !IsCopyCommand(command->Type())) {
+                return RejectPreflight("unsupported command on Copy queue", source_index, command_index);
             }
         }
 
@@ -242,45 +127,23 @@ BatchPreflightResult ValidateBatch(const RHISubmissionBatch& batch) {
             }
         }
 
-        if (expected_segment_count == 1 && source_segments.front().queue == EQueueType::Copy) {
+        if (!submit.recordings.empty() && (submit.queue == EQueueType::Copy || !submit.cmds.empty() ||
+                                           !submit.cached_args.empty())) {
+            return RejectPreflight("invalid native recording payload", source_index);
+        }
+        if (submit.queue == EQueueType::Copy) {
             if (!submit.cached_args.empty()) {
                 return RejectPreflight("Copy submit contains cached arguments", source_index);
             }
-            if (submit.b_sync || submit.b_tick_profiling || submit.b_delete_resources) {
+            if (submit.b_sync || submit.EmitsProfilingQueries()) {
                 return RejectPreflight("Copy submit contains unsupported control flags", source_index);
             }
             if (!submit.debug_label.empty()) {
                 return RejectPreflight("Copy submit debug labels are not supported", source_index);
             }
         }
-
-        expected_segment_begin += source_plan.segment_plan_count;
-    }
-
-    if (expected_segment_begin != topology.segments.size()) {
-        return RejectPreflight("unclaimed topology segments");
     }
     return {};
-}
-
-const char* TopologyErrorName(ERHISubmissionTopologyError error) {
-    switch (error) {
-        case ERHISubmissionTopologyError::None:
-            return "none";
-        case ERHISubmissionTopologyError::InvalidRootQueue:
-            return "invalid-root-queue";
-        case ERHISubmissionTopologyError::InvalidExecutionClass:
-            return "invalid-execution-class";
-        case ERHISubmissionTopologyError::InvalidSegmentQueue:
-            return "invalid-segment-queue";
-        case ERHISubmissionTopologyError::InvalidSegmentRange:
-            return "invalid-segment-range";
-        case ERHISubmissionTopologyError::NonContiguousSegmentCoverage:
-            return "non-contiguous-segment-coverage";
-        case ERHISubmissionTopologyError::IndexOverflow:
-            return "index-overflow";
-    }
-    return "unknown";
 }
 
 void ResolveRejectedPresent(std::optional<RHIPresentRequest>& present) {

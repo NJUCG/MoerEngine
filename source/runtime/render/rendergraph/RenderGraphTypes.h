@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RenderAPI.h"
+#include "rhi/RHIQueueTopology.h"
 #include "misc/NumericLimits.h"
 #include "misc/Types.h"
 
@@ -232,13 +233,7 @@ enum class AccessMode : uint8 {
     ReadWrite,
 };
 
-/** Logical queue role. It is deliberately separate from a native queue and queue family. */
-enum class QueueRole : uint8 {
-    None,
-    Graphics,
-    Compute,
-    Copy,
-};
+using QueueRole = EQueueType;
 
 /**
  * GPU work category used to validate pass resource declarations and derive
@@ -250,57 +245,11 @@ enum class GpuWorkType : uint8 {
     Compute,
     RayTracing,
     Transfer,
+    External,
 };
 
-struct QueueBinding {
-    QueueRole role            = QueueRole::None;
-    uint32    native_queue_id = 0;
-    uint32    family_id       = 0;
-    bool      available       = true;
-
-    friend bool operator==(const QueueBinding&, const QueueBinding&) = default;
-};
-
-/**
- * Maps logical roles to actual queues. Tests may provide a fake topology;
- * active production graphs should snapshot QueueTopology::FromRHI().
- */
-struct QueueTopology {
-    QueueBinding graphics{QueueRole::Graphics, 0, 0};
-    QueueBinding compute{QueueRole::Compute, 0, 0};
-    QueueBinding copy{QueueRole::Copy, 0, 0};
-
-    [[nodiscard]] static constexpr QueueTopology SingleQueue() {
-        return {};
-    }
-
-    [[nodiscard]] static constexpr QueueTopology DedicatedQueues() {
-        return QueueTopology{
-            .graphics = QueueBinding{QueueRole::Graphics, 0, 0},
-            .compute  = QueueBinding{QueueRole::Compute, 1, 1},
-            .copy     = QueueBinding{QueueRole::Copy, 2, 2},
-        };
-    }
-
-    /** Snapshot the initialized RHI's real native queue/family mapping. */
-    [[nodiscard]] RENDER_API static QueueTopology FromRHI();
-
-    [[nodiscard]] constexpr QueueBinding Resolve(QueueRole role) const {
-        switch (role) {
-            case QueueRole::Graphics:
-                return graphics;
-            case QueueRole::Compute:
-                return compute;
-            case QueueRole::Copy:
-                return copy;
-            case QueueRole::None:
-                return {};
-        }
-        return {};
-    }
-
-    friend bool operator==(const QueueTopology&, const QueueTopology&) = default;
-};
+using QueueBinding  = RHIQueueBinding;
+using QueueTopology = RHIQueueTopology;
 
 struct ExecutionDomain {
     QueueRole   queue = QueueRole::Graphics;
@@ -325,6 +274,7 @@ enum class TextureAccessType : uint8 {
     TransferDestination,
     Sampled,
     Storage,
+    External,
     ColorAttachment,
     DepthStencilAttachment,
 };

@@ -2,6 +2,7 @@
 #include "profile/ProfileScope.h"
 #include "renderer/raytracing/RaytracingExportSubmission.h"
 #include "rhi/RHIThreadOwnership.h"
+#include "rhi/RHICommandSubmission.h"
 #include "rhi/executor/RHIExecutor.h"
 #include "rhi/executor/testing/RHIExecutorTestHooksInternal.h"
 
@@ -16,6 +17,7 @@
 #include <iostream>
 #include <mutex>
 #include <optional>
+#include <semaphore>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -69,15 +71,11 @@ bool HasNoRejectedGenerationPayload(const CmdSubmit& _submit) {
            _submit.query_tokens.empty() &&
            !_submit.query_publish_batch.Valid() &&
            _submit.cached_args.empty() &&
-           _submit.segments.empty() && _submit.wait_events.empty() &&
+           _submit.wait_events.empty() &&
            _submit.signal_events.empty() &&
            _submit.signal_rejection_keepalives.empty() &&
            !_submit.b_sync &&
-           !_submit.b_tick_profiling &&
            _submit.profiling_phase == ERHIProfilingPhase::Disabled &&
-           !_submit.b_delete_resources &&
-           _submit.resource_state_ownership ==
-               ERHIResourceStateOwnership::BackendTracked &&
            _submit.translate_execution_class ==
                ERHITranslateExecutionClass::Parallel &&
            _submit.async_queue_scope == 0 && _submit.debug_label.empty();
@@ -243,11 +241,11 @@ bool CommandListSignalTracksNativeAcceptanceAndRejection() {
         )) {
         return false;
     }
-    CmdSubmit accepted_submit = accepted_commands.Submit();
+    CmdSubmit accepted_submit = accepted_commands.FinishRecording();
     if (!Expect(
             accepted_submit.signal_events.size() == 1 &&
                 accepted_submit.signal_events.front().value == 3,
-            "CommandList::Submit dropped its native-acceptance signal"
+            "CommandList::FinishRecording dropped its native-acceptance signal"
         )) {
         return false;
     }
@@ -274,7 +272,7 @@ bool CommandListSignalTracksNativeAcceptanceAndRejection() {
         )) {
         return false;
     }
-    CmdSubmit owned_submit = owned_commands.Submit();
+    CmdSubmit owned_submit = owned_commands.FinishRecording();
     if (!Expect(
             !owned_destroyed->load(std::memory_order_acquire) &&
                 owned_submit.callbacks.size() == 1,
@@ -319,9 +317,10 @@ bool CommandListSignalTracksNativeAcceptanceAndRejection() {
     RecordingFenceProbe frontend_rejected{};
     CommandList         sealed_commands(EQueueType::Graphics);
     sealed_commands.Signal(&frontend_rejected, 9);
+    auto invalid = sealed_commands.FinishRecording();
+    invalid.queue = EQueueType::Ignore;
     RHIExecutor::Get().Submit(
-        EQueueType::Ignore,
-        sealed_commands.Submit(),
+        std::move(invalid),
         ERHIExecSubmitFlags::None
     );
     okay &= Expect(
@@ -348,7 +347,7 @@ bool CommandListFenceReentryCannotExtractRejectedGeneration() {
         [&] {
             signal_callbacks.fetch_add(1, std::memory_order_release);
             try {
-                CmdSubmit reentrant = command_list.Submit();
+                CmdSubmit reentrant = command_list.FinishRecording();
                 rejected_payload_escaped.store(
                     !HasNoRejectedGenerationPayload(reentrant),
                     std::memory_order_release
@@ -364,7 +363,6 @@ bool CommandListFenceReentryCannotExtractRejectedGeneration() {
                 reentrant.gpu_completion_tokens.clear();
                 reentrant.query_tokens.clear();
                 reentrant.cached_args.clear();
-                reentrant.segments.clear();
                 reentrant.wait_events.clear();
                 reentrant.signal_events.clear();
             } catch (...) {
@@ -459,7 +457,7 @@ bool FenceRejectionObservesPublishedHostsAndRetainsOwnedSignals() {
                 first_rejections.fetch_add(
                     1, std::memory_order_release
                 );
-                CmdSubmit reentrant = lifetime_list.Submit();
+                CmdSubmit reentrant = lifetime_list.FinishRecording();
                 // Destroy the original callback-based keepalives while the
                 // outer rejection loop still has a second raw Fence pointer.
                 reentrant.callbacks.clear();
@@ -527,7 +525,7 @@ bool ExportReceiptSignalsOwnDedicatedRejectionKeepalives() {
         Fence* const receipt_identity = receipt.Get();
 
         CommandList commands(EQueueType::Graphics);
-        CmdSubmit   submit = commands.Submit();
+        CmdSubmit   submit = commands.FinishRecording();
         FenceRef    source_receipt{};
         {
             if (_readback) {
@@ -673,7 +671,7 @@ bool CommandDestructorReentryTargetsOnlyFreshGeneration() {
             callback();
         }
     }
-    CmdSubmit fresh = command_list.Submit();
+    CmdSubmit fresh = command_list.FinishRecording();
     const bool fresh_generation_isolated =
         fresh.cmds.empty() && fresh.callbacks.size() == 1 &&
         fresh.success_callbacks.empty() &&
@@ -715,7 +713,7 @@ bool CmdSubmitCallbackCaptureDestructorSeesCompleteReplacement() {
     std::atomic<int> hook_calls{0};
 
     CommandList empty_destination(EQueueType::Graphics);
-    CmdSubmit destination = empty_destination.Submit();
+    CmdSubmit destination = empty_destination.FinishRecording();
     auto hook = std::make_shared<FinalReleaseHook>();
     hook->threw = &hook_threw;
     hook->callback = [&] {
@@ -744,13 +742,9 @@ bool CmdSubmitCallbackCaptureDestructorSeesCompleteReplacement() {
     incoming_commands.EndTimestampQuery(query);
     const QueryFuture query_future = query.GetFuture();
     incoming_commands.Signal(&incoming_signal, 29);
-    CmdSubmit incoming = incoming_commands.Submit();
+    CmdSubmit incoming = incoming_commands.FinishRecording();
     incoming.b_sync = true;
-    incoming.b_delete_resources = true;
     incoming.SetProfilingPhase(ERHIProfilingPhase::Begin);
-    incoming.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
     incoming.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::SerialControl
     );
@@ -779,10 +773,8 @@ bool CmdSubmitCallbackCaptureDestructorSeesCompleteReplacement() {
         observed->query_tokens.size() == expected_query_tokens &&
         observed->signal_events.size() == expected_signals &&
         observed->signal_events.front().value == 29 &&
-        observed->b_sync && observed->b_delete_resources &&
+        observed->b_sync &&
         observed->ProfilingPhase() == ERHIProfilingPhase::Begin &&
-        observed->resource_state_ownership ==
-            ERHIResourceStateOwnership::Compiled &&
         observed->translate_execution_class ==
             ERHITranslateExecutionClass::SerialControl &&
         observed->async_queue_scope == 0xA5 &&
@@ -795,7 +787,6 @@ bool CmdSubmitCallbackCaptureDestructorSeesCompleteReplacement() {
         destination.query_tokens.empty() &&
         !destination.query_publish_batch.Valid() &&
         destination.cached_args.empty() &&
-        destination.segments.empty() &&
         destination.wait_events.empty() &&
         destination.signal_events.empty() &&
         destination.debug_label.empty();
@@ -831,7 +822,7 @@ bool CommandListCallbackCaptureDestructorSeesCompleteReplacement() {
     hook->threw = &hook_threw;
     hook->callback = [&] {
         hook_calls.fetch_add(1, std::memory_order_release);
-        observed.emplace(destination.Submit());
+        observed.emplace(destination.FinishRecording());
     };
     destination.AddCallback([hook] {});
     hook.reset();
@@ -855,9 +846,6 @@ bool CommandListCallbackCaptureDestructorSeesCompleteReplacement() {
     incoming.EndTimestampQuery(query);
     const QueryFuture query_future = query.GetFuture();
     incoming.Signal(&incoming_signal, 31);
-    incoming.SetResourceStateOwnership(
-        ERHIResourceStateOwnership::Compiled
-    );
     incoming.SetTranslateExecutionClass(
         ERHITranslateExecutionClass::SerialControl
     );
@@ -872,8 +860,6 @@ bool CommandListCallbackCaptureDestructorSeesCompleteReplacement() {
         observed->query_tokens.size() == 1 &&
         observed->signal_events.size() == 1 &&
         observed->signal_events.front().value == 31 &&
-        observed->resource_state_ownership ==
-            ERHIResourceStateOwnership::Compiled &&
         observed->translate_execution_class ==
             ERHITranslateExecutionClass::SerialControl;
     const bool destination_was_consumed = destination.IsEmpty();
@@ -926,9 +912,10 @@ bool FrontendQueryRejectionTerminalizesBeforeOrdinaryCallbacks() {
     future = token.GetFuture();
     commands.EndTimestampQuery(token);
 
+    auto invalid = commands.FinishRecording();
+    invalid.queue = EQueueType::Ignore;
     RHIExecutor::Get().Submit(
-        EQueueType::Ignore,
-        commands.Submit(),
+        std::move(invalid),
         ERHIExecSubmitFlags::None
     );
 
@@ -1017,9 +1004,10 @@ bool FrontendCompletionRejectionIsOneTerminalTransaction() {
         success_callbacks.fetch_add(1, std::memory_order_release);
     });
 
+    auto invalid = commands.FinishRecording();
+    invalid.queue = EQueueType::Ignore;
     RHIExecutor::Get().Submit(
-        EQueueType::Ignore,
-        commands.Submit(),
+        std::move(invalid),
         ERHIExecSubmitFlags::None
     );
 
@@ -1113,8 +1101,7 @@ bool FrontendPresentRejectionPublishesBatchBeforeReceipt() {
     RHIPresentRequest present{};
     present.receipt = receipt;
     RHIExecutor::Get().Submit(
-        EQueueType::Graphics,
-        commands.Submit(),
+        commands.FinishRecording(),
         ERHIExecSubmitFlags::None,
         &present
     );
@@ -1205,7 +1192,7 @@ bool DeferredOpaqueCancellationTicketSurvivesSubmit() {
 
     const bool callback_was_deferred =
         query_callbacks.load(std::memory_order_acquire) == 0;
-    CmdSubmit submit = commands.Submit();
+    CmdSubmit submit = commands.FinishRecording();
     const bool ticket_transferred =
         submit.query_publish_batch.Valid() &&
         submit.query_tokens.size() == 1;
@@ -1214,8 +1201,8 @@ bool DeferredOpaqueCancellationTicketSurvivesSubmit() {
 
     // Invalid-queue rejection is synchronous and exercises the ordinary
     // frontend terminalization path without constructing a native backend.
+    submit.queue = EQueueType::Ignore;
     RHIExecutor::Get().Submit(
-        EQueueType::Ignore,
         std::move(submit),
         ERHIExecSubmitFlags::None
     );
@@ -1232,7 +1219,7 @@ bool DeferredOpaqueCancellationTicketSurvivesSubmit() {
            ) &&
            Expect(
                ticket_transferred,
-               "CommandList::Submit dropped the deferred cancellation ticket or tokens"
+               "CommandList::FinishRecording dropped the deferred cancellation ticket or tokens"
            ) &&
            Expect(
                query_callbacks.load(std::memory_order_acquire) == 1,
@@ -1313,7 +1300,7 @@ bool DirectCommandListGroupPreflightRejectsEverySource() {
                 );
                 try {
                     suffix_reentrant_submit.emplace(
-                        command_lists[2].Submit()
+                        command_lists[2].FinishRecording()
                     );
                 } catch (...) {
                     suffix_reentrant_submit_threw.store(
@@ -1339,7 +1326,7 @@ bool DirectCommandListGroupPreflightRejectsEverySource() {
 
     bool threw = false;
     try {
-        RHIExecutor::Get().Submit(
+        SubmitCommandLists(
             std::move(command_lists),
             ERHIExecSubmitFlags::None,
             &present
@@ -1473,7 +1460,7 @@ bool DirectCommandListGroupActiveLeaseFailsWithoutMutation() {
         command_lists[1].AcquireManagedRecordingLease();
     bool threw_logic_error = false;
     try {
-        RHIExecutor::Get().Submit(
+        SubmitCommandLists(
             std::move(command_lists),
             ERHIExecSubmitFlags::None,
             &present
@@ -1591,7 +1578,7 @@ bool DirectCommandListGroupPartialMaterializationFailureIsAtomic() {
                      ++source_index) {
                     try {
                         reentrant_submits[source_index].emplace(
-                            command_lists[source_index].Submit()
+                            command_lists[source_index].FinishRecording()
                         );
                     } catch (...) {
                         reentrant_submit_threw.store(
@@ -1690,7 +1677,7 @@ bool DirectCommandListGroupPartialMaterializationFailureIsAtomic() {
 
     bool submit_threw = false;
     try {
-        RHIExecutor::Get().Submit(
+        SubmitCommandLists(
             std::move(command_lists),
             ERHIExecSubmitFlags::None,
             &present
@@ -1804,7 +1791,7 @@ bool DirectMaterializationOverrideRemovalWaitsForReaders() {
     std::atomic<bool> submit_threw{false};
     std::jthread submit_thread([&] {
         try {
-            RHIExecutor::Get().Submit(
+            SubmitCommandLists(
                 std::move(command_lists),
                 ERHIExecSubmitFlags::None
             );
@@ -1938,10 +1925,9 @@ bool RecordingPreflightFailureTerminalizesEveryQueryGeneration() {
             .completion   = RHIRecordingGate::Create(true),
         });
     }
-    RHIExecutor::Get().SubmitRecording(
-        std::move(sources),
-        ERHIExecSubmitFlags::None
-    );
+    RHIRecordingObserverRef observers;
+    ObserveRecording(observers, sources);
+    if (SubmitRecorded(observers, sources)) { return false; }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     const std::array<QueryFuture, 3> futures{
@@ -2054,11 +2040,11 @@ bool RecordingPreflightFailureTerminalizesEveryCompletionGeneration() {
             );
             try {
                 // Publication and notification are externally re-entrant.
-                // Even though the last source has not reached Submit(), its
+                // Even though the last source has not reached FinishRecording(), its
                 // rejected generation must already be detached before the
                 // first source's completion callback can inspect it.
                 completion_reentrant_submit.emplace(
-                    last_list->Submit()
+                    last_list->FinishRecording()
                 );
             } catch (...) {
                 completion_reentrant_submit_threw.store(
@@ -2082,10 +2068,9 @@ bool RecordingPreflightFailureTerminalizesEveryCompletionGeneration() {
             .completion   = RHIRecordingGate::Create(true),
         });
     }
-    RHIExecutor::Get().SubmitRecording(
-        std::move(sources),
-        ERHIExecSubmitFlags::None
-    );
+    RHIRecordingObserverRef observers;
+    ObserveRecording(observers, sources);
+    if (SubmitRecorded(observers, sources)) { return false; }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     bool okay = true;
@@ -2159,7 +2144,7 @@ bool RecordingPreflightFailureTerminalizesEveryCompletionGeneration() {
     return okay;
 }
 
-bool SubmitRecordingRefreshesAStaleQueryCancellationView() {
+bool RegistrationObservesOnlyTheCurrentQueryGeneration() {
     RHIExecutor::StartUp();
 
     auto command_list =
@@ -2169,7 +2154,7 @@ bool SubmitRecordingRefreshesAStaleQueryCancellationView() {
     {
         // Even an empty Submit rotates the CommandList cancellation domain.
         // The caller intentionally publishes the still-valid prior view below.
-        CmdSubmit prior_generation = command_list->Submit();
+        CmdSubmit prior_generation = command_list->FinishRecording();
     }
 
     QueryToken current_query =
@@ -2192,12 +2177,9 @@ bool SubmitRecordingRefreshesAStaleQueryCancellationView() {
     sources.emplace_back(RHIRecordingSource{
         .command_list       = command_list,
         .completion         = pending_gate,
-        .query_cancellation = stale_cancellation,
     });
-    RHIExecutor::Get().SubmitRecording(
-        std::move(sources),
-        ERHIExecSubmitFlags::None
-    );
+    RHIRecordingObserverRef observers;
+    ObserveRecording(observers, sources);
 
     // The pending producer remains opaque during shutdown. Only the refreshed
     // cancellation view can publish Error for its current query generation.
@@ -2206,12 +2188,12 @@ bool SubmitRecordingRefreshesAStaleQueryCancellationView() {
     bool okay = Expect(
                     stale_cancellation.Valid() &&
                         !stale_cancellation.IsCancelled(),
-                    "SubmitRecording cancelled the caller's stale generation"
+                    "registration cancelled the caller's stale generation"
                 ) &&
                 Expect(
                     current_future.WaitFor(100ms) &&
                         current_future.Status() == QueryStatus::Error,
-                    "shutdown left the current query generation Pending when a stale view was supplied"
+                    "shutdown left the current query generation Pending after a generation change"
                 ) &&
                 Expect(
                     current_query_callbacks.load(std::memory_order_acquire) == 0,
@@ -2219,7 +2201,7 @@ bool SubmitRecordingRefreshesAStaleQueryCancellationView() {
                 );
 
     pending_gate->Signal();
-    (void)command_list->DrainOrdinaryCallbacksForRejection();
+    DiscardRecording(observers, sources);
     okay &= Expect(
         current_query_callbacks.load(std::memory_order_acquire) == 1 &&
             current_callback_observed_error.load(std::memory_order_acquire),
@@ -2232,7 +2214,7 @@ bool SubmitRecordingRefreshesAStaleQueryCancellationView() {
     return okay;
 }
 
-bool SubmitRecordingRefreshesAStaleCompletionCancellationView() {
+bool RegistrationObservesOnlyTheCurrentCompletionGeneration() {
     RHIExecutor::StartUp();
 
     auto command_list =
@@ -2240,7 +2222,7 @@ bool SubmitRecordingRefreshesAStaleCompletionCancellationView() {
     GpuCompletionCancellationView stale_cancellation =
         command_list->GetGpuCompletionCancellationView();
     {
-        CmdSubmit prior_generation = command_list->Submit();
+        CmdSubmit prior_generation = command_list->FinishRecording();
     }
 
     const GpuCompletionFuture current_future =
@@ -2262,18 +2244,15 @@ bool SubmitRecordingRefreshesAStaleCompletionCancellationView() {
     sources.emplace_back(RHIRecordingSource{
         .command_list = command_list,
         .completion   = pending_gate,
-        .gpu_completion_cancellation = stale_cancellation,
     });
-    RHIExecutor::Get().SubmitRecording(
-        std::move(sources),
-        ERHIExecSubmitFlags::None
-    );
+    RHIRecordingObserverRef observers;
+    ObserveRecording(observers, sources);
     RHIExecutor::ShutDown();
 
     bool okay = Expect(
                     stale_cancellation.Valid() &&
                         !stale_cancellation.IsCancelled(),
-                    "SubmitRecording cancelled a stale completion generation"
+                    "registration cancelled a stale completion generation"
                 ) &&
                 Expect(
                     current_future.WaitFor(100ms) &&
@@ -2289,7 +2268,7 @@ bool SubmitRecordingRefreshesAStaleCompletionCancellationView() {
                 );
 
     pending_gate->Signal();
-    (void)command_list->DrainOrdinaryCallbacksForRejection();
+    DiscardRecording(observers, sources);
     okay &= Expect(
         current_callbacks.load(std::memory_order_acquire) == 1 &&
             callback_observed_error.load(std::memory_order_acquire),
@@ -2302,35 +2281,38 @@ bool SubmitRecordingRefreshesAStaleCompletionCancellationView() {
     return okay;
 }
 
-bool MissingPrerequisitePreservesCallerOwnership() {
-    RHIExecutorWorkQueue queue{};
-    queue.Start();
-    ResolutionLog   log{};
-    auto            gate = RHIRecordingGate::Create(true);
-    RHIExecutorWork work{
-        .prerequisites = {gate, {}},
-        .callback      = [&log](ERHIExecutorWorkAction action) {
-            log.Push(1, action);
-        },
+bool InvalidSourcePreservesProducerOwnership() {
+    RHIExecutor::StartUp();
+    int callbacks = 0;
+    auto commands = Moer::MakeShared<CommandList>(EQueueType::Graphics);
+    commands->AddCallback([&] { ++callbacks; });
+    auto producer = RHIRecordingGate::Create();
+    Moer::Array<RHIRecordingSource> sources{
+        {.command_list = commands, .completion = producer},
+        {}
     };
-
-    bool rejected = false;
-    try {
-        queue.Enqueue(std::move(work));
-    } catch (const std::invalid_argument&) {
-        rejected = true;
+    bool okay = true;
+    {
+        RHIRecordingObserverRef observers;
+        bool rejected = false;
+        try {
+            ObserveRecording(observers, sources);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        okay = Expect(
+            rejected && sources.size() == 2 && sources.front().command_list == commands && callbacks == 0,
+            "invalid group consumed producer-owned commands"
+        );
+        if (okay) {
+            sources.pop_back();
+            ObserveRecording(observers, sources);
+            producer->Fail();
+            okay &= Expect(!SubmitRecorded(observers, sources), "failed producer was published");
+        }
     }
-    bool okay = Expect(rejected, "missing prerequisite was admitted") &&
-                Expect(work.prerequisites.size() == 2 && work.callback, "failed admission consumed caller-owned work") &&
-                Expect(log.Snapshot().empty(), "failed admission invoked a callback");
-    if (okay) {
-        work.prerequisites.pop_back();
-        queue.Enqueue(std::move(work));
-        okay &= Expect(log.WaitForSize(1), "corrected work could not be retried");
-    }
-    queue.ShutDown();
-    const auto entries = log.Snapshot();
-    return okay && Expect(entries.size() == 1 && entries[0].second == ERHIExecutorWorkAction::Execute, "corrected work was not executed exactly once");
+    RHIExecutor::ShutDown();
+    return okay && Expect(callbacks == 1, "corrected recording group was not cleaned up exactly once");
 }
 
 bool StoppedSyncReportsFailureAtEveryDepth() {
@@ -2412,49 +2394,6 @@ bool SyncRejectsEveryRHIOwnerRoleAtEveryDepth() {
     return okay;
 }
 
-bool PerSourceGatesPreserveFifo() {
-    RHIExecutorWorkQueue queue{};
-    queue.Start();
-
-    ResolutionLog log{};
-    auto first_gate  = RHIRecordingGate::Create();
-    auto second_gate = RHIRecordingGate::Create();
-
-    queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {first_gate, second_gate},
-        .callback      = [&log](ERHIExecutorWorkAction _action) {
-            log.Push(1, _action);
-        },
-    });
-    queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {},
-        .callback      = [&log](ERHIExecutorWorkAction _action) {
-            log.Push(2, _action);
-        },
-    });
-
-    second_gate->Signal();
-    std::this_thread::sleep_for(30ms);
-    if (!Expect(log.Snapshot().empty(), "a later ready gate overtook the FIFO head")) {
-        queue.ShutDown();
-        return false;
-    }
-
-    first_gate->Signal();
-    const bool completed = log.WaitForSize(2);
-    const auto entries   = log.Snapshot();
-    queue.ShutDown();
-
-    return Expect(completed, "completed gates did not release the queued work") &&
-           Expect(entries.size() == 2, "unexpected FIFO result count") &&
-           Expect(entries[0].first == 1 && entries[1].first == 2, "FIFO order changed") &&
-           Expect(
-               entries[0].second == ERHIExecutorWorkAction::Execute &&
-                   entries[1].second == ERHIExecutorWorkAction::Execute,
-               "completed work was not executed"
-           );
-}
-
 bool ReadyWorkUsesStableExecutorOwnerAndCannotBeOvertaken() {
     RHIExecutorWorkQueue queue{};
     queue.Start();
@@ -2470,19 +2409,16 @@ bool ReadyWorkUsesStableExecutorOwnerAndCannotBeOvertaken() {
     ERHIThreadRole first_role{ERHIThreadRole::Unknown};
     ERHIThreadRole second_role{ERHIThreadRole::Unknown};
 
-    queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {},
-        .callback      = [&](ERHIExecutorWorkAction _action) {
-            {
-                std::unique_lock lock(block_mutex);
-                first_owner = std::this_thread::get_id();
-                first_role  = GetCurrentRHIThreadRole();
-                first_entered = true;
-                block_cv.notify_all();
-                block_cv.wait(lock, [&] { return release_first; });
-            }
-            log.Push(1, _action);
-        },
+    queue.Enqueue([&](ERHIExecutorWorkAction _action) {
+        {
+            std::unique_lock lock(block_mutex);
+            first_owner = std::this_thread::get_id();
+            first_role  = GetCurrentRHIThreadRole();
+            first_entered = true;
+            block_cv.notify_all();
+            block_cv.wait(lock, [&] { return release_first; });
+        }
+        log.Push(1, _action);
     });
 
     {
@@ -2490,19 +2426,16 @@ bool ReadyWorkUsesStableExecutorOwnerAndCannotBeOvertaken() {
         if (!block_cv.wait_for(lock, 2s, [&] { return first_entered; })) {
             release_first = true;
             block_cv.notify_all();
+            lock.unlock();
             queue.ShutDown();
             return Expect(false, "ready work did not start on the Executor worker");
         }
     }
 
-    auto completed_gate = RHIRecordingGate::Create(true);
-    queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {completed_gate},
-        .callback      = [&log, &second_owner, &second_role](ERHIExecutorWorkAction _action) {
-            second_owner = std::this_thread::get_id();
-            second_role  = GetCurrentRHIThreadRole();
-            log.Push(2, _action);
-        },
+    queue.Enqueue([&log, &second_owner, &second_role](ERHIExecutorWorkAction _action) {
+        second_owner = std::this_thread::get_id();
+        second_role  = GetCurrentRHIThreadRole();
+        log.Push(2, _action);
     });
     std::this_thread::sleep_for(30ms);
     if (!Expect(log.Snapshot().empty(), "recording work overtook active ready work")) {
@@ -2539,61 +2472,6 @@ bool ReadyWorkUsesStableExecutorOwnerAndCannotBeOvertaken() {
            );
 }
 
-bool FailedGateRejectsOnlyItsGroupAndPreservesFifo() {
-    RHIExecutorWorkQueue queue{};
-    queue.Start();
-
-    ResolutionLog log{};
-    auto failed_gate = RHIRecordingGate::Create();
-    auto later_gate  = RHIRecordingGate::Create();
-    queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {failed_gate, later_gate},
-        .callback      = [&log](ERHIExecutorWorkAction _action) {
-            log.Push(1, _action);
-        },
-    });
-    queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {},
-        .callback      = [&log](ERHIExecutorWorkAction _action) {
-            log.Push(2, _action);
-        },
-    });
-
-    failed_gate->Fail();
-    std::this_thread::sleep_for(30ms);
-    if (!Expect(
-            log.Snapshot().empty(),
-            "a failed group resolved before every producer gate became terminal"
-        )) {
-        later_gate->Signal();
-        queue.ShutDown();
-        return false;
-    }
-
-    later_gate->Signal();
-    const bool completed = log.WaitForSize(2);
-    const auto entries   = log.Snapshot();
-
-    bool okay = Expect(completed, "failed gate did not resolve the FIFO") &&
-                Expect(entries.size() == 2, "unexpected failed-gate result count") &&
-                Expect(entries[0].first == 1 && entries[1].first == 2, "failed group reordered FIFO") &&
-                Expect(
-                    entries[0].second == ERHIExecutorWorkAction::Reject,
-                    "failed recording group was executed"
-                ) &&
-                Expect(
-                    entries[1].second == ERHIExecutorWorkAction::Execute,
-                    "ready work after failed group was rejected"
-                ) &&
-                Expect(
-                    failed_gate->Status() == ERHIRecordingStatus::Failed,
-                    "failed gate lost its terminal status"
-                ) &&
-                Expect(!failed_gate->Signal(), "failed gate changed terminal status");
-    queue.ShutDown();
-    return okay;
-}
-
 bool FailedRecordingDrainsCleanupExactlyOnce() {
     RHIExecutor::StartUp();
 
@@ -2606,24 +2484,27 @@ bool FailedRecordingDrainsCleanupExactlyOnce() {
     first_list->AddSuccessCallback([&success_callbacks] { success_callbacks.fetch_add(1); });
     second_list->AddSuccessCallback([&success_callbacks] { success_callbacks.fetch_add(1); });
     // A producer exception may bypass a manual PopScope. The rejection path
-    // must drain cleanup without calling Submit(), whose Debug contract
+    // must drain cleanup without calling FinishRecording(), whose Debug contract
     // intentionally rejects an unmatched scope.
     first_list->PushScope("Unclosed failed producer scope");
 
     auto failed_gate = RHIRecordingGate::Create();
     auto later_gate  = RHIRecordingGate::Create();
-    Moer::Array<RHIRecordingSource> sources{};
-    sources.emplace_back(RHIRecordingSource{
-        .command_list = first_list,
-        .completion   = failed_gate,
-    });
-    sources.emplace_back(RHIRecordingSource{
-        .command_list = second_list,
-        .completion   = later_gate,
-    });
-    RHIExecutor::Get().SubmitRecording(std::move(sources), ERHIExecSubmitFlags::None);
-
+    Moer::Array<RHIRecordingSource> sources{
+        {.command_list = first_list, .completion = failed_gate},
+        {.command_list = second_list, .completion = later_gate},
+    };
+    RHIRecordingObserverRef observers;
+    auto ranges = std::span(sources);
+    ObserveRecording(observers, ranges.first(1));
+    ObserveRecording(observers, ranges.last(1));
     failed_gate->Fail();
+    bool premature_publish_rejected = false;
+    try {
+        (void)SubmitRecorded(observers, sources);
+    } catch (const std::logic_error&) {
+        premature_publish_rejected = true;
+    }
     std::atomic<bool> sync_returned{false};
     std::jthread sync_thread([&] {
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
@@ -2639,7 +2520,9 @@ bool FailedRecordingDrainsCleanupExactlyOnce() {
                     "recording callbacks ran while a producer could still mutate its CommandList"
                 );
 
+    okay &= Expect(premature_publish_rejected, "publication was allowed before the second dispatch joined");
     later_gate->Signal();
+    okay &= Expect(!SubmitRecorded(observers, sources), "failed group published a partial batch");
     sync_thread.join();
     okay &= Expect(
         ordinary_callbacks.load() == 2,
@@ -2649,14 +2532,13 @@ bool FailedRecordingDrainsCleanupExactlyOnce() {
         success_callbacks.load() == 0,
         "failed recording group ran a success-only callback"
     );
-    CmdSubmit drained_first  = first_list->Submit();
-    CmdSubmit drained_second = second_list->Submit();
+    CmdSubmit drained_first  = first_list->FinishRecording();
+    CmdSubmit drained_second = second_list->FinishRecording();
     okay &= Expect(
         drained_first.cmds.empty() && drained_first.callbacks.empty() &&
-            drained_first.success_callbacks.empty() && drained_first.segments.empty() &&
-            drained_second.cmds.empty() && drained_second.callbacks.empty() &&
-            drained_second.success_callbacks.empty() && drained_second.segments.empty(),
-        "rejection drain left a partial command, callback, scope, or submit segment behind"
+            drained_first.success_callbacks.empty() && drained_second.cmds.empty() && drained_second.callbacks.empty() &&
+            drained_second.success_callbacks.empty(),
+        "rejection drain left a partial command, callback, or scope behind"
     );
 
     // A second ordering boundary and shutdown must not replay drained cleanup.
@@ -2690,10 +2572,8 @@ bool FailedCommitRejectsCompletedSources() {
         .completion   = producer_complete,
         .commit       = graph_commit,
     });
-    RHIExecutor::Get().SubmitRecording(
-        std::move(sources),
-        ERHIExecSubmitFlags::None
-    );
+    RHIRecordingObserverRef observers;
+    ObserveRecording(observers, sources);
 
     std::atomic<bool> sync_returned{false};
     std::jthread sync_thread([&] {
@@ -2712,6 +2592,7 @@ bool FailedCommitRejectsCompletedSources() {
                 );
 
     graph_commit->Fail();
+    okay &= Expect(!SubmitRecorded(observers, sources), "failed graph commit published a batch");
     sync_thread.join();
     okay &= Expect(
         ordinary_callbacks.load() == 1,
@@ -2722,10 +2603,10 @@ bool FailedCommitRejectsCompletedSources() {
         "failed graph commit ran a success-only callback"
     );
 
-    CmdSubmit drained = command_list->Submit();
+    CmdSubmit drained = command_list->FinishRecording();
     okay &= Expect(
         drained.cmds.empty() && drained.callbacks.empty() &&
-            drained.success_callbacks.empty() && drained.segments.empty(),
+            drained.success_callbacks.empty(),
         "failed graph commit left a submittable source behind"
     );
     RHIExecutor::ShutDown();
@@ -2787,10 +2668,8 @@ bool ShutdownPreservesACompletedSourceUntilCommitHandoff() {
             },
         },
     });
-    RHIExecutor::Get().SubmitRecording(
-        std::move(sources),
-        ERHIExecSubmitFlags::None
-    );
+    RHIRecordingObserverRef observers;
+    ObserveRecording(observers, sources);
     RHIExecutor::ShutDown();
 
     bool okay =
@@ -2820,13 +2699,7 @@ bool ShutdownPreservesACompletedSourceUntilCommitHandoff() {
         );
 
     graph_commit->Fail();
-    Moer::Array<std::function<void()>> cleanup =
-        command_list->DrainOrdinaryCallbacksForRejection();
-    for (std::function<void()>& callback : cleanup) {
-        if (callback) {
-            callback();
-        }
-    }
+    DiscardRecording(observers, sources);
     okay &= Expect(
         list_signal.IsRejected(37) &&
             completion_callbacks.load(
@@ -2893,7 +2766,7 @@ bool MetadataFailureRejectsEveryProducerSignal() {
             );
             try {
                 metadata_reentrant_submit.emplace(
-                    transferred_source->Submit()
+                    transferred_source->FinishRecording()
                 );
             } catch (...) {
                 metadata_reentrant_submit_threw.store(
@@ -2946,10 +2819,9 @@ bool MetadataFailureRejectsEveryProducerSignal() {
             },
         },
     });
-    RHIExecutor::Get().SubmitRecording(
-        std::move(sources),
-        ERHIExecSubmitFlags::None
-    );
+    RHIRecordingObserverRef observers;
+    ObserveRecording(observers, sources);
+    if (SubmitRecorded(observers, sources)) { return false; }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     RHIExecutor::ShutDown();
 
@@ -3006,11 +2878,10 @@ bool MetadataFailureRejectsEveryProducerSignal() {
             },
         },
     });
-    RHIExecutor::Get().SubmitRecording(
-        std::move(failed_sources),
-        ERHIExecSubmitFlags::None
-    );
+    RHIRecordingObserverRef failed_observers;
+    ObserveRecording(failed_observers, failed_sources);
     failed_gate->Fail();
+    okay &= Expect(!SubmitRecorded(failed_observers, failed_sources), "a failed graph became executable");
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     RHIExecutor::ShutDown();
     okay &= Expect(
@@ -3035,15 +2906,16 @@ bool MetadataFailureRejectsEveryProducerSignal() {
             },
         },
     });
-    RHIExecutor::Get().SubmitRecording(
-        std::move(cancelled_sources),
-        ERHIExecSubmitFlags::None
-    );
+    RHIRecordingObserverRef cancelled_observers;
+    ObserveRecording(cancelled_observers, cancelled_sources);
     RHIExecutor::ShutDown();
     okay &= Expect(
         cancelled_probe->RejectedValue() == 0,
         "shutdown cancellation touched metadata owned by an opaque producer"
     );
+    DiscardRecording(cancelled_observers, cancelled_sources);
+    okay &= Expect(cancelled_probe->RejectedValue() == 13,
+                   "the graph owner did not reject its deferred metadata on abandonment");
     return okay;
 }
 
@@ -3086,7 +2958,35 @@ bool BlockingWaitReportsTerminalStatus() {
     return okay;
 }
 
-bool ShutdownDrainsTerminalSourceBehindPendingHead() {
+// Force the worker to stage a sealed graph before shutdown starts. This test
+// process has no RenderDevice, so publication must follow the rejection path.
+bool SealedGraphWithoutDeviceRejectsOnSync() {
+    RHIExecutor::StartUp();
+    std::atomic<int> cleanup{0};
+    std::atomic<int> success{0};
+    RecordingFenceProbe signal{};
+    auto commands = Moer::MakeShared<CommandList>(EQueueType::Graphics);
+    commands->AddCallback([&] { ++cleanup; });
+    commands->AddSuccessCallback([&] { ++success; });
+    commands->Signal(&signal, 1);
+    Moer::Array<RHIRecordingSource> sources{
+        {.command_list = commands, .completion = RHIRecordingGate::Create(true)}
+    };
+    RHIRecordingObserverRef observers;
+    ObserveRecording(observers, sources);
+    const bool published = SubmitRecorded(observers, sources);
+    bool rejected = false;
+    try {
+        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    RHIExecutor::ShutDown();
+    return Expect(published && rejected, "a sealed graph needs an initialized device at publication") &&
+           Expect(signal.IsRejected(1) && cleanup == 1 && success == 0, "backend creation failure lost cleanup");
+}
+
+bool ShutdownCancelsOpenGraphAndDrainsPublishedWork() {
     RHIExecutor::StartUp();
 
     std::atomic<int> ordinary_callbacks{0};
@@ -3106,23 +3006,17 @@ bool ShutdownDrainsTerminalSourceBehindPendingHead() {
 
     auto pending_gate  = RHIRecordingGate::Create();
     auto terminal_gate = RHIRecordingGate::Create(true);
-    RHIExecutor::Get().SubmitRecording(
-        pending_list,
-        pending_gate,
-        ERHIExecSubmitFlags::None
-    );
-    RHIExecutor::Get().SubmitRecording(
-        terminal_list,
-        terminal_gate,
-        ERHIExecSubmitFlags::None
-    );
+    Moer::Array<RHIRecordingSource> pending{{.command_list = pending_list, .completion = pending_gate}};
+    Moer::Array<RHIRecordingSource> terminal{{.command_list = terminal_list, .completion = terminal_gate}};
+    RHIRecordingObserverRef pending_observers, terminal_observers;
+    ObserveRecording(pending_observers, pending);
+    ObserveRecording(terminal_observers, terminal);
+    if (!SubmitRecorded(terminal_observers, terminal)) { return false; }
 
-    // The pending head keeps the already-complete second source in the handoff
-    // FIFO. Shutdown must remain bounded, leave the first source opaque, and
-    // drain only the terminal source's ordinary cleanup exactly once.
+    // Shutdown cancels host waits for the pending graph and drains the sealed batch behind it.
     RHIExecutor::ShutDown();
 
-    CmdSubmit drained_terminal = terminal_list->Submit();
+    CmdSubmit drained_terminal = terminal_list->FinishRecording();
     const bool okay =
         Expect(
             ordinary_callbacks.load() == 1,
@@ -3130,12 +3024,11 @@ bool ShutdownDrainsTerminalSourceBehindPendingHead() {
         ) &&
         Expect(
             success_callbacks.load() == 0,
-            "shutdown ran a success-only callback for an unpublished recording"
+            "shutdown ran a success-only callback for a rejected recording"
         ) &&
         Expect(
             drained_terminal.cmds.empty() && drained_terminal.callbacks.empty() &&
-                drained_terminal.success_callbacks.empty() &&
-                drained_terminal.segments.empty(),
+                drained_terminal.success_callbacks.empty(),
             "shutdown left a terminal cancelled recording source undrained"
         ) &&
         Expect(
@@ -3149,10 +3042,11 @@ bool ShutdownDrainsTerminalSourceBehindPendingHead() {
         );
 
     pending_gate->Signal();
+    DiscardRecording(pending_observers, pending);
     return okay;
 }
 
-bool ShutdownUsesOneTerminalSnapshotForSignalAndQueryNotification() {
+bool ShutdownDefersAllGraphSignalsUntilProducerCleanup() {
     RHIExecutor::StartUp();
 
     auto promoted_gate =
@@ -3191,10 +3085,8 @@ bool ShutdownUsesOneTerminalSnapshotForSignalAndQueryNotification() {
         success_callbacks.fetch_add(1, std::memory_order_release);
     });
 
-    // The first source is Pending when cancellation classification starts.
-    // Rejecting the later terminal source promotes it synchronously after that
-    // first observation but before Query notification. A second status read
-    // would release the promoted callback without rejecting its signal.
+    // Reentrant signal rejection can still change a local producer gate.
+    // It must never notify a query before all sibling signals are rejected.
     RecordingFenceProbe promotion_trigger(
         {},
         [promoted_gate] {
@@ -3214,13 +3106,14 @@ bool ShutdownUsesOneTerminalSnapshotForSignalAndQueryNotification() {
         .command_list = terminal_list,
         .completion   = RHIRecordingGate::Create(true),
     });
-    RHIExecutor::Get().SubmitRecording(
-        std::move(sources),
-        ERHIExecSubmitFlags::None
-    );
+    RHIRecordingObserverRef observers;
+    ObserveRecording(observers, sources);
     RHIExecutor::ShutDown();
-
-    CmdSubmit drained_promoted = promoted_list->Submit();
+    if (!Expect(query_callbacks.load() == 0 && ordinary_callbacks.load() == 0 &&
+                !promoted_signal.IsRejected(31) && !promotion_trigger.IsRejected(32),
+                "shutdown drained part of a producer-owned graph")) { return false; }
+    DiscardRecording(observers, sources);
+    CmdSubmit drained_promoted = promoted_list->FinishRecording();
     const std::optional<QueryResult> result =
         promoted_future.TryGet();
     return Expect(
@@ -3257,56 +3150,95 @@ bool ShutdownUsesOneTerminalSnapshotForSignalAndQueryNotification() {
                drained_promoted.cmds.empty() &&
                    drained_promoted.callbacks.empty() &&
                    drained_promoted.success_callbacks.empty() &&
-                   drained_promoted.query_tokens.empty() &&
-                   drained_promoted.segments.empty(),
+                   drained_promoted.query_tokens.empty(),
                "newly-terminal source was not destructively drained"
            );
 }
 
-bool ShutdownCancelsAnUnsignalledGate() {
-    RHIExecutorWorkQueue queue{};
+bool SyncJoinsItsProducerSnapshotOutsideTheFifo() {
+    RHIExecutorWorkQueue queue;
     queue.Start();
-
-    ResolutionLog log{};
-    auto never_signalled = RHIRecordingGate::Create();
-    queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {never_signalled},
-        .callback      = [&log](ERHIExecutorWorkAction _action) {
-            log.Push(1, _action);
+    ResolutionLog log;
+    std::binary_semaphore waiting{0};
+    std::binary_semaphore release{0};
+    std::atomic<int> cancellations{0};
+    std::atomic<int> later_waits{0};
+    auto first = std::make_shared<RHISubmissionProducer>(
+        [&] {
+            waiting.release();
+            (void)release.try_acquire_for(5s);
         },
+        [&] { ++cancellations; }
+    );
+    queue.TrackProducer(first);
+    std::jthread caller([&] {
+        queue.EnqueueSync([&](ERHIExecutorWorkAction action) { log.Push(3, action); });
     });
-    queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {},
-        .callback      = [&log](ERHIExecutorWorkAction _action) {
-            log.Push(2, _action);
-        },
-    });
-
-    const auto begin = std::chrono::steady_clock::now();
+    bool okay = Expect(waiting.try_acquire_for(2s), "Sync did not observe its producer");
+    auto later = std::make_shared<RHISubmissionProducer>(
+        [&] { ++later_waits; },
+        [&] { ++cancellations; }
+    );
+    queue.TrackProducer(later);
+    queue.Enqueue([&](ERHIExecutorWorkAction action) { log.Push(1, action); });
+    okay &= Expect(log.WaitForSize(1), "a waiting Sync stalled unrelated ready work");
+    queue.Enqueue([&](ERHIExecutorWorkAction action) { log.Push(2, action); });
+    release.release();
+    caller.join();
+    first.reset();
     queue.ShutDown();
-    const auto elapsed = std::chrono::steady_clock::now() - begin;
-    const auto entries = log.Snapshot();
+    using Action = ERHIExecutorWorkAction;
+    const std::vector<std::pair<int, Action>> expected{
+        {1, Action::Execute}, {2, Action::Execute}, {3, Action::Execute}
+    };
+    okay &= Expect(log.Snapshot() == expected, "Sync overtook its producer publication");
+    okay &= Expect(later_waits == 0, "Sync joined a producer registered after its snapshot");
+    okay &= Expect(cancellations == 1, "shutdown failed to cancel just the remaining producer");
+    return okay;
+}
 
-    bool okay = Expect(elapsed < 1s, "shutdown waited for an unsignalled gate") &&
-                Expect(entries.size() == 2, "shutdown did not resolve every FIFO entry") &&
-                Expect(entries[0].first == 1 && entries[1].first == 2, "reject order changed") &&
-                Expect(
-                    entries[0].second == ERHIExecutorWorkAction::Cancel &&
-                        entries[1].second == ERHIExecutorWorkAction::Cancel,
-                    "shutdown executed cancelled work"
-                );
-
-    std::atomic<int> stopped_result{-1};
-    queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {},
-        .callback      = [&stopped_result](ERHIExecutorWorkAction _action) {
-            stopped_result.store(
-                _action == ERHIExecutorWorkAction::Cancel ? 1 : 0,
-                std::memory_order_release
-            );
+bool WaitingSyncCannotEnterARestartedQueue() {
+    RHIExecutorWorkQueue queue;
+    queue.Start();
+    std::binary_semaphore waiting{0}, resume{0};
+    std::atomic<bool> cancelled{false};
+    auto producer = std::make_shared<RHISubmissionProducer>(
+        [&] {
+            waiting.release();
+            (void)resume.try_acquire_for(5s);
         },
+        [&] { cancelled = true; }
+    );
+    queue.TrackProducer(producer);
+    ResolutionLog log;
+    std::jthread caller([&] {
+        queue.EnqueueSync([&](ERHIExecutorWorkAction action) { log.Push(1, action); });
     });
-    okay &= Expect(
+    bool okay = Expect(waiting.try_acquire_for(2s), "old Sync did not reach the producer");
+    queue.ShutDown();
+    queue.Start();
+    resume.release();
+    caller.join();
+    queue.EnqueueSync([&](ERHIExecutorWorkAction action) { log.Push(2, action); });
+    queue.ShutDown();
+    using Action = ERHIExecutorWorkAction;
+    const std::vector<std::pair<int, Action>> expected{{1, Action::Cancel}, {2, Action::Execute}};
+    okay &= Expect(cancelled && log.Snapshot() == expected, "Sync crossed a queue lifetime");
+    return okay;
+}
+
+bool StoppedQueueCancelsNewWorkAndRestarts() {
+    RHIExecutorWorkQueue queue;
+    queue.Start();
+    queue.ShutDown();
+    std::atomic<int> stopped_result{-1};
+    queue.Enqueue([&stopped_result](ERHIExecutorWorkAction _action) {
+        stopped_result.store(
+            _action == ERHIExecutorWorkAction::Cancel ? 1 : 0,
+            std::memory_order_release
+        );
+    });
+    bool okay = Expect(
         stopped_result.load(std::memory_order_acquire) == 1,
         "post-shutdown work was not rejected synchronously"
     );
@@ -3314,11 +3246,8 @@ bool ShutdownCancelsAnUnsignalledGate() {
     // The queue is restartable across device lifetimes.
     queue.Start();
     ResolutionLog restarted{};
-    queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {RHIRecordingGate::Create(true)},
-        .callback      = [&restarted](ERHIExecutorWorkAction _action) {
-            restarted.Push(3, _action);
-        },
+    queue.Enqueue([&restarted](ERHIExecutorWorkAction _action) {
+        restarted.Push(3, _action);
     });
     okay &= Expect(restarted.WaitForSize(1), "restarted queue did not execute work");
     const auto restarted_entries = restarted.Snapshot();
@@ -3341,30 +3270,27 @@ bool ShutdownDrainsAcceptedReadyWork() {
     bool                 first_entered{false};
     bool                 release_first{false};
 
-    queue.Enqueue(RHIExecutorWork{
-        .callback = [&](ERHIExecutorWorkAction _action) {
-            {
-                std::unique_lock lock(mutex);
-                first_entered = true;
-                cv.notify_all();
-                cv.wait(lock, [&] { return release_first; });
-            }
-            log.Push(1, _action);
-        },
+    queue.Enqueue([&](ERHIExecutorWorkAction _action) {
+        {
+            std::unique_lock lock(mutex);
+            first_entered = true;
+            cv.notify_all();
+            cv.wait(lock, [&] { return release_first; });
+        }
+        log.Push(1, _action);
     });
     {
         std::unique_lock lock(mutex);
         if (!cv.wait_for(lock, 2s, [&] { return first_entered; })) {
             release_first = true;
             cv.notify_all();
+            lock.unlock();
             queue.ShutDown();
             return Expect(false, "ready shutdown head did not enter the Executor");
         }
     }
-    queue.Enqueue(RHIExecutorWork{
-        .callback = [&log](ERHIExecutorWorkAction _action) {
-            log.Push(2, _action);
-        },
+    queue.Enqueue([&log](ERHIExecutorWorkAction _action) {
+        log.Push(2, _action);
     });
 
     std::jthread shutdown_thread([&] { queue.ShutDown(); });
@@ -3410,9 +3336,7 @@ bool CompletedWorkEmitsCpuProfiles() {
     if (okay) {
         RHIExecutorWorkQueue queue;
         queue.Start();
-        queue.Enqueue(RHIExecutorWork{
-            .callback = [](ERHIExecutorWorkAction) {},
-        });
+        queue.Enqueue([](ERHIExecutorWorkAction) {});
         // Join the owner so its local scopes have ended before capture is disabled.
         queue.ShutDown();
     }
@@ -3459,23 +3383,24 @@ int main() {
         !DirectMaterializationOverrideRemovalWaitsForReaders() ||
         !RecordingPreflightFailureTerminalizesEveryQueryGeneration() ||
         !RecordingPreflightFailureTerminalizesEveryCompletionGeneration() ||
-        !SubmitRecordingRefreshesAStaleQueryCancellationView() ||
-        !SubmitRecordingRefreshesAStaleCompletionCancellationView() ||
-        !MissingPrerequisitePreservesCallerOwnership() ||
+        !RegistrationObservesOnlyTheCurrentQueryGeneration() ||
+        !RegistrationObservesOnlyTheCurrentCompletionGeneration() ||
+        !InvalidSourcePreservesProducerOwnership() ||
         !StoppedSyncReportsFailureAtEveryDepth() ||
         !RunningEmptySyncCompletesAtEveryDepth() ||
         !SyncRejectsEveryRHIOwnerRoleAtEveryDepth() ||
-        !PerSourceGatesPreserveFifo() ||
         !ReadyWorkUsesStableExecutorOwnerAndCannotBeOvertaken() ||
-        !FailedGateRejectsOnlyItsGroupAndPreservesFifo() ||
         !FailedRecordingDrainsCleanupExactlyOnce() ||
         !FailedCommitRejectsCompletedSources() ||
         !ShutdownPreservesACompletedSourceUntilCommitHandoff() ||
         !MetadataFailureRejectsEveryProducerSignal() ||
         !BlockingWaitReportsTerminalStatus() ||
-        !ShutdownDrainsTerminalSourceBehindPendingHead() ||
-        !ShutdownUsesOneTerminalSnapshotForSignalAndQueryNotification() ||
-        !ShutdownCancelsAnUnsignalledGate() ||
+        !SealedGraphWithoutDeviceRejectsOnSync() ||
+        !ShutdownCancelsOpenGraphAndDrainsPublishedWork() ||
+        !ShutdownDefersAllGraphSignalsUntilProducerCleanup() ||
+        !SyncJoinsItsProducerSnapshotOutsideTheFifo() ||
+        !WaitingSyncCannotEnterARestartedQueue() ||
+        !StoppedQueueCancelsNewWorkAndRestarts() ||
         !ShutdownDrainsAcceptedReadyWork() ||
         !CompletedWorkEmitsCpuProfiles()) {
         return EXIT_FAILURE;

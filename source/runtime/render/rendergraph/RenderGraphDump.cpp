@@ -62,7 +62,7 @@ const char* ToString(RenderGraph::EdgeReasonKind kind) {
 
 const char* ToString(RenderGraph::QueueRole queue) {
     switch (queue) {
-        case RenderGraph::QueueRole::None:
+        case RenderGraph::QueueRole::Ignore:
             return "none";
         case RenderGraph::QueueRole::Graphics:
             return "graphics";
@@ -84,6 +84,8 @@ const char* ToString(RenderGraph::GpuWorkType work) {
             return "compute";
         case RenderGraph::GpuWorkType::RayTracing:
             return "raytracing";
+        case RenderGraph::GpuWorkType::External:
+            return "external";
         case RenderGraph::GpuWorkType::Transfer:
             return "transfer";
     }
@@ -120,6 +122,8 @@ const char* ToString(RenderGraph::TextureAccessType state) {
             return "transfer-dst";
         case RenderGraph::TextureAccessType::Sampled:
             return "sampled";
+        case RenderGraph::TextureAccessType::External:
+            return "external";
         case RenderGraph::TextureAccessType::Storage:
             return "storage";
         case RenderGraph::TextureAccessType::ColorAttachment:
@@ -475,7 +479,7 @@ std::string RenderGraph::Dump() const {
 
     stream << "queue_batches:\n";
     for (const auto& batch : compiled_plan.queue_batches) {
-        stream << "  [" << batch.id << "] " << ToString(batch.queue.role) << " native="
+        stream << "  [" << batch.id << "] " << ToString(batch.queue.queue) << " native="
                << batch.queue.native_queue_id << " family=" << batch.queue.family_id
                << " available=" << (batch.queue.available ? "true" : "false")
                << " passes=[";
@@ -522,7 +526,7 @@ std::string RenderGraph::Dump() const {
     stream << "frontend_record_units:\n";
     for (const auto& unit : compiled_plan.frontend_record_units) {
         stream << "  [" << unit.source_index << "] queue="
-               << ToString(unit.target_queue.role) << "/native"
+               << ToString(unit.target_queue.queue) << "/native"
                << unit.target_queue.native_queue_id << "/family"
                << unit.target_queue.family_id << " record="
                << ToString(unit.record_policy) << " native="

@@ -34,21 +34,8 @@ template<typename BoundaryState>
 RenderGraph::RenderGraph(std::string_view graph_name) :
     RenderGraph(graph_name, QueueTopology::SingleQueue()) {}
 
-RenderGraph::QueueTopology RenderGraph::QueueTopology::FromRHI() {
-    const RHIQueueTopology topology = RenderDevice::Get().GetQueueTopology();
-    auto convert = [](QueueRole role, const RHIQueueBinding& binding) {
-        return QueueBinding{
-            .role            = role,
-            .native_queue_id = binding.native_queue_id,
-            .family_id       = binding.family_id,
-            .available       = binding.available,
-        };
-    };
-    return QueueTopology{
-        .graphics = convert(QueueRole::Graphics, topology.graphics),
-        .compute  = convert(QueueRole::Compute, topology.compute),
-        .copy     = convert(QueueRole::Copy, topology.copy),
-    };
+RenderGraph::QueueTopology RenderGraph::DeviceQueueTopology() {
+    return RenderDevice::Get().GetQueueTopology();
 }
 
 RenderGraph::RenderGraph(std::string_view graph_name, QueueTopology topology) :
@@ -599,6 +586,17 @@ void RenderGraph::Export(
         return;
     }
     AddStateDeclaration(resource.Untyped(), range, ToResourceState(final_state), owner_queue, next_access, false);
+}
+
+RenderGraph::PassHandle RenderGraph::AddExternalPass(
+    std::string_view name, const SetupCallback& setup, ExternalPass external
+) {
+    const auto handle = AddRecordPass(name, [&](PassBuilder& builder) {
+        if (setup) setup(builder);
+        builder.ExecuteOn(QueueRole::Graphics, GpuWorkType::External).SideEffect().TranslateSerialControl();
+    }, [](CommandList&) {}, PassRecordPolicy::Serial);
+    if (IsValidPass(handle)) passes[handle.pass_id].external = std::make_shared<ExternalPass>(std::move(external));
+    return handle;
 }
 
 RenderGraph::PassHandle RenderGraph::AddRecordPass(

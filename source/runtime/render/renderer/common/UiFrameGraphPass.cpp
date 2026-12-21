@@ -530,13 +530,12 @@ bool UiFrameGraphPass::ProcessCompiled(
     CommandList& commands, UiCombinePass& combine_pass, const PreparedFrameRef& frame,
     const TextureRef& scene_color, const TextureRef& main_output
 ) {
-    RenderGraph graph("UI.Frame", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("UI.Frame", RenderGraph::DeviceQueueTopology());
     const auto color = ImportUiGraphTexture(graph, "SceneColor", scene_color);
     graph.SetInitialState(color, RenderGraph::TextureAccessType::Sampled, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
     graph.Export(color, RenderGraph::TextureAccessType::Sampled, RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
     const auto ready = graph.ImportToken("SceneReady", scene_color.Get());
     GraphPasses passes;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     if (!AddPasses(graph, combine_pass, frame, color, scene_color, main_output, ready, passes) ||
         !graph.Compile() || !graph.RecordAndMergeFrontendCommands(commands, false)) {
         frame->Abandon();
@@ -552,7 +551,7 @@ void UiFrameGraphPass::RecordCompiledDraw(
     const TextureRef&             main_output,
     EUiDrawExecutionThread        execution_thread
 ) {
-    RenderGraph       graph("UI.FrameTail", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph       graph("UI.FrameTail", RenderGraph::DeviceQueueTopology());
     Array<TextureRef> targets;
     if (!CollectValidatedPresentationTargets(composition, draw_frame, main_output, targets)) {
         throw std::runtime_error("invalid UI presentation targets");

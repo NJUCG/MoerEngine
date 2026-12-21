@@ -127,17 +127,16 @@ void CheckIndexedTlasReadback() {
     const auto write = BarrierState::Buffer(Stage::PS_COMPUTE_SHADER, Access::SHADER_WRITE);
     const auto read = BarrierState::Buffer(Stage::PS_TRANSFER, Access::TRANSFER_READ);
     const auto submit = [](CommandList& list) {
-        list.FinishTranslationRange(CommandList::CreateTranslationBatch().get());
-        auto packet = list.Submit();
-        if (packet.translation_ranges.size() != 1 || !packet.translation_ranges.front().recording)
+        list.RecordNativeCommands(CommandList::CreateTranslationWorker().get());
+        auto packet = list.FinishRecording();
+        if (packet.recordings.size() != 1 || !packet.recordings.front() || !packet.cmds.empty())
             throw std::runtime_error("BLAS/TLAS range did not translate on its producer");
-        RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(packet), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     };
     const std::array<float3, 3> points{float3{-1, -1, 1}, float3{1, -1, 1}, float3{0, 1, 1}};
     const std::array<uint32, 3> faces{0, 1, 2};
     CommandList build;
-    build.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     build.CopyFrom(Bytes(points), vertices->GetView());
     build.CopyFrom(Bytes(faces), indices->GetView());
     build.Barriers({BarrierCreateInfo::Transition(vertices->GetView(), upload, input),
@@ -154,7 +153,6 @@ void CheckIndexedTlasReadback() {
     GpuScopeStream stream(GpuScopeStreamConfig{});
     auto frame = stream.BeginFrame(1);
     CommandList update;
-    update.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     update.SetGpuScopeRecorder(frame.CreateRecorder(device.GetQueueTopology().graphics, 0));
     update.UpdateRaytracingScene(scene);
     update.Barriers({BarrierCreateInfo::Transition(scene->GetTlas()->GetUnderlyingBuffer()->GetView(), built, trace)});
@@ -317,7 +315,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         BarrierCreateInfo::Transition(texture->GetView(), texture_write, sampled, ETextureAspectFlags::COLOR),
         BarrierCreateInfo::Transition(depth->GetView(), texture_write, sampled, ETextureAspectFlags::DEPTH_SLICE)});
     upload.UpdateBindlessArray(table);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(upload.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
 
     if (test_reservation_pressure && native_bindless->GetDescriptorMode() == VulkanDescriptorMode::Heap &&
@@ -342,9 +340,9 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
         rejected.EndResourceAccesses();
         rejected.AddCallback([&] { ++completed; });
         rejected.AddSuccessCallback([&] { ++succeeded; });
-        auto submit = rejected.Submit();
+        auto submit = rejected.FinishRecording();
         submit.Signal(done.Get(), 1);
-        RHIExecutor::Get().Submit(EQueueType::Graphics, std::move(submit), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(std::move(submit), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         auto* native_done = ResourceCast(done.Get());
         if (!native_done->IsRejected(1) || native_done->IsFailed() ||
@@ -403,8 +401,7 @@ void RunDescriptorReadback(bool test_reservation_pressure) {
             std::span<Moer::byte>(reinterpret_cast<Moer::byte*>(readback.data()), sizeof(readback))
         );
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics,
-            commands.Submit(),
+            commands.FinishRecording(),
             batch % 4 == 3 ? ERHIExecSubmitFlags::FlushGPU : ERHIExecSubmitFlags::None
         );
         if (batch % 4 == 3)

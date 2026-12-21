@@ -50,7 +50,7 @@ void RecordGpuStep(
     CommandList& commands, std::string_view name, RenderGraph::GpuWorkType work,
     Declare&& declare, Record&& record
 ) {
-    RenderGraph graph(name, RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph(name, RenderGraph::DeviceQueueTopology());
     graph.AddRecordPass(
         name,
         [&](RenderGraph::PassBuilder& builder) {
@@ -99,7 +99,7 @@ void RecordNewTextureClear(CommandList& commands, TextureRef texture, float4 col
         [texture](RenderGraph& graph, RenderGraph::PassBuilder& builder) {
             const auto image = graph.ImportTexture("Image", texture, Raster::DescribeShadowTexture(texture));
             graph.SetInitialState(image, RenderGraph::TextureBoundary::Undefined,
-                RenderGraph::QueueRole::None, RenderGraph::AccessMode::None);
+                RenderGraph::QueueRole::Ignore, RenderGraph::AccessMode::None);
             graph.Export(image, RenderGraph::TextureAccessType::Sampled,
                 RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
             builder.Write(image, RenderGraph::TextureAccessType::TransferDestination);
@@ -127,7 +127,7 @@ void RecordShadowGraph(
     CommandList& commands, Raster::GaussianShadowPass& pass,
     Raster::GaussianShadowPass::RecordParameters parameters
 ) {
-    RenderGraph graph("Test.GaussianShadow", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("Test.GaussianShadow", RenderGraph::DeviceQueueTopology());
     pass.AddToGraph(graph, std::make_shared<const Raster::GaussianShadowPass::RecordParameters>(
         std::move(parameters)));
     RecordGraphicsUploadGraph(graph, commands);
@@ -137,7 +137,7 @@ TextureRef RecordShadowDebugGraph(
     CommandList& commands, Raster::GaussianShadowPass& pass,
     const Raster::GaussianShadowPass::RecordParameters& parameters
 ) {
-    RenderGraph graph("Test.GaussianShadowDebug", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("Test.GaussianShadowDebug", RenderGraph::DeviceQueueTopology());
     auto output = pass.AddDepthDebugToGraph(graph, parameters);
     RecordGraphicsUploadGraph(graph, commands);
     return output;
@@ -200,7 +200,7 @@ void Run(
     auto       display_future = RecordReadback(commands, display->GetView(), "Gaussian display RGB");
     auto       color_future   = RecordReadback(commands, pass.GetColor()->GetView(), "Gaussian test RGB");
     auto transmittance_future = RecordReadback(commands, pass.GetTransmittance()->GetView(), "Gaussian test T");
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     const auto color         = color_future.Get().CopyAs<float>();
     const auto transmittance = transmittance_future.Get().CopyAs<float>();
@@ -234,7 +234,7 @@ void Run(
             export_commands, display->GetView(), pass.GetStatusBuffer(), uint2(width, height), path, 1
         );
         RHIExecutor::Get().Submit(
-            EQueueType::Graphics, export_commands.Submit(), ERHIExecSubmitFlags::FlushGPU
+            export_commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU
         );
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (exporter.GetStatus().is_busy && std::chrono::steady_clock::now() < deadline) {
@@ -382,7 +382,7 @@ void Run(
     CommandList empty_commands(EQueueType::Graphics);
     pass.Record(empty_commands, nullptr, camera, uint2(32, 48), false);
     auto empty_future = RecordReadback(empty_commands, pass.GetColor()->GetView(), "Gaussian empty RGB");
-    RHIExecutor::Get().Submit(EQueueType::Graphics, empty_commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(empty_commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     const auto empty = empty_future.Get().CopyAs<float>();
     Require(
@@ -404,7 +404,7 @@ void RunViewSettings(ShaderManager& manager) {
     snapshot.instances.push_back(instance);
     CommandList upload(EQueueType::Graphics);
     scene.ApplyUpdate(snapshot, upload);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(upload.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     Raster::GaussianSplatPass pass(manager, {.tile_pair_capacity = 129});
     Camera                    camera;
     camera.Initialize(float3(0), -90, 0, 60, 1, .01f, 100.f);
@@ -424,7 +424,7 @@ void RunViewSettings(ShaderManager& manager) {
         auto        rgb_future = RecordReadback(commands, pass.GetColor()->GetView(), "view raw");
         auto        transmittance_future = RecordReadback(commands, pass.GetTransmittance()->GetView(), "view T");
         auto        display_future       = RecordReadback(commands, display->GetView(), "view display");
-        RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
         const auto rgb           = rgb_future.Get().CopyAs<float>();
         const auto transmittance = transmittance_future.Get().CopyAs<float>();
         const auto pixels        = display_future.Get().CopyAs<float>();
@@ -471,7 +471,7 @@ void RunInFlightResize(ShaderManager& manager) {
     snapshot.instances.push_back(instance);
     CommandList upload(EQueueType::Graphics);
     scene.ApplyUpdate(snapshot, upload);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, upload.Submit(), ERHIExecSubmitFlags::None);
+    RHIExecutor::Get().Submit(upload.FinishRecording(), ERHIExecSubmitFlags::None);
     Raster::GaussianSplatPass     pass(manager);
     Raster::GaussianCompositePass composite(manager);
     Camera                        camera;
@@ -509,7 +509,7 @@ void RunInFlightResize(ShaderManager& manager) {
                 commands, parameters_composite.output.tex->GetView(), "Gaussian common in-flight resize"
             ));
         }
-        RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::None);
+        RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::None);
     }
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     for (auto& future : results) {
@@ -569,12 +569,12 @@ void RunNarrowReference(ShaderManager& manager) {
             }
         };
         record(false);
-        RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
         record(true);
         auto color = RecordReadback(commands, pass.GetColor()->GetView(), "Narrow reference color");
         auto transmittance = RecordReadback(commands, pass.GetTransmittance()->GetView(), "Narrow reference T");
         auto display = RecordReadback(commands, pass.GetDisplay()->GetView(), "Narrow reference display");
-        RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
         const auto rgb = color.Get().CopyAs<float>();
         const auto t = transmittance.Get().CopyAs<float>();
         const auto pixels = display.Get().CopyAs<float>();
@@ -619,7 +619,7 @@ void RunViewportPng() {
     RecordBufferClear(commands, status);
     Raster::GaussianImageExport exporter;
     exporter.Request(commands, image->GetView(), status->GetView(), uint2(2, 1), path, 1);
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     exporter.Finish();
     Require(exporter.GetStatus().is_successful, "Viewport RGBA8 PNG export failed");
     std::ifstream              file(path, std::ios::binary);
@@ -764,7 +764,7 @@ void RunHybrid(
         parameters.settings
     );
     if (use_graph) {
-        RenderGraph graph("HybridContract", RenderGraph::QueueTopology::FromRHI());
+        RenderGraph graph("HybridContract", RenderGraph::DeviceQueueTopology());
         auto        resources      = splats.ImportGraphResources(graph);
         auto        depth_resource = Raster::ImportRasterTexture(graph, "mesh_depth", depth.Get());
         auto        mesh_resource  = Raster::ImportRasterTexture(graph, "mesh_color", mesh.Get());
@@ -780,7 +780,6 @@ void RunHybrid(
             resources.ranges,
             output
         );
-        commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         if (!graph.Compile())
             throw std::runtime_error("Hybrid graph: " + graph.GetCompileError());
         Require(graph.RecordAndMergeFrontendCommands(commands, true), "Hybrid graph recording failed");
@@ -792,7 +791,7 @@ void RunHybrid(
     auto colors    = RecordReadback(commands, splats.GetColor()->GetView(), "Hybrid Gaussian color");
     auto transmit  = RecordReadback(commands, splats.GetTransmittance()->GetView(), "Hybrid transmittance");
     auto final     = RecordReadback(commands, merge.output.tex->GetView(), "Hybrid scene color");
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     auto color = colors.Get().CopyAs<float>(), t = transmit.Get().CopyAs<float>(),
          image            = final.Get().CopyAs<float>();
     auto reference_pixels = reference.Get().CopyAs<float>();
@@ -924,7 +923,7 @@ void RunGaussianShadows(ShaderManager& manager, bool cube, float opacity_multipl
     TextureRef legacy_cube;
     uint       legacy_handle = 0;
     if (cube) {
-        RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
         auto legacy = parameters;
         legacy_cube = device.CreateCubeMap(
@@ -944,7 +943,7 @@ void RunGaussianShadows(ShaderManager& manager, bool cube, float opacity_multipl
     }
     auto debug = RecordShadowDebugGraph(commands, shadows, parameters);
     auto readback = RecordReadback(commands, debug->GetView(),"Gaussian shadow depth contract");
-    RHIExecutor::Get().Submit(EQueueType::Graphics,commands.Submit(),ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(),ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     auto shadow_readback = readback.Get();
     std::cout << "shadow readback status=" << int(shadow_readback.status) << " bytes=" << shadow_readback.ByteSize() << " reason=" << shadow_readback.error_reason << std::endl;
@@ -1053,7 +1052,7 @@ void RunGaussianShadows(ShaderManager& manager, bool cube, float opacity_multipl
         }
     );
     auto query_readback = RecordReadback(commands, query_output->GetView(), "Gaussian shadow shared query");
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
     auto query_pixels = query_readback.Get().CopyAs<float>();
     Require(query_pixels && query_pixels->size() == queries.size() * 12, "Shadow query readback failed");

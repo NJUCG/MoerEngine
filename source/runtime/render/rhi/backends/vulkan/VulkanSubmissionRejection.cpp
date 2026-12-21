@@ -1,5 +1,4 @@
 #include "VulkanSubmissionExecutor.h"
-#include "VulkanSubmissionMaterialization.h"
 #include "VulkanTimeline.h"
 
 #include "VulkanCommandRecorder.h"
@@ -48,17 +47,14 @@ VulkanSubmissionExecutor::BatchExecution::BatchExecution(RHISubmissionBatch& bat
     for (size_t source_index = 0;
          source_index < batch.submits.size();
          ++source_index) {
-        RHISubmissionRequest& entry = batch.submits[source_index];
+        CmdSubmit& entry = batch.submits[source_index];
         SubmissionSource      source{};
         source.source_index      = source_index;
         source.queue_type        = entry.queue;
-        source.async_queue_scope = entry.submit.async_queue_scope;
-        const auto& plan         = batch.topology.source_plans[source_index];
-        if (plan.segment_plan_count != 0) {
-            source.key = batch.topology.segments[plan.segment_plan_begin].key;
-        }
-        source.signals.reserve(entry.submit.signal_events.size());
-        for (const SignalEvent& signal : entry.submit.signal_events) {
+        source.async_queue_scope = entry.async_queue_scope;
+        source.key               = {batch.sequence, static_cast<uint32>(source_index)};
+        source.signals.reserve(entry.signal_events.size());
+        for (const SignalEvent& signal : entry.signal_events) {
             auto* fence = reinterpret_cast<Fence*>(signal.timeline_handle);
             if (fence != nullptr) {
                 source.signals.emplace_back(FenceRef(fence), signal.value);
@@ -66,24 +62,24 @@ VulkanSubmissionExecutor::BatchExecution::BatchExecution(RHISubmissionBatch& bat
         }
 
         source.gpu_completion_tokens =
-            entry.submit.gpu_completion_tokens;
+            entry.gpu_completion_tokens;
         if (!source.gpu_completion_tokens.empty()) {
             source.gpu_completion_batch =
-                entry.submit.gpu_completion_publish_batch.Valid() ?
-                    entry.submit.gpu_completion_publish_batch :
+                entry.gpu_completion_publish_batch.Valid() ?
+                    entry.gpu_completion_publish_batch :
                     common_completion_batch;
-            entry.submit.gpu_completion_publish_batch =
+            entry.gpu_completion_publish_batch =
                 source.gpu_completion_batch;
         }
-        source.query_tokens = entry.submit.query_tokens;
+        source.query_tokens = entry.query_tokens;
         if (!source.query_tokens.empty()) {
             source.query_batch =
-                entry.submit.query_publish_batch.Valid() ?
-                    entry.submit.query_publish_batch :
+                entry.query_publish_batch.Valid() ?
+                    entry.query_publish_batch :
                     common_query_batch;
             // Install the notification ticket before the CmdSubmit can move
             // into either a recorded packet or a per-queue Completion packet.
-            entry.submit.query_publish_batch = source.query_batch;
+            entry.query_publish_batch = source.query_batch;
         }
         sources.emplace_back(std::move(source));
     }
@@ -364,7 +360,7 @@ void VulkanSubmissionExecutor::RejectBatch(
     for (size_t source_index = first_source;
          source_index < batch.submits.size();
          ++source_index) {
-        CmdSubmit&                      submit = batch.submits[source_index].submit;
+        CmdSubmit&                      submit = batch.submits[source_index];
         const GpuCompletionPublishBatch source_completion_batch =
             submit.gpu_completion_publish_batch.Valid() ?
                 submit.gpu_completion_publish_batch :
@@ -379,7 +375,7 @@ void VulkanSubmissionExecutor::RejectBatch(
     for (size_t source_index = first_source;
          source_index < batch.submits.size();
          ++source_index) {
-        CmdSubmit& submit = batch.submits[source_index].submit;
+        CmdSubmit& submit = batch.submits[source_index];
         // Batch admission may already have installed the winning notification
         // ticket. Rejection must publish through that owner instead of
         // replacing it with the fallback shared by previously unsnapshotted
@@ -397,7 +393,7 @@ void VulkanSubmissionExecutor::RejectBatch(
     for (size_t source_index = first_source;
          source_index < batch.submits.size();
          ++source_index) {
-        CmdSubmit& submit = batch.submits[source_index].submit;
+        CmdSubmit& submit = batch.submits[source_index];
         if (recoverable) {
             submit.RejectPendingSignals();
             continue;
@@ -431,11 +427,11 @@ void VulkanSubmissionExecutor::RejectBatch(
     for (size_t source_index = first_source;
          source_index < batch.submits.size();
          ++source_index) {
-        RHISubmissionRequest& entry = batch.submits[source_index];
+        CmdSubmit& entry = batch.submits[source_index];
         if (entry.queue == EQueueType::Copy) {
             auto& queue = static_cast<VulkanCopyQueue&>(RenderDevice::Get().GetCopyQueue());
             queue.RejectForRuntime(
-                std::move(entry.submit),
+                std::move(entry),
                 result,
                 recoverable
             );
@@ -453,7 +449,7 @@ void VulkanSubmissionExecutor::RejectBatch(
             RenderDevice::Get().GetCommandQueue(queue_type)
         );
         queue.RejectForRuntime(
-            std::move(entry.submit),
+            std::move(entry),
             result,
             recoverable
         );
@@ -540,7 +536,7 @@ void VulkanSubmissionExecutor::RejectUnhandedSources(
             RejectRecordedSourceForRuntime(std::move(*slot.recorded), result, false);
             slot.recorded.reset();
         } else if (!slot.attempted) {
-            RejectSourceForRuntime(slot.queue_type, std::move(entry.submit), result, false);
+            RejectSourceForRuntime(slot.queue_type, std::move(entry), result, false);
         }
         slot.handed_off = true;
     }

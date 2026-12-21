@@ -16,13 +16,13 @@ void SubmitSceneCommands(CommandList& commands) {
     commands.Signal(accepted, 1);
     const bool profile_legacy =
         !commands.HasGpuScopeRecorder() && !commands.IsLegacyGpuProfilingSuppressedForGeneration();
-    auto submit = commands.Submit();
+    auto submit = commands.FinishRecording();
     if (profile_legacy) {
         submit.TickProfiling();
     }
 
     auto& executor = RHIExecutor::Get();
-    executor.Submit(EQueueType::Graphics, std::move(submit), ERHIExecSubmitFlags::FlushGPU);
+    executor.Submit(std::move(submit), ERHIExecSubmitFlags::FlushGPU);
     executor.Sync(ERHISyncDepth::RHI);
     if (!accepted->WaitSubmitted(1)) {
         throw std::runtime_error("Compiled scene update was rejected before native submission");
@@ -56,7 +56,6 @@ void RenderScene::SubmitUpdate(
     }
 
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     setup_profiling(commands);
 
     if (update.HasMeshWork()) {

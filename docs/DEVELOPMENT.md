@@ -349,32 +349,47 @@ NRD 的公共纹理依赖也由图声明：RELAX 读取 motion，REBLUR 还可�
 并依据实际结束状态将公共纹理恢复到声明状态，再交回 RDG；插件不再访问后端资源 tracker。
 其串行 native 录制约束来自 NRI 的可变 descriptor 和 command-buffer 缓存，与资源依赖分析无关。
 
-Vulkan 只接受 `Compiled` 命令流；任何非空的非 compiled 提交和推断式 barrier 都在 native
-录制之前被拒绝。旧 reorderer、状态 tracker、preferred-state 恢复、StateSeed 和分层 native
-并行录制器已经移除。后端仅将完整屏障翻译为 Vulkan 屏障，并校验范围与队列端点。
+所有 RHI 命令流使用显式资源状态。RDG 在录制前生成依赖计划，录制时将访问声明和完整屏障
+写进命令流。直接调用 RHI 的代码通过 `CommandList::Barriers` 指定前后状态、资源范围和队列端点。
+Vulkan 校验声明覆盖范围及提交顺序，并把屏障翻译到原生命令缓冲。
 同状态只读访问无需屏障；buffer 字节区间和 texture aspect/mip/layer 范围直接保留。
 新增入口应补充 RDG 资源声明或明确的私有同步协议。
 
-并行化保留在两个已有边界：RDG 的独立 pass 录制，以及 RHI 的独立 source/native queue
-翻译。旧 `RHI.CommandRecording.Parallel*` 配置已移除。资源保活仍随提交进入 Completion，
-回读 staging 在 GPU 完成后读取并回收；没有新增一份资源生命周期。
+Raster 和光追主图都通过 `RenderGraph::ExecuteGraphicsPlan` 录制。启用并行录制后，`RecordPlan` 按历史 CPU 耗时划分连续区间。
+任务顺序写入命令和屏障，随即翻译能独立录制的区间。同一份提交中，每个任务可以用一个 Context 录制多个主命令缓冲。
+所有任务汇合后，RDG 按编译顺序合并区间。渲染器补齐帧尾，由 `GraphicsExecution::FinishRecording` 封闭命令，
+`Renderer::SubmitGraphicsFrame` 统一附加帧时间线信号和可选的主窗口 Present 请求。
+普通帧的主图只需一次 Graphics 提交。外部工作和导出读回的边界见[渲染帧的数据与资源边界](RENDERER_FRAME_OWNERSHIP.md)。
 
-Vulkan 提交统一由 `RHIExecutor` 调度：Translate 只录制并交接拥有资源的提交包，Submission
-独占原生提交，Completion 在 GPU 完成后发布结果并回收。Queue 不再保存另一套 RHI 工作队列；
+Vulkan 提交统一由 `RHIExecutor` 调度。启用区间翻译时，Worker 录好的命令缓冲直接保留。
+依赖队列环境的区间携带自己的命令和参数，等待后端录制。相邻区间无需重放。
+直接使用 RHI 或没有提前翻译的路径仍可交付一份封闭的 RHI 命令流。
+Submission 独占原生提交，Completion 在 GPU 完成后发布结果、执行回调和回收资源。
 直接调用 Queue 的 `Execute/Present/Wait` 会被拒绝，依赖随提交包交给 Executor。
-RHI 层的 `RHISubmissionRequest` 表示一份带逻辑队列选择的 `CmdSubmit`，
-`RHISubmissionBatch` 将一组请求、拓扑和可选 Present 一起交给后端。
-`Submit` 接管请求并排入 Executor 工作队列，`ProcessSubmissionRequests` 在该线程暂存或发布请求；
-`ProcessFlushRequest` 和 `ProcessSyncRequest` 分别处理发布与同步边界。
-Executor 模块集中在 `source/runtime/render/rhi/executor/`，调用方通过
-`rhi/executor/RHIExecutor.h` 使用公共入口。实现按责任分开：
-`RHIExecutor.cpp` 保留入口、批次发布和生命周期；
-`RHIExecutorRecording.cpp` 负责将录制结果封装为提交请求并应用元数据；
-`RHIExecutorRejection.cpp` 负责失败、取消时的结果通知和清理；
-`RHIExecutorBackend.cpp` 负责后端工厂及非 Vulkan 队列适配。
-`RHIExecutorWorkQueue` 持有 Executor 工作线程，所有操作统一通过 `Enqueue` 入队。
-任务的 `prerequisites` 表示需要等待的 CPU 录制条件；即使为空也遵循 FIFO 顺序。
-回调接收 `Execute`、`Reject` 或 `Cancel`，分别执行正常处理、录制失败收尾或关闭取消收尾。
+调用方使用 `CommandList::FinishRecording()` 封闭一代命令。`CmdSubmit` 携带唯一的目标队列，
+`RHIExecutor::Submit` 接收单份命令或一组有序命令。跨队列依赖由 RDG 生成的等待和信号表达。
+`RHISubmissionBatch` 可以包含多条队列的提交以及一次可选的 Present。同一份提交内的所有命令缓冲
+共用一个原生提交结果和完成点。
+`ProcessSubmissionRequests` 在执行器线程暂存或发布命令，`ProcessFlushRequest` 和
+`ProcessSyncRequest` 分别处理发布与同步边界。
+提交前端位于 `rhi/RHICommandSubmission.cpp`。它负责封闭命令列表、附加队列同步信息，并在失败时
+通过 `RHISubmissionRejection.cpp` 统一发布结果和清理资源。直接交付一组 `CommandList` 的入口为
+`SubmitCommandLists`。Executor 的两个 `Submit` 重载只接收单个或成组的 `CmdSubmit`。
+
+`rhi/executor/RHIExecutor.cpp` 负责批次发布和执行器生命周期，`RHIExecutorBackend.cpp` 创建后端执行器并适配
+非 Vulkan 队列。`RHIExecutorWorkQueue` 持有工作线程。调用方持有的 Graphics 命令列表由调用方封闭并提交，
+`Sync` 不会代为交付。
+
+`ExecuteFrontendRecordingPlan` 保留独立的队列提交。例如，运行时资源先经 Copy 上传，再由 Graphics 接管。
+RDG 在派发任务前通过 `ObserveRecording` 保存各列表当前代的取消通知。每张独立提交的图只向工作队列
+登记一次等待和取消操作。全部任务结束、录制租约释放后，提交前端通过 `SubmitRecorded` 封闭各列表，
+按编译顺序一次性交付。工作队列只保留对 `RHISubmissionProducer` 的弱引用，列表、录制租约和图的提交条件归前端管理。
+
+`Sync` 在调用线程等待此前登记的生产者交付或放弃提交，然后才将同步请求排进 FIFO。等待期间其他已就绪的
+提交仍可执行。关停时，旧工作线程的停止令牌使等待中的同步请求失效，避免它们进入重启后的队列。
+提交前端先唤醒等待查询和 GPU 完成结果的线程。生产者停止后，图的所有者通过 `DiscardRecording`
+拒绝未交付的信号并清理回调。FIFO 按顺序处理已接收的工作，停止接收后到达的新请求在调用线程取消。
+如果此时尚未创建设备，已封闭的提交走后端创建失败的拒绝路径，信号和清理回调仍会收到结果。
 `RHIExecutorInternal.h` 只声明实现文件间共享的辅助函数。
 测试钩子放在模块内的 `executor/testing/`，不再由公共 `RHIExecutor.h` 暴露。
 各图形 API 的实现统一放在 `rhi/backends/` 下的 `vulkan/`、`metal/`、`d3d12/`，
@@ -395,12 +410,11 @@ Vulkan 的 `RunTranslateThread` 和 `RunSubmissionThread` 对应后端的两条�
 同一份完成记录仍先发布全部 Query / GPU completion 终态，再依次执行 GPU completion、Query、普通和成功通知；
 资源保活覆盖自身回调，单个队列 Sync 等待本队列 CPU 退役，全局 Sync 逐一排空所有队列。
 RHI 阶段线程禁止通过 Query / GPU completion Future 阻塞等待尚未终态的结果，避免回调阻塞结果生产者。
-一个逻辑请求拆成多个原生提交时，原请求的普通和成功回调仍由源级多段聚合统一收尾；
-这个边界只覆盖同一请求，不扩展到同批其他独立请求。录制事务的提交门和批次失败收尾继续保护原有接纳与所有权约束。
 
 原生提交成功后先保存结果，再发布其他状态，后续 CPU bookkeeping 异常不能把已接受的工作误当作未提交。
 
-录制与提交由 Executor 显式串联：预留序号 → Recorder 录制 → Queue 提交 → Completion 收尾。
+Executor 为封闭的提交预留队列序号。Recorder 按编译顺序组装已录制的 CB 和后端补录的区间，
+按需补充队列计时命令。所有 CB 共用本次提交的结果和回收边界。
 Device 为 Graphics、Compute、Copy 各持有一个 Recorder；原来的 Context 池、隔离区和录制统计迁入 Recorder，
 没有增加第二份池或工作线程。录制中的 Context 随提交包转交，Completion 发布查询结果并执行 Context 回调后，
 才调用 Recorder 的 `RecycleContext` 复用或隔离。Device 先排空并销毁 Queue，再销毁 Recorder。
@@ -422,17 +436,14 @@ Device 为 Graphics、Compute、Copy 各持有一个 Recorder；原来的 Contex
 真正睡眠之间；回调仍在锁外执行。Graphics/Compute 的工作等待与回收等待共用一个条件变量，
 入队时使用 `notify_all`，避免只唤醒回收等待者而让 Completion 工作线程继续睡眠。
 
-CUDA/TensorRT 使用两个 compiled 图之间的显式交接，不在 RDG 录制回调内提交队列。
-前图先导出固定边界并提交；interop owner 把具体共享纹理从 `Sampled` 转为 `GENERAL`、
-交给 external queue family，并通过导出的 RHI timeline 让 CUDA 等待。
-CUDA stream 完成后，后续 RHI 提交等待 CUDA 的 timeline，收回纹理并恢复 `Sampled`，然后录制后图。
-这些 Vulkan 提交也采用 `Compiled`；不存在 native queue 的旁路提交或资源推断。
-这是 [Vulkan 外部资源所有权与同步](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-queue-transfers)
-所需的交接。当前实现选择在此边界等待 CUDA 和收回提交完成，以统一临时映射、推理 buffer 和 semaphore 的复用条件；
-代价是启用 CUDA 时增加提交及 CPU 等待，暂不追求 Vulkan/CUDA 重叠。
-外部交接在图之间完成，不作为普通 GPU pass 的一种执行分类。
+CUDA/TensorRT 通过 `AddExternalPass` 声明共享图像和外部执行回调。`ExecuteGraphicsPlan` 在录制任务汇合后，
+将 [Vulkan 外部资源所有权转移](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-queue-transfers)
+所需的释放与接管屏障分配到相邻的 Graphics 提交，两个方向分别用导出的 timeline 同步。
+外部回调在释放提交被接受后运行，必须在返回前发布接管信号的提交结果。CUDA 适配器保留流同步以检查错误。
+调用方通过 `GraphicsExecution::FinishRecording` 封闭最后一段，附上待消费的返回信号和帧计时阶段。
+纯录制接口会在录制前拒绝含外部工作的图。
 
-GPU pass 统一通过 `AddRecordPass` 接收 RDG 独占分配的 CommandList；回调不负责封装或提交它。
+普通 GPU pass 通过 `AddRecordPass` 接收 RDG 独占分配的 CommandList；回调不负责封装或提交它。
 `PassRecordPolicy` 只描述 CPU 录制约束，并由调用方在该接口中显式声明一次：
 `ParallelAllowed` 允许同组回调并发录制；`Serial` 等待前组结束，在调用线程执行，再开始后组。
 GPU 资源依赖、Token 与 `DependsOn` 仍约束命令执行顺序，不隐含 CPU 回调的先后关系。
@@ -441,5 +452,7 @@ GPU 资源依赖、Token 与 `DependsOn` 仍约束命令执行顺序，不隐含
 UI frame packet 状态推进和 Culling 共享读回槽仍保留串行约束。D3D12 和 Vulkan 的 bindless 注册可直接取得描述符索引，命令保留录制时的注册快照。
 不可变上传、已准备的 AS 命令及仅声明 GPU 边界的 pass 可以并行录制。CPU 准备使用 Setup pass，
 接受/完成后的状态更新继续归提交回调所有；原来的 MainThread、CpuPrepare、ExternalControl
-执行模型及 caller-owned CommandList 衔接已经移除。原生翻译策略保持独立，NRD 的前端录制
-可以并行，而 NRI 可变缓存仍由后端 `SerialControl` 保护。
+执行模型及 caller-owned CommandList 衔接已经移除。
+NRD 的前端录制可以并行，操作 NRI 可变缓存的原生命令保持 `SerialControl`。
+在区间翻译路径中，Vulkan 为 NRD 预留命令缓冲，所有录制任务汇合后由封闭线程执行一次 SDK 调用。
+在封闭前放弃该区间时，预留的命令缓冲随录制资源回收，SDK 调用不会发生。

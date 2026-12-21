@@ -334,11 +334,11 @@ void TestMergedRecordingSharesStagingStreamAndPreservesSubmitOrder(
         "recorded payloads must be merged into the caller-owned CommandList"
     );
 
-    Moer::Render::CmdSubmit merged_submit = command_list.Submit();
+    Moer::Render::CmdSubmit merged_submit = command_list.FinishRecording();
     suite.Check(
-        merged_submit.segments.size() == 1,
+        merged_submit.queue == command_list.GetQueueType(),
         test_name,
-        "the merged destination must produce one submit segment"
+        "the merged destination must preserve its queue"
     );
     for (auto& callback : merged_submit.callbacks) {
         if (callback) {
@@ -390,7 +390,6 @@ void TestMergedRecordingFailureLeavesDestinationUntouched(TestSuite& suite, bool
         Moer::Render::EQueueType::Graphics
     );
     if (compiled_ownership) {
-        destination.SetResourceStateOwnership(Moer::Render::ERHIResourceStateOwnership::Compiled);
     }
     int preserved_callbacks = 0;
     destination.AddCallback([&] { ++preserved_callbacks; });
@@ -411,7 +410,7 @@ void TestMergedRecordingFailureLeavesDestinationUntouched(TestSuite& suite, bool
         test_name,
         "the failing pass name must be preserved in the diagnostic"
     );
-    auto submit = destination.Submit();
+    auto submit = destination.FinishRecording();
     suite.Check(submit.callbacks.size() == 1, test_name,
                 "a failed shared stream must not append its recorded prefix");
     for (auto& callback : submit.callbacks) { callback(); }
@@ -481,7 +480,7 @@ void TestFrontendCommandListMergeRebasesCachedArguments(TestSuite& suite) {
     );
 
     destination.AppendRecorded(std::move(source));
-    CmdSubmit submit = destination.Submit();
+    CmdSubmit submit = destination.FinishRecording();
     suite.Check(
         submit.cached_args.size() == 2 && submit.cmds.size() == 1 &&
             submit.translate_execution_class ==
@@ -1801,7 +1800,7 @@ void TestTransferSourceBoundaryContract(TestSuite& suite) {
     for (const auto [graph_name, queue] :
          {std::pair{"ComputeTransferSourceRejected", RenderGraph::QueueRole::Compute},
           std::pair{"CopyTransferSourceRejected", RenderGraph::QueueRole::Copy},
-          std::pair{"UnownedTransferSourceRejected", RenderGraph::QueueRole::None}}) {
+          std::pair{"UnownedTransferSourceRejected", RenderGraph::QueueRole::Ignore}}) {
         RenderGraph queue_graph(graph_name);
         int         queue_physical = 0;
         const auto  queue_texture =
@@ -1813,7 +1812,7 @@ void TestTransferSourceBoundaryContract(TestSuite& suite) {
             RenderGraph::AccessMode::Read
         );
         suite.Check(
-            queue == RenderGraph::QueueRole::None ? !queue_graph.Compile() : queue_graph.Compile(),
+            queue == RenderGraph::QueueRole::Ignore ? !queue_graph.Compile() : queue_graph.Compile(),
             test_name,
             "transfer-source exports must allow valid queues and reject an unowned known state"
         );
@@ -2536,8 +2535,8 @@ void TestExclusiveOwnershipUsesCurrentOwnerFamily(TestSuite& suite) {
         plan.queue_syncs.begin(),
         plan.queue_syncs.end(),
         [](const RenderGraph::CompiledQueueSync& sync) {
-            return sync.signal_queue.role == RenderGraph::QueueRole::Graphics &&
-                   sync.wait_queue.role == RenderGraph::QueueRole::Copy;
+            return sync.signal_queue.queue == RenderGraph::QueueRole::Graphics &&
+                   sync.wait_queue.queue == RenderGraph::QueueRole::Copy;
         }
     );
     suite.Check(
@@ -3908,7 +3907,7 @@ void TestUndefinedImportMustBeInitializedBeforeRead(TestSuite& suite) {
     read_graph.SetInitialState(
         read_buffer,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         RenderGraph::BufferRange{.offset = 0, .size = 64}
     );
@@ -3937,7 +3936,7 @@ void TestUndefinedImportMustBeInitializedBeforeRead(TestSuite& suite) {
     write_graph.SetInitialState(
         write_buffer,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         RenderGraph::BufferRange{.offset = 0, .size = 64}
     );
@@ -3984,7 +3983,7 @@ void TestUndefinedImportMustBeInitializedBeforeRead(TestSuite& suite) {
     read_export_graph.SetInitialState(
         read_export_buffer,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         RenderGraph::BufferRange{}
     );
@@ -4017,7 +4016,7 @@ void TestUndefinedImportMustBeInitializedBeforeRead(TestSuite& suite) {
     write_export_graph.SetInitialState(
         write_export_buffer,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         RenderGraph::BufferRange{}
     );
@@ -4064,7 +4063,7 @@ void TestUndefinedImportMustBeInitializedBeforeRead(TestSuite& suite) {
     read_write_export_graph.SetInitialState(
         read_write_export_buffer,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         RenderGraph::BufferRange{.offset = 0, .size = 64}
     );
@@ -4097,7 +4096,7 @@ void TestUndefinedImportMustBeInitializedBeforeRead(TestSuite& suite) {
     disjoint_export_graph.SetInitialState(
         disjoint_export_buffer,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         RenderGraph::BufferRange{.offset = 0, .size = 64}
     );
@@ -4130,7 +4129,7 @@ void TestUndefinedImportMustBeInitializedBeforeRead(TestSuite& suite) {
     legacy_export_graph.SetInitialState(
         legacy_export_buffer,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         RenderGraph::BufferRange{.offset = 0, .size = 64}
     );
@@ -5137,7 +5136,7 @@ void TestUiFrameGraphTailContract(TestSuite& suite) {
     graph.SetInitialState(
         scene,
         RenderGraph::TextureBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     // Active lowering requires the final boundary of every imported resource.
@@ -5688,10 +5687,10 @@ void TestWeightedParallelRecordingSharesStreams(TestSuite& suite, bool merge, bo
         "the two weighted jobs must overlap and complete in reverse order");
     if (!recorded) { return; }
     Moer::Array<CmdSubmit> submits;
-    if (merge) { submits.emplace_back(destination.Submit()); }
+    if (merge) { submits.emplace_back(destination.FinishRecording()); }
     else {
         suite.Check(published.size() == 2, test_name, "one source per weighted stream must be published");
-        for (auto& source : published) { submits.emplace_back(source.command_list->Submit()); }
+        for (auto& source : published) { submits.emplace_back(source.command_list->FinishRecording()); }
     }
     for (auto& submit : submits) {
         for (auto& callback : submit.callbacks) { callback(); }
@@ -5738,7 +5737,7 @@ void TestSharedStreamGpuProfilingKeepsPassScopes(TestSuite& suite, bool merge) {
         suite.Check(false, test_name, "two serial passes must produce one profiled source");
         return;
     }
-    auto submit = merge ? destination.Submit() : published.front().command_list->Submit();
+    auto submit = merge ? destination.FinishRecording() : published.front().command_list->FinishRecording();
     suite.Check(submit.query_tokens.size() == 2, test_name, "one timestamp scope per pass must remain");
     suite.Check(scope_stream.SealFrame(frame), test_name, "profiling frame failed to seal");
     for (size_t i = 0; i < submit.query_tokens.size(); ++i) {
@@ -5985,7 +5984,7 @@ void TestParallelRecordingDispatchAndJoin(TestSuite& suite) {
     if (published.size() == 3 && published.front().size() == 2) {
         profiled_submits.reserve(2);
         for (auto& source : published.front()) {
-            profiled_submits.emplace_back(source.command_list->Submit());
+            profiled_submits.emplace_back(source.command_list->FinishRecording());
         }
         profiling_submit_contract =
             profiled_submits.size() == 2 &&
@@ -6137,7 +6136,7 @@ void TestGpuProfilingBindingFailureContracts(TestSuite& suite) {
         );
         bool no_fallback_query = false;
         if (published.size() == 1) {
-            CmdSubmit submit = published.front().command_list->Submit();
+            CmdSubmit submit = published.front().command_list->FinishRecording();
             no_fallback_query = submit.query_tokens.empty();
             ReleaseRenderGraphSubmit(submit);
         }
@@ -6249,9 +6248,7 @@ void TestGpuProfilingBindingFailureContracts(TestSuite& suite) {
            CommandList& command_list,
            RHIQueueBinding,
            Moer::uint64) {
-            command_list.SetResourceStateOwnership(
-                ERHIResourceStateOwnership::Compiled
-            );
+            command_list.PushScope("illegal profiling mutation");
             return false;
         },
         "illegally mutated"
@@ -6415,7 +6412,7 @@ void TestGpuProfilingBindingFailureContracts(TestSuite& suite) {
                 !published.front()
                      .command_list
                      ->IsLegacyGpuProfilingSuppressedForGeneration();
-            CmdSubmit submit = published.front().command_list->Submit();
+            CmdSubmit submit = published.front().command_list->FinishRecording();
             const bool has_legacy_timestamp_markers =
                 submit.cmds.size() == 2 &&
                 submit.cmds[0]->Type() == Command::EType::Scope &&
@@ -6616,13 +6613,13 @@ void TestFrameSetupTokenAndTlasBoundaryContract(TestSuite& suite) {
     graph.SetInitialState(
         tlas,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     graph.SetInitialState(
         instances,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     graph.SetInitialState(

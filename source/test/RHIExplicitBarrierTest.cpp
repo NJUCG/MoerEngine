@@ -67,65 +67,7 @@ void ExpectInvalidArgument(TCallable&& _callable, const char* _message) {
     throw std::runtime_error(_message);
 }
 
-void BackendTrackedPublicationMarkerPreservesLegacyOwnership() {
-    CountableRef<TestTexture> texture_resource_owner(MoerNew(TestTexture)(
-        3,
-        2,
-        ETextureAspectFlags::COLOR
-    ));
-    auto&                     texture_resource = *texture_resource_owner;
-    Array<ReadTexture> publications{
-        ReadTexture{
-            texture_resource.GetView(0, 3),
-            ETextureState::TRANSFER,
-            true,
-        },
-    };
-
-    CommandList list(EQueueType::Graphics);
-    list.TextureBarriers(
-        EQueueType::Graphics,
-        EQueueType::Graphics,
-        EPassType::Copy,
-        std::move(publications),
-        {}
-    );
-    CmdSubmit submit = list.Submit();
-
-    Expect(
-        !submit.HasExplicitResourceStateOwnership(),
-        "backend-tracked publication marker changed resource-state ownership"
-    );
-    Expect(
-        submit.cmds.size() == 1 &&
-            submit.cmds.front()->Type() == Command::EType::Barrier,
-        "backend-tracked publication marker did not produce one barrier"
-    );
-    const auto& barrier =
-        *static_cast<const BarrierCmd*>(submit.cmds.front().get());
-    Expect(
-        barrier.ReadTextures().size() == 1 &&
-            barrier.WriteTextures().empty() &&
-            barrier.ExplicitTextures().empty(),
-        "backend-tracked publication marker changed barrier shape"
-    );
-    const TextureBarrier& publication =
-        barrier.ReadTextures().front();
-    Expect(
-        publication.handle ==
-                reinterpret_cast<uint64>(&texture_resource) &&
-            publication.state == ETextureState::TRANSFER &&
-            publication.pass_type == EPassType::Copy &&
-            publication.publish_external_state &&
-            publication.mip_level == 0 &&
-            publication.mip_cnt == 3 &&
-            publication.array_layer == 0 &&
-            publication.array_cnt == 2,
-        "backend-tracked publication marker lost its full-range read contract"
-    );
-}
-
-void LocalExplicitPayloadAndOwnershipArePreserved() {
+void LocalExplicitPayloadIsPreserved() {
     CountableRef<TestBuffer>  buffer_resource_owner(MoerNew(TestBuffer)(256));
     auto&                     buffer_resource = *buffer_resource_owner;
     CountableRef<TestTexture> texture_resource_owner(MoerNew(TestTexture)(6, 4, ETextureAspectFlags::DEPTH_SLICE));
@@ -168,17 +110,11 @@ void LocalExplicitPayloadAndOwnershipArePreserved() {
         BarrierCreateInfo::Transition(buffer, buffer_src, buffer_dst),
         texture_transition,
     });
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
 
-    Expect(
-        submit.HasExplicitResourceStateOwnership(),
-        "explicit barrier did not transfer state ownership to CmdSubmit"
-    );
     Expect(submit.cmds.size() == 1, "explicit barriers were split into multiple commands");
     const auto& command = *static_cast<const BarrierCmd*>(submit.cmds.front().get());
     Expect(command.HasExplicitBarriers(), "BarrierCmd lost explicit payload");
-    Expect(command.ReadBuffers().empty(), "explicit buffer leaked into legacy read payload");
-    Expect(command.WriteTextures().empty(), "explicit texture leaked into legacy write payload");
     Expect(command.ExplicitBuffers().size() == 1, "explicit buffer count mismatch");
     Expect(command.ExplicitTextures().size() == 1, "explicit texture count mismatch");
 
@@ -215,11 +151,8 @@ void LocalExplicitPayloadAndOwnershipArePreserved() {
         "local explicit texture acquired queue-transfer metadata"
     );
 
-    // Ownership is per immutable submission, not sticky CommandList state.
-    CmdSubmit reused = list.Submit();
-    Expect(
-        !reused.HasExplicitResourceStateOwnership(), "CommandList retained explicit ownership across Submit"
-    );
+    CmdSubmit reused = list.FinishRecording();
+    Expect(reused.cmds.empty(), "reused CommandList retained barriers from its last recording");
 }
 
 void ExpectQueueTransferPayload(
@@ -233,10 +166,6 @@ void ExpectQueueTransferPayload(
     const BarrierState&         _texture_dst,
     const BarrierQueueTransfer& _transfer
 ) {
-    Expect(
-        _submit.HasExplicitResourceStateOwnership(),
-        "queue-transfer barrier did not preserve explicit state ownership"
-    );
     Expect(_submit.cmds.size() == 1, "queue-transfer barriers were split into multiple commands");
     const auto& command = *static_cast<const BarrierCmd*>(_submit.cmds.front().get());
     Expect(command.HasExplicitBarriers(), "queue-transfer payload was lost");
@@ -333,7 +262,7 @@ void ReleaseAndAcquirePayloadsPreserveEndpointAffinity() {
     const auto  release_barriers = make_barriers(release);
     CommandList release_list(EQueueType::Graphics);
     release_list.Barriers(release_barriers);
-    const CmdSubmit release_submit = release_list.Submit();
+    const CmdSubmit release_submit = release_list.FinishRecording();
     ExpectQueueTransferPayload(
         release_submit,
         EQueueType::Graphics,
@@ -351,7 +280,7 @@ void ReleaseAndAcquirePayloadsPreserveEndpointAffinity() {
     const auto  acquire_barriers = make_barriers(acquire);
     CommandList acquire_list(EQueueType::Compute);
     acquire_list.Barriers(acquire_barriers);
-    const CmdSubmit acquire_submit = acquire_list.Submit();
+    const CmdSubmit acquire_submit = acquire_list.FinishRecording();
     ExpectQueueTransferPayload(
         acquire_submit,
         EQueueType::Compute,
@@ -369,7 +298,7 @@ void ReleaseAndAcquirePayloadsPreserveEndpointAffinity() {
     const auto  copy_release_barriers = make_barriers(copy_release);
     CommandList copy_release_list(EQueueType::Graphics);
     copy_release_list.Barriers(copy_release_barriers);
-    const CmdSubmit copy_release_submit = copy_release_list.Submit();
+    const CmdSubmit copy_release_submit = copy_release_list.FinishRecording();
     ExpectQueueTransferPayload(
         copy_release_submit,
         EQueueType::Graphics,
@@ -387,7 +316,7 @@ void ReleaseAndAcquirePayloadsPreserveEndpointAffinity() {
     const auto  copy_acquire_barriers = make_barriers(copy_acquire);
     CommandList copy_acquire_list(EQueueType::Copy);
     copy_acquire_list.Barriers(copy_acquire_barriers);
-    const CmdSubmit copy_acquire_submit = copy_acquire_list.Submit();
+    const CmdSubmit copy_acquire_submit = copy_acquire_list.FinishRecording();
     ExpectQueueTransferPayload(
         copy_acquire_submit,
         EQueueType::Copy,
@@ -414,17 +343,11 @@ void ExpectRejectedWithoutMutation(
     }
 
     Expect(rejected, _rejection_message);
-    Expect(
-        !_list.HasExplicitResourceStateOwnership(), "rejected explicit barrier changed CommandList ownership"
-    );
-    CmdSubmit submit = _list.Submit();
+    CmdSubmit submit = _list.FinishRecording();
     Expect(submit.cmds.empty(), "rejected explicit barrier recorded a partial command");
-    Expect(
-        !submit.HasExplicitResourceStateOwnership(), "rejected explicit barrier changed CmdSubmit ownership"
-    );
 }
 
-void ExternalOwnershipRequiresCompiledSubmission() {
+void ExternalOwnershipRequiresManagedEndpoint() {
     CountableRef<TestBuffer> resource_owner(MoerNew(TestBuffer)(64));
     auto&                    resource = *resource_owner;
     const BufferView view(&resource, 0, 16, 4);
@@ -436,23 +359,15 @@ void ExternalOwnershipRequiresCompiledSubmission() {
           BarrierQueueTransfer::AcquireFromExternal(EQueueType::Graphics)}) {
         auto barrier           = BarrierCreateInfo::Transition(view, state, state);
         barrier.queue_transfer = transfer;
-        CommandList legacy(EQueueType::Graphics);
+        CommandList other(EQueueType::Compute);
         ExpectInvalidArgument(
-            [&] {
-                legacy.Barriers({barrier});
-            },
-            "external transfer accepted legacy tracking"
+            [&] { other.Barriers({barrier}); }, "external transfer accepted the wrong queue"
         );
-        Expect(legacy.Submit().cmds.empty(), "rejected external transfer partially recorded");
+        Expect(other.FinishRecording().cmds.empty(), "rejected external transfer partially recorded");
 
         CommandList compiled(EQueueType::Graphics);
-        compiled.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         compiled.Barriers({barrier});
-        const auto submit = compiled.Submit();
-        Expect(
-            submit.resource_state_ownership == ERHIResourceStateOwnership::Compiled,
-            "external transfer lost compiled ownership"
-        );
+        const auto submit = compiled.FinishRecording();
         const auto& command = static_cast<const BarrierCmd&>(*submit.cmds.front());
         Expect(
             command.ExplicitBuffers().front().queue_transfer == transfer,
@@ -460,18 +375,16 @@ void ExternalOwnershipRequiresCompiledSubmission() {
         );
 
         CommandList wrong_queue(EQueueType::Copy);
-        wrong_queue.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         ExpectInvalidArgument(
             [&] {
                 wrong_queue.Barriers({barrier});
             },
             "external transfer accepted wrong endpoint"
         );
-        Expect(wrong_queue.Submit().cmds.empty(), "wrong external endpoint partially recorded");
+        Expect(wrong_queue.FinishRecording().cmds.empty(), "wrong external endpoint partially recorded");
 
         barrier.queue_transfer.phase = EBarrierQueueTransferPhase::None;
         CommandList no_phase(EQueueType::Graphics);
-        no_phase.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
         ExpectInvalidArgument(
             [&] {
                 no_phase.Barriers({barrier});
@@ -541,30 +454,7 @@ void InvalidResourceRangeFailsWithoutMutation() {
     );
 }
 
-void LegacyBarrierRemainsCompatible() {
-    BufferRef        buffer(MoerNew(TestBuffer)(64));
-    const uint64     buffer_handle = reinterpret_cast<uint64>(buffer.Get());
-    CommandList      list(EQueueType::Graphics);
-    list.Barriers(
-        EQueueType::Graphics,
-        EQueueType::Graphics,
-        EPassType::Graphics,
-        ReadBuffer{
-            BufferView(reinterpret_cast<Buffer*>(buffer_handle), 0, 4, 4),
-            EBufferState::SHADER_RESOURCE,
-        }
-    );
-    CmdSubmit submit = list.Submit();
-    Expect(
-        !submit.HasExplicitResourceStateOwnership(),
-        "legacy barrier unexpectedly disabled backend state ownership"
-    );
-    const auto& command = *static_cast<const BarrierCmd*>(submit.cmds.front().get());
-    Expect(!command.HasExplicitBarriers(), "legacy barrier became explicit");
-    Expect(command.ReadBuffers().size() == 1, "legacy barrier payload changed");
-}
-
-void EmptyExplicitBarrierBatchFailsWithoutChangingOwnership() {
+void EmptyExplicitBarrierBatchIsRejected() {
     CommandList list(EQueueType::Graphics);
     bool        rejected = false;
     try {
@@ -574,12 +464,8 @@ void EmptyExplicitBarrierBatchFailsWithoutChangingOwnership() {
     }
 
     Expect(rejected, "empty explicit barrier batch was not rejected");
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(submit.cmds.empty(), "empty explicit barrier batch recorded a command");
-    Expect(
-        !submit.HasExplicitResourceStateOwnership(),
-        "empty explicit barrier batch changed submit state ownership"
-    );
 }
 
 void TextureRangeOverlapMatchesAtomicExplicitTracking() {
@@ -673,14 +559,12 @@ void ReleaseSentinelOverlapUsesExactBufferAndTextureRanges() {
 
 int main() {
     try {
-        BackendTrackedPublicationMarkerPreservesLegacyOwnership();
-        LocalExplicitPayloadAndOwnershipArePreserved();
+        LocalExplicitPayloadIsPreserved();
         ReleaseAndAcquirePayloadsPreserveEndpointAffinity();
-        ExternalOwnershipRequiresCompiledSubmission();
+        ExternalOwnershipRequiresManagedEndpoint();
         InvalidQueueTransferEndpointsFailWithoutMutation();
         InvalidResourceRangeFailsWithoutMutation();
-        LegacyBarrierRemainsCompatible();
-        EmptyExplicitBarrierBatchFailsWithoutChangingOwnership();
+        EmptyExplicitBarrierBatchIsRejected();
         TextureRangeOverlapMatchesAtomicExplicitTracking();
         ReleaseSentinelOverlapUsesExactBufferAndTextureRanges();
     } catch (const std::exception& error) {

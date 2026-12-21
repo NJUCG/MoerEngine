@@ -46,7 +46,6 @@ inline void CheckTessellationGeometryReadback() {
     );
 
     CommandList commands;
-    commands.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const auto upload = [&](BufferView view, const float4& value) {
         commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(&value), sizeof(value)), view);
     };
@@ -77,7 +76,7 @@ inline void CheckTessellationGeometryReadback() {
     );
     commands.Barriers({BarrierCreateInfo::Transition(target->GetView(), draw, read, ETextureAspectFlags::COLOR)});
     auto future = commands.Readback(target->GetView());
-    RHIExecutor::Get().Submit(EQueueType::Graphics, commands.Submit(), ERHIExecSubmitFlags::FlushGPU);
+    RHIExecutor::Get().Submit(commands.FinishRecording(), ERHIExecSubmitFlags::FlushGPU);
     if (!future.Valid() || !future.WaitFor(std::chrono::seconds(10)))
         throw std::runtime_error("Tessellation and geometry readback did not complete");
     const auto result = future.Get();

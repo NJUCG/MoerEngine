@@ -136,7 +136,7 @@ struct PlanResult {
     Moer::Render::ERHITranslateExecutionClass consumer_translate =
         Moer::Render::ERHITranslateExecutionClass::Parallel;
 
-    RenderGraph::QueueRole consumer_queue = RenderGraph::QueueRole::None;
+    RenderGraph::QueueRole consumer_queue = RenderGraph::QueueRole::Ignore;
 };
 
 PlanResult BuildPlan(
@@ -180,14 +180,14 @@ PlanResult BuildPlan(
     graph.SetInitialState(
         texture,
         RenderGraph::TextureBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         texture_range
     );
     graph.SetInitialState(
         buffer,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None,
         buffer_range
     );
@@ -333,7 +333,7 @@ PlanResult BuildPlan(
             plan.frontend_record_units[1].native_translate_class;
 
         result.consumer_queue =
-            plan.frontend_record_units[1].target_queue.role;
+            plan.frontend_record_units[1].target_queue.queue;
     }
 
     RenderGraphLowering::LoweredPlan lowered{};

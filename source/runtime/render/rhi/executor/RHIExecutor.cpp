@@ -40,7 +40,7 @@ bool BatchHasWork(const RHISubmissionBatch& batch) {
 }
 
 struct SubmissionRequestPayload {
-    Array<RHISubmissionRequest>      submits{};
+    Array<CmdSubmit>      submits{};
     ERHIExecSubmitFlags              flags{ERHIExecSubmitFlags::FlushGPU};
     std::optional<RHIPresentRequest> present{};
 
@@ -79,21 +79,6 @@ private:
     std::exception_ptr      failure{};
     bool                    complete{false};
 };
-
-RHISubmissionTopologyPlan BuildBatchTopology(const RHISubmissionBatch& batch) {
-    Array<RHISourceSubmitDescription> descriptions{};
-    descriptions.reserve(batch.submits.size());
-    for (const RHISubmissionRequest& entry : batch.submits) {
-        descriptions.emplace_back(RHISourceSubmitDescription{
-            .root_queue       = entry.queue,
-            .command_count    = entry.submit.cmds.size(),
-            .segments         = entry.submit.segments,
-            .execution_class  = entry.submit.translate_execution_class,
-            .has_side_effects = SubmitHasWork(entry.submit),
-        });
-    }
-    return BuildRHISubmissionTopology(descriptions, batch.sequence);
-}
 
 } // namespace
 
@@ -136,7 +121,6 @@ struct RHIExecutor::PendingBatchPublication {
         }
         MOER_PROFILE_SCOPE("RHI.Executor.PublishBatch");
         try {
-            batch.topology = BuildBatchTopology(batch);
             backend->Enqueue(std::move(batch));
         } catch (...) {
             // Enqueue preserves the not-yet-consumed suffix in batch on failure.
@@ -237,24 +221,23 @@ RHIExecutor::PendingBatchPublication RHIExecutor::PreparePendingBatchLocked() {
 }
 
 void RHIExecutor::Submit(
-    EQueueType          queue,
     CmdSubmit&&         submit,
     ERHIExecSubmitFlags flags,
     RHIPresentRequest*  present
 ) {
-    Array<RHISubmissionRequest> submits;
-    submits.emplace_back(queue, std::move(submit));
+    Array<CmdSubmit> submits;
+    submits.emplace_back(std::move(submit));
     Submit(std::move(submits), flags, present);
 }
 
 void RHIExecutor::Submit(
-    Array<RHISubmissionRequest>&& submits,
+    Array<CmdSubmit>&& submits,
     ERHIExecSubmitFlags           flags,
     RHIPresentRequest*            _present
 ) {
     const bool present_valid = _present == nullptr ||
                                (_present->swapchain && _present->source.texture != nullptr);
-    const bool queues_valid  = std::all_of(submits.begin(), submits.end(), [](const RHISubmissionRequest& entry) {
+    const bool queues_valid  = std::all_of(submits.begin(), submits.end(), [](const CmdSubmit& entry) {
         return IsSubmissionQueue(entry.queue);
     });
     if (!present_valid || !queues_valid) {
@@ -274,22 +257,14 @@ void RHIExecutor::Submit(
     }
 
     try {
-        RHIExecutorWork work{
-            .prerequisites = {},
-            .callback      = [this, payload](ERHIExecutorWorkAction action) {
-                RHIPresentRequest* present = payload->GetPresent();
-                if (action != ERHIExecutorWorkAction::Execute) {
-                    FinalizeRejectedSubmissions(
-                        std::move(payload->submits),
-                        "executor work queue is stopped",
-                        present
-                    );
-                    return;
-                }
-                ProcessSubmissionRequests(std::move(payload->submits), payload->flags, present);
-            },
-        };
-        work_queue.Enqueue(std::move(work));
+        work_queue.Enqueue([this, payload](ERHIExecutorWorkAction action) {
+            RHIPresentRequest* present = payload->GetPresent();
+            if (action == ERHIExecutorWorkAction::Cancel) {
+                FinalizeRejectedSubmissions(std::move(payload->submits), "executor work queue is stopped", present);
+                return;
+            }
+            ProcessSubmissionRequests(std::move(payload->submits), payload->flags, present);
+        });
     } catch (...) {
         RHIPresentRequest* present = payload->GetPresent();
         FinalizeRejectedSubmissions(
@@ -301,15 +276,15 @@ void RHIExecutor::Submit(
 }
 
 void RHIExecutor::AppendPendingRequestsLocked(
-    Array<RHISubmissionRequest>& submits,
+    Array<CmdSubmit>& submits,
     RHIPresentRequest*           present
 ) {
     // Allocate before moving any request. The remaining moves
     // cannot throw, so rejection never sees a half-staged group.
-    static_assert(std::is_nothrow_move_constructible_v<RHISubmissionRequest>);
+    static_assert(std::is_nothrow_move_constructible_v<CmdSubmit>);
     static_assert(std::is_nothrow_move_constructible_v<RHIPresentRequest>);
     pending_submits.reserve(pending_submits.size() + submits.size());
-    for (RHISubmissionRequest& entry : submits) {
+    for (CmdSubmit& entry : submits) {
         pending_submits.emplace_back(std::move(entry));
     }
     if (present) {
@@ -318,19 +293,10 @@ void RHIExecutor::AppendPendingRequestsLocked(
 }
 
 void RHIExecutor::ProcessSubmissionRequests(
-    Array<RHISubmissionRequest>&& submits,
+    Array<CmdSubmit>&& submits,
     ERHIExecSubmitFlags           flags,
     RHIPresentRequest*            present
 ) {
-    const bool legacy_multi_segment_source = RenderDevice::Get().GetRHIType() != ERHIType::Vulkan &&
-                                             std::any_of(submits.begin(), submits.end(), [](const RHISubmissionRequest& entry) {
-                                                 return entry.submit.segments.size() > 1;
-                                             });
-    if (legacy_multi_segment_source) {
-        FinalizeRejectedSubmissions(std::move(submits), "legacy backend does not support multi-segment sources", present);
-        return;
-    }
-
     // Reject a stopped Present before waiting for the publication gate.
     if (present) {
         bool running = false;
@@ -395,7 +361,7 @@ void RHIExecutor::ProcessSubmissionRequests(
 }
 
 void RHIExecutor::Present(RHIPresentRequest&& present, bool flush) {
-    Array<RHISubmissionRequest> submits{};
+    Array<CmdSubmit> submits{};
     Submit(
         std::move(submits),
         flush ? ERHIExecSubmitFlags::FlushGPU : ERHIExecSubmitFlags::None,
@@ -404,13 +370,10 @@ void RHIExecutor::Present(RHIPresentRequest&& present, bool flush) {
 }
 
 void RHIExecutor::Flush() {
-    work_queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {},
-        .callback      = [this](ERHIExecutorWorkAction action) {
-            if (action == ERHIExecutorWorkAction::Execute) {
-                ProcessFlushRequest();
-            }
-        },
+    work_queue.Enqueue([this](ERHIExecutorWorkAction action) {
+        if (action == ERHIExecutorWorkAction::Execute) {
+            ProcessFlushRequest();
+        }
     });
 }
 
@@ -435,25 +398,29 @@ void RHIExecutor::ProcessFlushRequest() {
     publication.RejectIfFailed("Flush");
 }
 
+void RHIExecutor::TrackProducer(const std::shared_ptr<const RHISubmissionProducer>& producer) {
+    std::lock_guard lock(submit_mutex);
+    if (lifecycle_state != ELifecycleState::Running)
+        throw std::runtime_error("cannot track a producer on a stopped executor");
+    work_queue.TrackProducer(producer);
+}
+
 void RHIExecutor::Sync(ERHISyncDepth depth) {
     if (RejectOwnedThreadBlockingCall("Sync")) {
         throw std::logic_error("Sync cannot block on an RHI owner thread");
     }
     auto completion = std::make_shared<ExecutorSyncCompletion>();
-    work_queue.Enqueue(RHIExecutorWork{
-        .prerequisites = {},
-        .callback      = [this, depth, completion](ERHIExecutorWorkAction action) {
-            try {
-                if (action == ERHIExecutorWorkAction::Execute) {
-                    ProcessSyncRequest(depth);
-                } else {
-                    throw std::runtime_error("Sync cancelled before backend publication");
-                }
-                completion->Signal();
-            } catch (...) {
-                completion->Signal(std::current_exception());
+    work_queue.EnqueueSync([this, depth, completion](ERHIExecutorWorkAction action) {
+        try {
+            if (action == ERHIExecutorWorkAction::Execute) {
+                ProcessSyncRequest(depth);
+            } else {
+                throw std::runtime_error("Sync cancelled before backend publication");
             }
-        },
+            completion->Signal();
+        } catch (...) {
+            completion->Signal(std::current_exception());
+        }
     });
     completion->Wait();
 }
@@ -566,11 +533,7 @@ void RHIExecutor::ShutDown() {
         backend_to_cancel->BeginShutdown();
     }
 
-    // Stop accepting work before taking the final pending batch. The
-    // worker's stop token interrupts an unfinished recording gate, rejects it
-    // and every later FIFO operation, and joins without depending on producer
-    // progress. Any callback already inside ProcessSubmissionRequests/ProcessSyncRequest is allowed
-    // to finish before backend ownership is detached below.
+    // Close producer admission and drain sealed work before detaching the backend.
     executor.work_queue.ShutDown();
 
     {

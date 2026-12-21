@@ -1,7 +1,8 @@
 #pragma once
 
 #include "misc/Types.h"
-#include "rhi/RHICommand.h"
+#include "rhi/RHICmdSubmit.h"
+#include "rhi/RHIPresentReceipt.h"
 
 #include <optional>
 #include <utility>
@@ -57,27 +58,11 @@ struct RHIPresentRequest {
         receipt(std::move(_receipt)) {}
 };
 
-// One frontend command submission and its root logical queue. The backend may
-// split its command segments into several native submissions.
-struct RHISubmissionRequest {
-    EQueueType queue{EQueueType::Ignore};
-    CmdSubmit  submit;
-
-    RHISubmissionRequest(EQueueType _queue, CmdSubmit&& _submit) : queue(_queue), submit(std::move(_submit)) {}
-
-    RHISubmissionRequest(RHISubmissionRequest&&) noexcept            = default;
-    RHISubmissionRequest& operator=(RHISubmissionRequest&&) noexcept = default;
-    RHISubmissionRequest(const RHISubmissionRequest&)                = delete;
-    RHISubmissionRequest& operator=(const RHISubmissionRequest&)     = delete;
-};
-
-// Ordered requests published together, with an optional Present and the
-// topology used to schedule their native submissions.
+// One ordered list of single-queue submits, optionally followed by Present.
 struct RHISubmissionBatch {
     uint64                           sequence{0};
-    Array<RHISubmissionRequest>      submits{};
+    Array<CmdSubmit>      submits{};
     std::optional<RHIPresentRequest> present{};
-    RHISubmissionTopologyPlan        topology{};
 
     RHISubmissionBatch()                                         = default;
     RHISubmissionBatch(RHISubmissionBatch&&) noexcept            = default;

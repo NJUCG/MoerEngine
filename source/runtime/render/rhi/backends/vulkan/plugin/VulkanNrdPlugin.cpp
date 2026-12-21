@@ -166,61 +166,50 @@ public:
     ) override;
 
 private:
-    void SetInput(nrd::UserPool& user_pool, EResourceSlot index, const TextureRef& texture) {
-        assert(index < EResourceSlot::OUT_DIFFUSE && "Invalid resource slot index");
-        SetResource(
-            user_pool, index, texture,
-            {nri::AccessBits::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE, nri::StageBits::COMPUTE_SHADER}
-        );
-    }
-
-    void SetOutput(nrd::UserPool& user_pool, EResourceSlot index, const TextureRef& texture) {
-        assert(index >= EResourceSlot::OUT_DIFFUSE && "Output resource index is invalid");
-        SetResource(
-            user_pool, index, texture,
-            {nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::Layout::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER}
-        );
-    }
-
-    void SetResource(
-        nrd::UserPool&         user_pool,
-        EResourceSlot          index,
-        const TextureRef&      texture,
-        nri::AccessLayoutStage initial_state
-    ) {
-        auto* vk_tex           = ResourceCast(texture);
-        auto [entry, inserted] = texture_barrier_descs[uint8(index)].try_emplace(uint64(vk_tex->GetHandle()));
-        auto& barrier          = entry->second;
+    // Cache only wrapper metadata. NRD mutates a private copy of this
+    // description for each dispatch, including the motion vector layout.
+    nri::TextureBarrierDesc GetTextureDescription(EResourceSlot slot, const TextureRef& texture) {
+        auto* vk_tex = ResourceCast(texture);
+        auto& cache  = texture_barrier_descs[uint8(slot)];
+        auto [entry, inserted] = cache.try_emplace(uint64(vk_tex->GetHandle()));
+        auto& barrier = entry->second;
         if (inserted) {
-            nri::TextureVKDesc tex_desc = {};
-
-            tex_desc.vkImage  = uint64(vk_tex->GetHandle());
-            tex_desc.vkFormat = Moer::Render::VulkanEnumTranslator::METoVKFormat(vk_tex->GetFormat());
-            tex_desc.vkImageType =
-                Moer::Render::VulkanEnumTranslator::METoVKImageType(vk_tex->GetDimension());
-            tex_desc.width     = vk_tex->GetWidth();
-            tex_desc.height    = vk_tex->GetHeight();
-            tex_desc.depth     = vk_tex->GetDepth();
-            tex_desc.mipNum    = vk_tex->GetNumMips();
-            tex_desc.layerNum  = vk_tex->GetNumArray();
-            tex_desc.sampleNum = 1; // 1x texture sampling
-            CHECK_ASSERT(
-                nrd.nri.rhi.CreateTextureVK(*nrd.nri.device, tex_desc, (nri::Texture*&)barrier.texture) == nri::Result::SUCCESS,
-                "Failed to wrap an NRD texture"
-            );
-            // NRD updates cached states while denoising; initialize only a new wrapper.
-            barrier.before      = initial_state;
-            barrier.after       = initial_state;
-            barrier.mipOffset   = 0;
-            barrier.mipNum      = vk_tex->GetNumMips();
-            barrier.layerOffset = 0;
-            barrier.layerNum    = vk_tex->GetNumArray();
-            barrier.planes      = nri::PlaneBits::COLOR;
+            nri::TextureVKDesc tex_desc{};
+            tex_desc.vkImage     = uint64(vk_tex->GetHandle());
+            tex_desc.vkFormat    = VulkanEnumTranslator::METoVKFormat(vk_tex->GetFormat());
+            tex_desc.vkImageType = VulkanEnumTranslator::METoVKImageType(vk_tex->GetDimension());
+            tex_desc.width       = vk_tex->GetWidth();
+            tex_desc.height      = vk_tex->GetHeight();
+            tex_desc.depth       = vk_tex->GetDepth();
+            tex_desc.mipNum      = vk_tex->GetNumMips();
+            tex_desc.layerNum    = vk_tex->GetNumArray();
+            tex_desc.sampleNum   = 1;
+            nri::Texture* wrapped = nullptr;
+            if (nrd.nri.rhi.CreateTextureVK(*nrd.nri.device, tex_desc, wrapped) != nri::Result::SUCCESS) {
+                cache.erase(entry);
+                throw std::runtime_error("Failed to wrap an NRD texture");
+            }
+            barrier.texture  = wrapped;
+            barrier.mipNum   = tex_desc.mipNum;
+            barrier.layerNum = tex_desc.layerNum;
+            barrier.planes   = nri::PlaneBits::COLOR;
         }
-        nrd::Integration_SetResource(user_pool, ResourceSlot(index), &barrier);
+        return barrier;
     }
 
-private:
+    nri::CommandBuffer& GetCommandBuffer(VkCommandBuffer buffer) {
+        auto [entry, inserted] = cmd_lists_on_use.try_emplace(uint64(buffer), nullptr);
+        if (inserted) {
+            nri::CommandBufferVKDesc desc{};
+            desc.commandQueueType = nri::CommandQueueType::GRAPHICS;
+            desc.vkCommandBuffer  = buffer;
+            if (nrd.nri.rhi.CreateCommandBufferVK(*nrd.nri.device, desc, entry->second) != nri::Result::SUCCESS) {
+                cmd_lists_on_use.erase(entry);
+                throw std::runtime_error("Failed to wrap the Vulkan command buffer for NRD");
+            }
+        }
+        return *entry->second;
+    }
     constexpr nrd::ResourceType ResourceSlot(const EResourceSlot index) {
         switch (index) {
             case EResourceSlot::MOTION_VECTOR:
@@ -337,6 +326,10 @@ public:
 
     bool PreservesCompiledResourceStates() const override { return true; }
 
+    // The renderer owns this NRD instance and advances it only after the
+    // previous frame's submission decision. Never call NewFrame speculatively.
+    RecordingMode GetRecordingMode() const noexcept override { return RecordingMode::External; }
+
     EQueueType GetQueueType() const override {
         return EQueueType::Graphics;
     }
@@ -344,76 +337,26 @@ public:
     void Execute(const VulkanDispatchContext& context) const override {
         auto& nrd_integration = nrd_interface->nrd.integration;
         auto& nri             = nrd_interface->nrd.nri;
+        auto& commands        = nrd_interface->GetCommandBuffer(context.cmd_list);
+        std::array<nri::TextureBarrierDesc, NRDInterface::resource_slot_count> states{};
         nrd::UserPool user_pool{};
-
-        nrd_integration.NewFrame();
-        CHECK_ASSERT(
-            nrd_integration.SetCommonSettings(frame->GetCommonSettings()),
-            "Failed to apply immutable NRD common settings"
-        );
-        for (uint8 index = 0;
-             index < uint8(NRDInterface::EResourceSlot::OUT_DIFFUSE);
-             ++index) {
-            const auto slot =
-                static_cast<NRDInterface::EResourceSlot>(index);
-            const TextureRef& texture = frame->GetResource(slot);
-            if (texture) {
-                nrd_interface->SetInput(user_pool, slot, texture);
-            }
-        }
-        for (uint8 index =
-                 uint8(NRDInterface::EResourceSlot::OUT_DIFFUSE);
-             index < NRDInterface::resource_slot_count;
-             ++index) {
-            const auto slot =
-                static_cast<NRDInterface::EResourceSlot>(index);
-            const TextureRef& texture = frame->GetResource(slot);
-            if (texture) {
-                nrd_interface->SetOutput(user_pool, slot, texture);
-            }
-        }
-        // RDG establishes these entry states on every invocation. Cached NRI
-        // wrappers must not carry the previous denoiser's public boundary into
-        // a new graph (RELAX reads motion; REBLUR may also write it).
         for (uint8 index = 0; index < NRDInterface::resource_slot_count; ++index) {
-            const auto        slot    = static_cast<NRDInterface::EResourceSlot>(index);
-            const TextureRef& texture = frame->GetResource(slot);
-            if (texture) {
-                auto& state =
-                    nrd_interface->texture_barrier_descs[index].at(uint64(ResourceCast(texture)->GetHandle())
-                    );
+            const auto slot = static_cast<NRDInterface::EResourceSlot>(index);
+            if (const auto& texture = frame->GetResource(slot)) {
+                auto& state = states[index];
+                state = nrd_interface->GetTextureDescription(slot, texture);
                 state.before = state.after = PublicState(slot);
+                nrd::Integration_SetResource(user_pool, nrd_interface->ResourceSlot(slot), &state);
             }
         }
-        //=======================================================================================================
-        // RENDER - DENOISE
-        //=======================================================================================================
-        // Wrap a command buffer
-        if (nrd_interface->cmd_lists_on_use.contains(uint64(context.cmd_list))) {
-            nri.cmd_list =
-                nrd_interface->cmd_lists_on_use[uint64(context.cmd_list)];
-        } else {
-            nri::CommandBufferVKDesc cmd_buffer_desc = {};
-            cmd_buffer_desc.commandQueueType         = nri::CommandQueueType::GRAPHICS;
-            cmd_buffer_desc.vkCommandBuffer          = context.cmd_list;
-            CHECK_ASSERT(
-                nri.rhi.CreateCommandBufferVK(
-                    *nri.device, cmd_buffer_desc, nri.cmd_list
-                ) == nri::Result::SUCCESS,
-                "Failed to wrap the Vulkan command buffer for NRD"
-            );
-            nrd_interface->cmd_lists_on_use[uint64(context.cmd_list)] =
-                nri.cmd_list;
-        }
 
-        const nrd::Denoiser denoiser = frame->GetDenoiser();
-        const nrd::Identifier denoiser_id = nrd::Identifier(denoiser);
-        nrd_integration.Denoise(
-            &denoiser_id,
-            1,
-            *nri.cmd_list,
-            user_pool
-        );
+        // Finish all fallible wrapper creation before advancing SDK history.
+        nrd_integration.NewFrame();
+        if (!nrd_integration.SetCommonSettings(frame->GetCommonSettings())) {
+            throw std::runtime_error("Failed to apply immutable NRD common settings");
+        }
+        const nrd::Identifier denoiser_id = nrd::Identifier(frame->GetDenoiser());
+        nrd_integration.Denoise(&denoiser_id, 1, commands, user_pool);
 
         // NRD owns all internal transitions. Restore every public resource to
         // the declared pass state using NRD's actual final state, including
@@ -427,8 +370,7 @@ public:
             if (!texture) {
                 continue;
             }
-            auto& state =
-                nrd_interface->texture_barrier_descs[index].at(uint64(ResourceCast(texture)->GetHandle()));
+            auto& state = states[index];
             const auto declared = PublicState(slot);
             if (state.after.access != declared.access || state.after.layout != declared.layout ||
                 state.after.stages != declared.stages) {
@@ -436,9 +378,9 @@ public:
             }
         }
         if (barriers.textureNum != 0) {
-            nri.rhi.CmdBarrier(*nri.cmd_list, barriers);
+            nri.rhi.CmdBarrier(commands, barriers);
         }
-        // IMPORTANT: NRD integration binds own descriptor pool, don't forget to re-bind back your pool (heap)
+        // NRD's descriptor bindings are confined to this secondary command buffer.
     }
 };
 

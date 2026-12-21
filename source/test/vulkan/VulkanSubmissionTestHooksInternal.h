@@ -48,20 +48,13 @@ void NotifyVulkanSubmissionBoundary(
 void NotifyVulkanSourceSubmitted(
     uint64     _batch_sequence,
     uint32     _source_index,
-    uint32     _original_source_index,
-    uint32     _source_segment_index,
-    uint32     _source_segment_count,
     EQueueType _queue,
-    uint64     _async_queue_scope,
-    bool       _cross_native_predecessor_wait
+    uint64     _async_queue_scope
 ) noexcept;
 
 void NotifyVulkanSourceTranslation(
     uint64                        _batch_sequence,
     uint32                        _source_index,
-    uint32                        _original_source_index,
-    uint32                        _source_segment_index,
-    uint32                        _source_segment_count,
     EQueueType                    _queue,
     uint32                        _native_queue_id,
     uint64                        _async_queue_scope,

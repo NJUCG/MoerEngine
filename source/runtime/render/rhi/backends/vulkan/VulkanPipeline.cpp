@@ -127,9 +127,9 @@ Array<VkDescriptorSetAndBindingMappingEXT> VulkanPipelineState::BuildHeapMapping
             if (!IsBindlessSet(set) && !binding.argument && !robust) {
                 if (!parameter_address)
                     parameter_address = reserve(sizeof(uint64));
-                binding.heap_push_offset = *parameter_address;
+                binding.push_data_offset = *parameter_address;
                 map.source = VK_DESCRIPTOR_MAPPING_SOURCE_PUSH_ADDRESS_EXT;
-                map.sourceData.pushAddressOffset = binding.heap_push_offset;
+                map.sourceData.pushAddressOffset = binding.push_data_offset;
                 continue;
             }
 
@@ -138,23 +138,23 @@ Array<VkDescriptorSetAndBindingMappingEXT> VulkanPipelineState::BuildHeapMapping
             index.heapArrayStride = size;
             index.heapIndexStride = 1;
             if (IsBindlessSet(set)) {
-                binding.heap_push_offset = reserve(sizeof(uint32));
+                binding.push_data_offset = reserve(sizeof(uint32));
                 if (IsPagedBindlessSet(set))
                     layout.table_page_bytes = uint64(reflection.descriptorCount) * size;
             } else if (type == VK_DESCRIPTOR_TYPE_SAMPLER) {
-                binding.heap_push_offset = reserve(sizeof(uint32));
+                binding.push_data_offset = reserve(sizeof(uint32));
                 index.heapIndexStride = size;
             } else {
                 if (!allocation_base)
                     allocation_base = reserve(sizeof(uint32));
-                binding.heap_push_offset = *allocation_base;
-                binding.heap_byte_offset = static_cast<uint32>(resource_descriptor_size);
-                index.heapOffset = *binding.heap_byte_offset;
+                binding.push_data_offset = *allocation_base;
+                binding.descriptor_offset = static_cast<uint32>(resource_descriptor_size);
+                index.heapOffset = *binding.descriptor_offset;
                 resource_descriptor_size += Moer::AlignUp<uint64>(
                     uint64(reflection.descriptorCount) * size, storage.GetStorageAlignment()
                 );
             }
-            index.pushOffset = binding.heap_push_offset;
+            index.pushOffset = binding.push_data_offset;
         }
     }
     return mappings;

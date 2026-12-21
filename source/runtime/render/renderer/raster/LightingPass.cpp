@@ -29,13 +29,13 @@ void FilterEnvironment(RasterContext& context) {
                         .Pixel("pipelines/raster/environment/EnvironmentFilter.frag.hlsl")
                         .Build<EnvironmentFilterPipeline>(std::move(info));
 
-    RenderGraph graph("FilterEnvironment", RenderGraph::QueueTopology::FromRHI());
+    RenderGraph graph("FilterEnvironment", RenderGraph::DeviceQueueTopology());
     const auto sky = ImportRasterTexture(graph, "Sky", textures.cubemap_tex.tex.Get());
     const auto bake = [&](std::string_view name, EEnvironmentFilter mode, uint32 size, uint32 mips) {
         auto target = context.device.CreateTexture(name, Extent2D(size, size), format, usage, mips);
         auto handle = graph.ImportTexture(name, target, {.mip_count = mips});
         graph.SetInitialState(handle, RenderGraph::TextureBoundary::Undefined,
-                              RenderGraph::QueueRole::None, RenderGraph::AccessMode::None);
+                              RenderGraph::QueueRole::Ignore, RenderGraph::AccessMode::None);
         graph.Export(handle, RenderGraph::TextureAccessType::Sampled,
                      RenderGraph::QueueRole::Graphics, RenderGraph::AccessMode::Read);
         for (uint32 mip = 0; mip < mips; ++mip) {

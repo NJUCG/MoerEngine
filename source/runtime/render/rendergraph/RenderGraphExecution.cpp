@@ -13,8 +13,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
-#include <condition_variable>
 #include <exception>
+#include <latch>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -22,9 +22,6 @@
 #include <utility>
 
 namespace Moer::Render {
-
-using RenderGraphDetail::ToRHIQueue;
-using RenderGraphDetail::ToRHIQueueBinding;
 
 const RenderGraph::ActiveRecordingOptions& RenderGraph::DefaultActiveRecordingOptions() {
     static const ActiveRecordingOptions options{};
@@ -42,23 +39,63 @@ struct MaterializedPassState {
     std::vector<RHIResourceAccess>                    accesses{};
     std::vector<BarrierCreateInfo>                    before{};
     std::vector<BarrierCreateInfo>                    after{};
-    std::vector<RenderGraphLowering::PhysicalBinding> keepalive{};
+    std::vector<RHIResource*>                        references{};
     Array<RHIRecordingFencePoint>                     wait_fences{};
     Array<RHIRecordingFencePoint>                     signal_fences{};
     uint64                                            async_queue_scope{0};
-
-    [[nodiscard]] bool RequiresCompletionLifetime() const {
-        return !before.empty() || !after.empty() || !keepalive.empty();
-    }
 };
+
+// Workers retain their slots for the duration of a group. Always join even
+// after a partial launch. The caller owns every referenced job and stream.
+template<typename Run>
+void DispatchRanges(size_t count, size_t width, Run&& run) {
+    std::atomic<size_t> next{width};
+    std::latch joined(static_cast<std::ptrdiff_t>(width));
+    GraphEventArray events;
+    events.reserve(width);
+    size_t launched = 0;
+    try {
+        for (; launched < width; ++launched) {
+            events.emplace_back(LambdaTask::Dispatch([&, slot = launched] {
+                for (size_t i = slot; i < count; i = next.fetch_add(1, std::memory_order_relaxed)) {
+                    run(i, slot);
+                }
+                joined.count_down();
+            }));
+        }
+    } catch (...) {
+        joined.count_down(static_cast<std::ptrdiff_t>(width - launched));
+        joined.wait();
+        throw;
+    }
+    joined.wait();
+}
+
+struct GraphicsSection {
+    Array<SharedPtr<CommandList>> streams;
+    const RenderGraph::ExternalPass* external = nullptr;
+};
+
+// The graph already lowered all transitions into and out of GENERAL. Keep
+// release at the end of this section and acquire before the next one's barriers.
+SharedPtr<CommandList> SplitExternalTransfers(MaterializedPassState& state) {
+    if (state.accesses.empty()) throw std::logic_error("external pass has no shared images");
+    auto acquire = MakeShared<CommandList>(EQueueType::Graphics);
+    auto after = std::exchange(state.after, {});
+    for (const auto& access : state.accesses) {
+        const auto& texture = std::get<TextureView>(access.resource);
+        auto barrier = BarrierCreateInfo::Transition(texture, access.state, access.state, access.texture_aspects);
+        barrier.queue_transfer = BarrierQueueTransfer::ReleaseToExternal(EQueueType::Graphics);
+        state.after.push_back(barrier);
+        barrier.queue_transfer = BarrierQueueTransfer::AcquireFromExternal(EQueueType::Graphics);
+        acquire->Barriers({barrier});
+    }
+    if (!after.empty()) acquire->Barriers(after);
+    return acquire;
+}
 
 } // namespace
 
-/**
- * Publishes ordered frontend CommandLists before their producers run. Serial
- * recording joins each neighboring group; native translation and submission
- * remain owned by RHI.
- */
 bool RenderGraph::ExecuteFrontendRecordingPlan(
     const RecordingSourceSetupCallback& configure_recording_source,
     bool                                parallel_recording_enabled,
@@ -67,6 +104,73 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
     const GpuProfilingOptions&          gpu_profiling,
     RenderGraphRecordingProfile*        recording_profile
 ) {
+    return RecordPlan(nullptr, nullptr, configure_recording_source, parallel_recording_enabled, publish_frontend_sources,
+                      active_recording, gpu_profiling, recording_profile);
+}
+
+CmdSubmit RenderGraph::GraphicsExecution::FinishRecording(CommandList& commands) {
+    auto submit = commands.FinishRecording();
+    if (wait.fence) {
+        submit.Wait(wait.fence.Get(), wait.value);
+        submit.callbacks.emplace_back([owner = wait.fence] {});
+    }
+    if (profile_frame) {
+        submit.SetProfilingPhase(wait.fence ? ERHIProfilingPhase::End : ERHIProfilingPhase::Complete);
+    }
+    wait = {};
+    return submit;
+}
+
+void RenderGraph::GraphicsExecution::SubmitBeforeExternal(CommandList& commands, const ExternalPass& external) {
+    const bool continuation = bool(wait.fence);
+    commands.Signal(external.release.fence, external.release.value);
+    auto prefix = FinishRecording(commands);
+    if (profile_frame) {
+        prefix.SetProfilingPhase(continuation ? ERHIProfilingPhase::Continue : ERHIProfilingPhase::Begin);
+    }
+    RHIExecutor::Get().Submit(std::move(prefix), ERHIExecSubmitFlags::FlushGPU);
+    if (!external.release.fence->WaitSubmitted(external.release.value)) {
+        throw std::runtime_error("graphics release was rejected before external work");
+    }
+    external.execute();
+    // The launch has returned. No other producer can publish a missing signal.
+    const std::atomic_bool do_not_wait{false};
+    if (!external.acquire.fence->WaitSubmitted(external.acquire.value, &do_not_wait)) {
+        throw std::runtime_error("external work did not publish the graphics acquire signal");
+    }
+    wait = external.acquire;
+}
+
+bool RenderGraph::ExecuteGraphicsPlan(
+    CommandList& commands, GraphicsExecution& execution, bool parallel_recording_enabled,
+    const GpuProfilingOptions& gpu_profiling, RenderGraphRecordingProfile* recording_profile
+) {
+    if (commands.GetQueueType() != EQueueType::Graphics || commands.HasManagedRecordingLease() ||
+        execution.wait.fence || GetCurrentRHIThreadRole() == ERHIThreadRole::RecordWorker) {
+        compile_error = "graphics execution requires an independent graphics stream";
+        return false;
+    }
+    try {
+        return RecordPlan(&commands, &execution, {}, parallel_recording_enabled, {}, {.enabled = true},
+                          gpu_profiling, recording_profile);
+    } catch (const std::exception& error) {
+        compile_error = std::string("graphics plan failed: ") + error.what();
+    } catch (...) {
+        compile_error = "graphics plan failed";
+    }
+    return false;
+}
+
+bool RenderGraph::RecordPlan(
+    CommandList* destination,
+    GraphicsExecution* graphics_execution,
+    const RecordingSourceSetupCallback& configure_recording_source,
+    bool parallel_recording_enabled,
+    const FrontendSourcePublisher& publish_frontend_sources,
+    const ActiveRecordingOptions& active_recording,
+    const GpuProfilingOptions& gpu_profiling,
+    RenderGraphRecordingProfile* recording_profile
+) {
     if (!compiled) {
         compile_error =
             "ExecuteFrontendRecordingPlan called before a successful Compile";
@@ -74,6 +178,12 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
     }
     if (executed) {
         compile_error = "a per-frame RenderGraph can only be executed once";
+        return false;
+    }
+    if (!graphics_execution && std::any_of(passes.begin(), passes.end(), [](const auto& pass) {
+            return bool(pass.external);
+        })) {
+        compile_error = "external work requires ExecuteGraphicsPlan";
         return false;
     }
     MOER_PROFILE_SCOPE("RenderGraph.ExecuteFrontendRecordingPlan");
@@ -132,15 +242,16 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         return false;
     }
 
+    if (!active_recording.enabled && !publish_frontend_sources) {
+        compile_error = "direct RDG submission requires active recording";
+        return false;
+    }
+
     std::vector<MaterializedPassState> active_pass_states(passes.size());
     TransientBindingReleaseGuard transient_release_guard{};
     bool active_async_multiqueue          = false;
     RenderGraphTransientAllocator* active_transient_allocator = nullptr;
     if (active_recording.enabled) {
-        if (active_recording.state_ownership != ERHIResourceStateOwnership::Compiled) {
-            compile_error = "active RDG recording requires compiled state ownership";
-            return false;
-        }
         active_transient_allocator =
             active_recording.transient_allocator != nullptr ?
                 active_recording.transient_allocator :
@@ -164,22 +275,26 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             compiled_plan.queue_batches.begin(),
             compiled_plan.queue_batches.end(),
             [](const CompiledQueueBatch& batch) {
-                return batch.queue.role != QueueRole::Graphics;
+                return batch.queue.queue != QueueRole::Graphics;
             }
         );
+        if (destination && (active_uses_non_graphics_queue || !lowered_plan.queue_syncs.empty())) {
+            compile_error = "merged recording only supports Graphics passes without queue synchronization";
+            return false;
+        }
         if (active_uses_non_graphics_queue) {
             if (!RenderDevice::IsInitialized()) {
                 compile_error =
                     "active non-Graphics queue lowering requires an initialized RHI";
                 return false;
             }
-            const QueueTopology runtime_topology = QueueTopology::FromRHI();
+            const QueueTopology runtime_topology = RenderGraph::DeviceQueueTopology();
             for (const auto& batch : compiled_plan.queue_batches) {
-                if (batch.queue.role == QueueRole::None ||
-                    batch.queue != runtime_topology.Resolve(batch.queue.role)) {
+                if (batch.queue.queue == QueueRole::Ignore ||
+                    batch.queue != runtime_topology.Resolve(batch.queue.queue)) {
                     compile_error =
                         "compiled queue topology does not match the initialized "
-                        "RHI; construct the graph with QueueTopology::FromRHI()";
+                        "RHI; construct the graph with RenderGraph::DeviceQueueTopology()";
                     return false;
                 }
             }
@@ -234,14 +349,14 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 return false;
             }
         }
-        for (const auto& pass_instructions : lowered_plan.passes) {
+        for (auto& pass_instructions : lowered_plan.passes) {
             if (!IsValidPass(pass_instructions.pass)) {
                 compile_error = "RenderGraph active lowering references an invalid pass";
                 return false;
             }
             auto& materialized = active_pass_states[pass_instructions.pass.pass_id];
-            materialized.keepalive = pass_instructions.keepalive;
-            materialized.accesses  = pass_instructions.accesses;
+            materialized.references = std::move(pass_instructions.references);
+            materialized.accesses   = std::move(pass_instructions.accesses);
             for (const auto& instruction : pass_instructions.before) {
                 if (!append_instruction(instruction, materialized.before, "before-pass")) {
                     return false;
@@ -285,34 +400,21 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 "failed to create active multi-queue synchronization";
             return false;
         }
-
-        for (uint32 pass_index = 0; pass_index < passes.size(); ++pass_index) {
-            const auto& state = active_pass_states[pass_index];
-            if (!state.RequiresCompletionLifetime()) {
-                continue;
-            }
-            if (state.keepalive.empty()) {
-                compile_error =
-                    "RenderGraph active lowering produced physical commands without keepalive "
-                    "ownership for pass '" +
-                    passes[pass_index].name + "'";
-                return false;
-            }
-        }
     }
 
     struct RecordingPass {
         PassHandle          pass{};
         std::string         pass_name{};
-        RecordCallback      record{};
         RHIPassRecordingSample* sample = nullptr;
         std::vector<RHIResourceAccess>                    accesses{};
         std::vector<BarrierCreateInfo>                    before{};
         std::vector<BarrierCreateInfo>                    after{};
-        std::vector<RenderGraphLowering::PhysicalBinding> keepalive{};
+        std::vector<RHIResource*>                        references{};
     };
     struct RecordingJob {
+        std::span<RHIPassRecordingSample> samples{};
         Array<RecordingPass> passes{};
+        std::shared_ptr<Array<RecordCallback>> callbacks{};
         SharedPtr<CommandList> command_list{};
         RHIRecordingGateRef completion{};
         RHIQueueBinding     gpu_profile_queue_binding{};
@@ -326,10 +428,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
     struct RecordingError {
         std::mutex  mutex{};
         std::string message{};
-    };
-    struct RecordingLifetime {
-        std::vector<RenderGraphLowering::PhysicalBinding> keepalive{};
-        Array<RecordCallback>                            records{};
     };
     struct PendingGateGuard {
         const Array<RHIRecordingGateRef>* gates{nullptr};
@@ -371,56 +469,41 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         SharedPtr<CommandList>                    command_list{};
         CommandList::ManagedRecordingLease        lease{};
     };
-    struct ActiveRecordingTransactionGuard {
-        RHIRecordingGateRef* commit{nullptr};
-        Array<ManagedRecordingOwner>* owners{nullptr};
-        bool armed{false};
+    struct ManagedRecordings {
+        Array<ManagedRecordingOwner> owners;
+        RHIRecordingGateRef          commit_gate;
+        Array<RHIRecordingSource>    sources;
+        RHIRecordingObserverRef      submission_observers;
 
-        void ReleaseLeases() noexcept {
-            if (owners == nullptr) {
-                return;
-            }
-            for (auto& owner : *owners) {
-                owner.lease.Release();
-            }
-            owners->clear();
+        void Track(Array<RHIRecordingSource>&& ranges) {
+            // Registration captures this generation's waiters. The remaining
+            // handoff must not strand an observed range outside the owner.
+            static_assert(std::is_nothrow_move_constructible_v<RHIRecordingSource>);
+            sources.reserve(sources.size() + ranges.size());
+            ObserveRecording(submission_observers, ranges);
+            for (auto& range : ranges) sources.emplace_back(std::move(range));
         }
 
-        ~ActiveRecordingTransactionGuard() {
-            if (!armed) {
-                return;
-            }
-            // Release the frontend mutation lock before failing the commit
-            // gate. The RHI handoff may wake immediately and drain rejected
-            // sources on its executor thread.
-            ReleaseLeases();
-            if (commit != nullptr && *commit) {
-                (*commit)->Fail();
-            }
+        ~ManagedRecordings() {
+            owners.clear();
+            if (commit_gate) { commit_gate->Fail(); }
+            if (submission_observers) DiscardRecording(submission_observers, sources);
         }
 
-        bool Commit() noexcept {
-            if (!armed || commit == nullptr || !*commit) {
-                return true;
-            }
-            // A successful commit is the only point at which the RHI worker
-            // may seal graph-managed CommandLists.
-            ReleaseLeases();
-            if (!(*commit)->Signal()) {
-                return false;
-            }
-            armed = false;
-            return true;
+        bool Finish() noexcept {
+            owners.clear();
+            auto gate = std::move(commit_gate);
+            return !gate || gate->Signal();
         }
     };
 
-    // One shared commit gate prevents a partially recorded active graph from
-    // becoming visible to RHI when a later pass fails.
-    RHIRecordingGateRef active_recording_commit{};
-    Array<ManagedRecordingOwner> active_recording_owners{};
+    ManagedRecordings recordings;
+    Array<GraphicsSection> sections;
+    if (destination) sections.emplace_back();
+    Array<std::shared_ptr<RHITranslationWorker>> translators;
     try {
-        if (active_recording.enabled) {
-            active_recording_commit = RHIRecordingGate::Create();
+        if (active_recording.enabled && publish_frontend_sources) {
+            recordings.commit_gate = RHIRecordingGate::Create();
         }
     } catch (const std::exception& exception) {
         compile_error =
@@ -431,11 +514,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
         compile_error = "failed to create active recording transaction";
         return false;
     }
-    ActiveRecordingTransactionGuard active_transaction_guard{
-        .commit = &active_recording_commit,
-        .owners = &active_recording_owners,
-        .armed  = active_recording.enabled,
-    };
     executed = true;
 
     auto store_error = [](const std::shared_ptr<RecordingError>& error, std::string message) {
@@ -444,23 +522,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             error->message = std::move(message);
         }
     };
-    auto attach_recording_lifetime = [](RecordingJob& job) {
-        auto lifetime = std::make_shared<RecordingLifetime>();
-        size_t resource_count = 0;
-        for (const auto& pass : job.passes) {
-            resource_count += pass.keepalive.size();
-        }
-        lifetime->keepalive.reserve(resource_count);
-        lifetime->records.reserve(job.passes.size());
-        for (auto& pass : job.passes) {
-            for (auto& resource : pass.keepalive) {
-                lifetime->keepalive.emplace_back(std::move(resource));
-            }
-            lifetime->records.emplace_back(std::move(pass.record));
-        }
-        job.command_list->KeepAlive(std::move(lifetime));
-    };
-
     const auto& units = compiled_plan.frontend_record_units;
     std::vector<uint8> split_before(units.size(), 0);
     for (size_t index = 0; index < units.size(); ++index) {
@@ -482,9 +543,24 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
     const uint32 worker_count = TaskGraph::IsInitialized() ?
                                     TaskGraph::GetInterface().GetWorkerThreadCount() :
                                     1;
+    // Nested graphs share their enclosing scope. Decide this before dispatch
+    // so no independently recorded child ever has to be replayed.
+    const bool translate_ranges = active_recording.enabled && !publish_frontend_sources &&
+                                  GetCurrentRHIThreadRole() != ERHIThreadRole::RecordWorker &&
+                                  (!destination || destination->CanAppendNativeRanges());
     // Keep CPU dispatch boundaries, but allocate one exclusively owned stream
-    // per serial region or weighted parallel range, not one per pass.
+    // per serial region or weighted parallel range.
     for (const auto& dispatch_group : dispatches) {
+        const auto first_pass = units[dispatch_group.first_unit].pass.pass_id;
+        const auto* external = passes[first_pass].external.get();
+        SharedPtr<CommandList> acquire;
+        if (external) {
+            if (!graphics_execution || dispatch_group.unit_count != 1) {
+                compile_error = "external work must have a dedicated recording group";
+                return false;
+            }
+            acquire = SplitExternalTransfers(active_pass_states[first_pass]);
+        }
         const auto ranges = Detail::PartitionRecordingRange(
             units, dispatch_group, worker_count, split_before, timings.estimates
         );
@@ -501,17 +577,18 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             const auto& unit = units[range.first_unit];
             const auto  handle = unit.pass;
             auto&       pass   = passes[handle.pass_id];
-            const auto  queue  = ToRHIQueue(unit.target_queue.role);
+            const auto  queue  = unit.target_queue.queue;
             if (!pass.record || queue == EQueueType::Ignore) {
                 compile_error = "compiled recording pass has an invalid callback or queue: " + pass.name;
                 return false;
             }
 
             RecordingJob job{
+                .samples = samples,
                 .command_list = MakeShared<CommandList>(queue),
                 .completion   = RHIRecordingGate::Create(),
                 .gpu_profile_queue_binding =
-                    ToRHIQueueBinding(unit.target_queue),
+                    unit.target_queue,
                 .gpu_profile_source_order =
                     gpu_profiling.try_bind_source ?
                         gpu_profiling.source_order_base +
@@ -526,27 +603,35 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 job.translate_execution_class
             );
             job.passes.reserve(range.unit_count);
+            job.callbacks = std::make_shared<Array<RecordCallback>>();
+            job.callbacks->reserve(range.unit_count);
             Array<ExecutedPassInfo> source_passes;
             if (configure_recording_source) { source_passes.reserve(range.unit_count); }
             for (uint32 offset = 0; offset < range.unit_count; ++offset) {
                 const auto& member_unit = units[range.first_unit + offset];
                 auto& member = passes[member_unit.pass.pass_id];
-                if (!member.record || ToRHIQueue(member_unit.target_queue.role) == EQueueType::Ignore) {
+                if (!member.record || member_unit.target_queue.queue == EQueueType::Ignore) {
                     compile_error = "compiled recording pass has an invalid callback or queue: " + member.name;
                     return false;
                 }
                 RecordingPass recording_pass{
                     .pass = member_unit.pass,
                     .pass_name = member.name,
-                    .record = member.record,
                     .sample = samples.empty() ? nullptr : &samples[offset],
                 };
                 if (active_recording.enabled) {
                     auto& pass_state = active_pass_states[member_unit.pass.pass_id];
                     recording_pass.before = std::move(pass_state.before);
                     recording_pass.after = std::move(pass_state.after);
-                    recording_pass.keepalive = std::move(pass_state.keepalive);
+                    recording_pass.references = std::move(pass_state.references);
                     recording_pass.accesses  = std::move(pass_state.accesses);
+                }
+                // Logical-only recording has no GPU handoff. Its graph still
+                // owns the declared parameters even if the observer drops the stream.
+                if (active_recording.enabled) {
+                    job.callbacks->emplace_back(std::move(member.record));
+                } else {
+                    job.callbacks->emplace_back(member.record);
                 }
                 job.passes.emplace_back(std::move(recording_pass));
                 if (configure_recording_source) {
@@ -556,7 +641,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             RHIRecordingSource source{
                 .command_list = job.command_list,
                 .completion   = job.completion,
-                .commit       = active_recording_commit,
+                .commit       = recordings.commit_gate,
             };
             if (unit.native_translate_class !=
                 ERHITranslateExecutionClass::Parallel) {
@@ -578,7 +663,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 try {
                     auto lease =
                         job.command_list->AcquireManagedRecordingLease();
-                    active_recording_owners.emplace_back(
+                    recordings.owners.emplace_back(
                         ManagedRecordingOwner{
                             .command_list = job.command_list,
                             .lease        = std::move(lease),
@@ -616,7 +701,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 }
                 if (source.command_list != job.command_list ||
                     source.completion != job.completion ||
-                    source.commit != active_recording_commit) {
+                    source.commit != recordings.commit_gate) {
                     compile_error = "recording source configuration changed ownership for pass '" +
                                     pass.name + "'";
                     return false;
@@ -637,8 +722,8 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                         pass.name + "'; the gate must remain pending until recording finishes";
                     return false;
                 }
-                if (active_recording_commit &&
-                    active_recording_commit->Status() !=
+                if (recordings.commit_gate &&
+                    recordings.commit_gate->Status() !=
                         ERHIRecordingStatus::Pending) {
                     compile_error =
                         "recording source configuration completed the active "
@@ -650,7 +735,6 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     source.command_list->HasGpuScopeRecorder() ||
                     source.command_list
                         ->IsLegacyGpuProfilingSuppressedForGeneration() ||
-                    source.command_list->HasExplicitResourceStateOwnership() ||
                     source.command_list->GetTranslateExecutionClass() !=
                         unit.native_translate_class) {
                     compile_error =
@@ -681,26 +765,22 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 job.gpu_profile_bound =
                     bind_outcome == GpuProfileBindOutcome::Bound;
             }
+        } else if (graphics_execution && parallel_recording_enabled) {
+            // The legacy profiler owns one mutable timestamp table for a whole
+            // submission. Keep labels on workers and use per-range queries
+            // only when the caller has explicitly bound a capture source.
+            for (auto& job : jobs) job.command_list->SuppressLegacyGpuProfilingForGeneration();
         }
 
         PendingGateGuard pending_gate_guard{.gates = &producer_gates};
 
         const auto error = std::make_shared<RecordingError>();
         auto run_job =
-            [error, store_error, attach_recording_lifetime,
-             owns_explicit_state = active_recording.enabled,
-             state_ownership = active_recording.state_ownership](RecordingJob job) mutable {
+            [error, store_error,
+             owns_explicit_state = active_recording.enabled](RecordingJob job, RHITranslationWorker* worker) noexcept {
             RHIThreadRoleScope record_owner(ERHIThreadRole::RecordWorker);
             ProducerGateGuard producer_gate_guard{.gate = job.completion};
             std::string_view pass_name = job.passes.front().pass_name;
-            bool lifetime_attached = false;
-            auto attach_lifetime = [&] {
-                if (lifetime_attached) {
-                    return;
-                }
-                attach_recording_lifetime(job);
-                lifetime_attached = true;
-            };
             auto fail_job =
                 [&](std::string_view detail, bool has_detail) noexcept {
                     try {
@@ -713,29 +793,17 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                         store_error(error, std::move(message));
                     } catch (...) {
                     }
-                    try {
-                        attach_lifetime();
-                    } catch (...) {
-                        try {
-                            store_error(
-                                error,
-                                "record pass '" + std::string(pass_name) +
-                                    "' failed while retaining its recording "
-                                    "lifetime"
-                            );
-                        } catch (...) {
-                        }
-                    }
                     job.completion->Fail();
                     producer_gate_guard.Disarm();
                 };
             try {
-                if (owns_explicit_state) {
-                    job.command_list->SetResourceStateOwnership(
-                        state_ownership
-                    );
-                }
-                for (auto& pass : job.passes) {
+                // A callback may own bytes borrowed by an upload or a completion callback.
+                // Attach it before recording, including on the failure path.
+                job.command_list->KeepAlive(job.callbacks);
+                for (size_t index = 0; index < job.passes.size(); ++index) {
+                    auto& pass = job.passes[index];
+                    auto& record = (*job.callbacks)[index];
+                    for (auto* resource : pass.references) { job.command_list->RetainResource(resource); }
                     pass_name = pass.pass_name;
                     ProfileDump::ScopedCpuProfile profile_scope("RenderGraph.Record", pass.pass_name);
                     RecordingTimings::PassTimer timer{pass.sample, *job.command_list};
@@ -751,16 +819,12 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                             GpuMarkerPalette::Pass(),
                             job.gpu_profile_bound ? EGpuMarkerMode::Timestamp : EGpuMarkerMode::Label
                         );
-                        pass.record(*job.command_list);
+                        record(*job.command_list);
                     } else {
-                        pass.record(*job.command_list);
+                        record(*job.command_list);
                     }
                     if (job.command_list->GetSealGeneration() != seal_generation) {
                         throw std::logic_error("record callback sealed its managed CommandList");
-                    }
-                    if (owns_explicit_state &&
-                        job.command_list->GetResourceStateOwnership() != state_ownership) {
-                        throw std::logic_error("record callback changed explicit state ownership");
                     }
                     if (job.command_list->GetTranslateExecutionClass() != job.translate_execution_class) {
                         throw std::logic_error("record callback changed its managed translation class");
@@ -770,7 +834,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                     }
                     if (!pass.after.empty()) { job.command_list->Barriers(pass.after); }
                 }
-                attach_lifetime();
+                if (worker) job.command_list->RecordNativeCommands(worker, job.samples);
                 if (!job.completion->Signal()) {
                     throw std::logic_error(
                         "recording completion gate was completed before its producer"
@@ -784,14 +848,14 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             }
         };
 
-        // Register the unfinished sources before dispatch. RHI owns stable
-        // source order; worker completion order is irrelevant.
+        // The graph keeps the command lists. Only custom hooks see unfinished
+        // sources, so only that path needs a mutation check.
         Array<uint64> publication_generations{};
-        publication_generations.reserve(jobs.size());
-        for (const auto& job : jobs) {
-            publication_generations.emplace_back(
-                job.command_list->GetSealGeneration()
-            );
+        if (publish_frontend_sources) {
+            publication_generations.reserve(jobs.size());
+            for (const auto& job : jobs) {
+                publication_generations.emplace_back(job.command_list->GetSealGeneration());
+            }
         }
         try {
             // Publication is an admission-only phase. The producers have not
@@ -802,11 +866,12 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             );
             if (publish_frontend_sources) {
                 publish_frontend_sources(std::move(frontend_sources));
+            } else if (destination) {
+                for (auto& source : frontend_sources) {
+                    sections.back().streams.push_back(std::move(source.command_list));
+                }
             } else {
-                RHIExecutor::Get().SubmitRecording(
-                    std::move(frontend_sources),
-                    ERHIExecSubmitFlags::None
-                );
+                recordings.Track(std::move(frontend_sources));
             }
         } catch (const std::exception& exception) {
             compile_error =
@@ -817,7 +882,7 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             compile_error = "failed to publish frontend sources";
             return false;
         }
-        for (size_t index = 0; index < jobs.size(); ++index) {
+        for (size_t index = 0; index < publication_generations.size(); ++index) {
             const auto& job = jobs[index];
             const bool expected_gpu_profile_recorder =
                 job.gpu_profile_requested &&
@@ -834,11 +899,10 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 job.command_list
                         ->IsLegacyGpuProfilingSuppressedForGeneration() !=
                     expected_legacy_profile_suppression ||
-                job.command_list->HasExplicitResourceStateOwnership() ||
                 job.command_list->GetTranslateExecutionClass() !=
                     job.translate_execution_class ||
-                (active_recording_commit &&
-                 active_recording_commit->Status() !=
+                (recordings.commit_gate &&
+                 recordings.commit_gate->Status() !=
                      ERHIRecordingStatus::Pending)) {
                 compile_error =
                     "frontend source publisher mutated pending source state for pass '" +
@@ -847,71 +911,37 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
             }
         }
 
-        // Dispatch only inside the compiler-approved group; serial modes use
-        // the same recording body inline.
-        const bool can_dispatch_parallel =
-            dispatch_group.parallel && jobs.size() > 1;
-        std::exception_ptr dispatch_error;
-        if (!can_dispatch_parallel) {
-            for (size_t index = 0; index < jobs.size(); ++index) {
-                run_job(std::move(jobs[index]));
-                if (producer_gates[index]->Status() != ERHIRecordingStatus::Succeeded) {
-                    for (size_t pending = index + 1; pending < jobs.size(); ++pending) {
-                        producer_gates[pending]->Fail();
-                    }
-                    break;
-                }
-            }
-        } else {
-            GraphEventArray record_task_events{};
-            record_task_events.reserve(jobs.size());
-            size_t dispatched_count = 0;
-            try {
-                for (; dispatched_count < jobs.size(); ++dispatched_count) {
-                    record_task_events.emplace_back(LambdaTask::Dispatch(
-                        [job = std::move(jobs[dispatched_count]), run_job]() mutable {
-                            run_job(std::move(job));
-                        }
-                    ));
-                }
-            } catch (...) {
-                // Allocation failure must not bypass the join or release leases
-                // while already dispatched producers are still writing.
-                dispatch_error = std::current_exception();
-                for (size_t index = dispatched_count; index < jobs.size(); ++index) {
-                    producer_gates[index]->Fail();
-                }
-            }
-            if (!record_task_events.empty()) {
-                // Do not use TaskGraph::WaitUntilTasksComplete here. On a named Render Thread that
-                // wait is allowed to pump the same named queue, which can execute the next
-                // RenderFrame re-entrantly while this frame still owns mutable renderer state.
-                // The producer gate is the handoff contract: Signal/Fail happens only after the
-                // worker has stopped mutating its CommandList, and its condition variable gives the
-                // caller the required happens-before edge without processing unrelated RT work.
-                // Keep record_task_events alive until every producer is terminal so the task/event
-                // ownership also remains explicit across the blocking join.
-                for (const auto& gate : producer_gates) {
-                    (void)gate->Wait();
-                }
+        const bool can_dispatch_parallel = dispatch_group.parallel && jobs.size() > 1;
+        const size_t width = can_dispatch_parallel ? std::min<size_t>(jobs.size(), worker_count) : 1;
+        // Merged lists share a single GPU retirement point. Independent submissions
+        // need separate workspaces even when the same task records both of them.
+        if (translate_ranges) {
+            const size_t needed = destination ? width : jobs.size();
+            if (!destination) translators.clear();
+            while (translators.size() < needed) {
+                const auto queue = destination ? destination->GetQueueType() :
+                                   jobs[translators.size()].command_list->GetQueueType();
+                translators.push_back(CommandList::CreateTranslationWorker(queue));
             }
         }
-
-        bool group_succeeded = true;
-        for (const auto& gate : producer_gates) {
-            group_succeeded =
-                gate->Wait() == ERHIRecordingStatus::Succeeded && group_succeeded;
-        }
-        if (dispatch_error) {
+        const auto run = [&](size_t i, size_t slot) noexcept {
+            run_job(std::move(jobs[i]), translate_ranges ? translators[destination ? slot : i].get() : nullptr);
+        };
+        if (can_dispatch_parallel) {
             try {
-                std::rethrow_exception(dispatch_error);
-            } catch (const std::exception& exception) {
-                compile_error = std::string("failed to dispatch recording task: ") + exception.what();
+                DispatchRanges(jobs.size(), width, run);
             } catch (...) {
                 compile_error = "failed to dispatch recording task";
+                return false;
             }
-            return false;
+        } else {
+            for (size_t i = 0; i < jobs.size(); ++i) {
+                run(i, 0);
+                if (producer_gates[i]->Status() != ERHIRecordingStatus::Succeeded) break;
+            }
         }
+        const bool group_succeeded = std::all_of(producer_gates.begin(), producer_gates.end(),
+            [](const auto& gate) { return gate->Status() == ERHIRecordingStatus::Succeeded; });
         if (!group_succeeded) {
             std::lock_guard lock(error->mutex);
             compile_error =
@@ -951,13 +981,32 @@ bool RenderGraph::ExecuteFrontendRecordingPlan(
                 );
             }
         }
+        if (external) {
+            sections.back().external = external;
+            sections.emplace_back().streams.push_back(std::move(acquire));
+            translators.clear();
+        }
         pending_gate_guard.Disarm();
     }
-    // Make the already-published active graph consumable only after every
-    // producer has succeeded.
-    if (!active_transaction_guard.Commit()) {
+    // All workers have joined. Release leases before sealing the complete graph.
+    if (!recordings.Finish()) {
         compile_error =
             "active recording transaction gate completed before graph commit";
+        return false;
+    }
+    // Assemble all private lists before the first irreversible queue handoff.
+    for (auto& section : sections) {
+        if (section.streams.empty()) continue;
+        auto& streams = section.streams;
+        auto& assembled = *streams.front();
+        for (size_t i = 1; i < streams.size(); ++i) assembled.AppendRecorded(std::move(*streams[i]));
+    }
+    for (auto& section : sections) {
+        if (!section.streams.empty()) destination->AppendRecorded(std::move(*section.streams.front()));
+        if (section.external) graphics_execution->SubmitBeforeExternal(*destination, *section.external);
+    }
+    if (recordings.submission_observers && !SubmitRecorded(recordings.submission_observers, recordings.sources)) {
+        compile_error = "failed to publish the completed graph recording";
         return false;
     }
     timings.Commit(*this);

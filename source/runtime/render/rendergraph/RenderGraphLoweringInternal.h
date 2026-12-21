@@ -94,16 +94,15 @@ private:
         return index == RenderGraph::InvalidIndex ? nullptr : &candidate.passes[index];
     }
 
-    [[nodiscard]] PhysicalBinding BindingFor(RenderGraph::ResourceHandle handle) const {
-        const auto&     resource = graph.resources[handle.resource_id];
-        PhysicalBinding binding{
-            .resource = handle,
-            .kind     = resource.kind,
-        };
-        if (resource.kind == ResourceKind::Texture) {
-            binding.texture = resource.physical_texture;
-        } else if (resource.kind == ResourceKind::Buffer) {
-            binding.buffer = resource.physical_buffer;
+    [[nodiscard]] const PhysicalBinding& BindingFor(RenderGraph::ResourceHandle handle) {
+        auto& binding = candidate.bindings[handle.resource_id];
+        if (binding.kind == ResourceKind::Token) {
+            const auto& resource = graph.resources[handle.resource_id];
+            binding.resource     = handle;
+            binding.kind         = resource.kind;
+            binding.texture      = resource.physical_texture;
+            binding.buffer       = resource.physical_buffer;
+            MOER_RDG_COUNT(KeepaliveBindings, 1);
         }
         return binding;
     }
@@ -119,7 +118,7 @@ private:
     [[nodiscard]] bool ValidateExecutionAndQueuePlan();
     [[nodiscard]] bool ValidateResourcesAndBoundaries();
     [[nodiscard]] bool ValidateAliasAndBarrierPlacements();
-    [[nodiscard]] bool BuildPassesAndKeepalive();
+    [[nodiscard]] bool BuildPassAccesses();
     [[nodiscard]] bool ConvertAndPlaceBarriers();
     [[nodiscard]] bool ValidateBoundariesAndTransfers();
 

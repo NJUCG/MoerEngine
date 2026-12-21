@@ -1,3 +1,4 @@
+#include "rhi/RHICommandSubmissionInternal.h"
 #include "rhi/executor/RHIExecutorInternal.h"
 
 #include "log/LogSystem.h"
@@ -7,21 +8,22 @@
 #include <exception>
 #include <utility>
 
-namespace Moer::Render::RHIExecutorDetail {
+namespace Moer::Render {
+using namespace RHISubmissionDetail;
 
 namespace {
 void PublishPayloadCompletionErrors(
-    std::span<RHISubmissionRequest>         submits,
+    std::span<CmdSubmit>         submits,
     std::span<PreparedCommandListRejection> prepared,
     std::string_view                        reason,
     GpuCompletionPublishBatch               batch
 ) noexcept {
-    for (RHISubmissionRequest& entry : submits) {
+    for (CmdSubmit& entry : submits) {
         const GpuCompletionPublishBatch entry_batch =
-            entry.submit.gpu_completion_publish_batch.Valid() ?
-                entry.submit.gpu_completion_publish_batch :
+            entry.gpu_completion_publish_batch.Valid() ?
+                entry.gpu_completion_publish_batch :
                 batch;
-        entry.submit.PublishPendingGpuCompletionErrors(
+        entry.PublishPendingGpuCompletionErrors(
             reason, entry_batch
         );
     }
@@ -35,17 +37,17 @@ void PublishPayloadCompletionErrors(
 }
 
 void PublishPayloadQueryErrors(
-    std::span<RHISubmissionRequest>         submits,
+    std::span<CmdSubmit>         submits,
     std::span<PreparedCommandListRejection> prepared,
     std::string_view                        reason,
     QueryPublishBatch                       batch
 ) noexcept {
-    for (RHISubmissionRequest& entry : submits) {
+    for (CmdSubmit& entry : submits) {
         const QueryPublishBatch entry_batch =
-            entry.submit.query_publish_batch.Valid() ?
-                entry.submit.query_publish_batch :
+            entry.query_publish_batch.Valid() ?
+                entry.query_publish_batch :
                 batch;
-        entry.submit.PublishPendingQueryErrors(reason, entry_batch);
+        entry.PublishPendingQueryErrors(reason, entry_batch);
     }
     for (PreparedCommandListRejection& source : prepared) {
         if (source.payload) {
@@ -57,14 +59,14 @@ void PublishPayloadQueryErrors(
 }
 
 void NotifyPayloadCompletions(
-    std::span<RHISubmissionRequest>         submits,
+    std::span<CmdSubmit>         submits,
     std::span<PreparedCommandListRejection> prepared,
     GpuCompletionPublishBatch               batch
 ) noexcept {
-    for (RHISubmissionRequest& entry : submits) {
-        entry.submit.NotifyPendingGpuCompletions(
-            entry.submit.gpu_completion_publish_batch.Valid() ?
-                entry.submit.gpu_completion_publish_batch :
+    for (CmdSubmit& entry : submits) {
+        entry.NotifyPendingGpuCompletions(
+            entry.gpu_completion_publish_batch.Valid() ?
+                entry.gpu_completion_publish_batch :
                 batch
         );
     }
@@ -78,14 +80,14 @@ void NotifyPayloadCompletions(
 }
 
 void NotifyPayloadQueries(
-    std::span<RHISubmissionRequest>         submits,
+    std::span<CmdSubmit>         submits,
     std::span<PreparedCommandListRejection> prepared,
     QueryPublishBatch                       batch
 ) noexcept {
-    for (RHISubmissionRequest& entry : submits) {
-        entry.submit.NotifyPendingQueries(
-            entry.submit.query_publish_batch.Valid() ?
-                entry.submit.query_publish_batch :
+    for (CmdSubmit& entry : submits) {
+        entry.NotifyPendingQueries(
+            entry.query_publish_batch.Valid() ?
+                entry.query_publish_batch :
                 batch
         );
     }
@@ -97,11 +99,11 @@ void NotifyPayloadQueries(
 }
 
 void RejectPayloadSignals(
-    std::span<RHISubmissionRequest>         submits,
+    std::span<CmdSubmit>         submits,
     std::span<PreparedCommandListRejection> prepared
 ) noexcept {
-    for (RHISubmissionRequest& entry : submits) {
-        entry.submit.RejectPendingSignals();
+    for (CmdSubmit& entry : submits) {
+        entry.RejectPendingSignals();
     }
     for (PreparedCommandListRejection& source : prepared) {
         if (source.payload) {
@@ -185,7 +187,7 @@ void ResolveRejectedPresent(RHIPresentRequest* present) noexcept {
         present->receipt->Resolve(false);
     } catch (...) {
         try {
-            LOG_ERROR("[RHIExecutor] rejected Present receipt resolver threw");
+            LOG_ERROR("[RHISubmission] rejected Present receipt resolver threw");
         } catch (...) {
         }
     }
@@ -198,23 +200,23 @@ void ResolveRejectedPresent(RHIPresentRequest* present) noexcept {
 // responsibilities, while success callbacks must never run for work that did
 // not reach a GPU queue.  Keep this path backend-neutral and, importantly, run
 // user code only after all executor locks have been released.
-void FinalizeRejectedSubmissions(
-    Array<RHISubmissionRequest>&& submits,
+void RHIExecutorDetail::FinalizeRejectedSubmissions(
+    Array<CmdSubmit>&& submits,
     std::string_view              reason,
     RHIPresentRequest*            present
 ) noexcept {
     size_t callback_count         = 0;
     size_t success_callback_count = 0;
     size_t signal_count           = 0;
-    for (const RHISubmissionRequest& entry : submits) {
-        callback_count += entry.submit.callbacks.size();
-        success_callback_count += entry.submit.success_callbacks.size();
-        signal_count += entry.submit.signal_events.size();
+    for (const CmdSubmit& entry : submits) {
+        callback_count += entry.callbacks.size();
+        success_callback_count += entry.success_callbacks.size();
+        signal_count += entry.signal_events.size();
     }
 
     try {
         LOG_ERROR(
-            "[RHIExecutor] rejected {} frontend submit(s): {}; callbacks={} "
+            "[RHISubmission] rejected {} frontend submit(s): {}; callbacks={} "
             "success_callbacks_skipped={} signal_events_rejected={}",
             submits.size(),
             reason,
@@ -251,8 +253,8 @@ void FinalizeRejectedSubmissions(
     NotifyPayloadCompletions(submits, {}, completion_batch);
     NotifyPayloadQueries(submits, {}, query_batch);
 
-    for (RHISubmissionRequest& entry : submits) {
-        InvokeCallbacksNoThrow(entry.submit.callbacks, "[RHIExecutor] rejected submit");
+    for (CmdSubmit& entry : submits) {
+        InvokeCallbacksNoThrow(entry.callbacks, "[RHISubmission] rejected submit");
     }
 }
 
@@ -260,14 +262,14 @@ void FinalizeRejectedSubmissions(
 // asynchronously recorded source groups. If sealing one member fails, both
 // already-materialized submits and the untouched suffix must become terminal
 // before any Query or ordinary cleanup callback is allowed to run.
-void FinalizeRejectedCommandListGroup(
+void RHISubmissionDetail::FinalizeRejectedCommandListGroup(
     Array<CommandList>&                                command_lists,
     const Array<GpuCompletionCancellationView>&        completion_cancellations,
     const Array<QueryCancellationView>&                query_cancellations,
     Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
     Array<PreparedCommandListRejection>&               prepared,
     const Array<size_t>&                               materialized_source_indices,
-    Array<RHISubmissionRequest>&&                      submits,
+    Array<CmdSubmit>&&                      submits,
     RHIPresentRequest*                                 present,
     std::string_view                                   reason
 ) noexcept {
@@ -322,13 +324,13 @@ void FinalizeRejectedCommandListGroup(
     }
     NotifyPayloadQueries(submits, prepared, query_batch);
 
-    FinalizeRejectedSubmissions(std::move(submits), reason);
+    RHIExecutorDetail::FinalizeRejectedSubmissions(std::move(submits), reason);
 
     const size_t cleanup_callback_count =
-        CleanupPreparedRejections(prepared, "[RHIExecutor] rejected CommandList group");
+        CleanupPreparedRejections(prepared, "[RHISubmission] rejected CommandList group");
     try {
         LOG_ERROR(
-            "[RHIExecutor] rejected {} CommandList source(s): {}; "
+            "[RHISubmission] rejected {} CommandList source(s): {}; "
             "cleanup_callbacks={}",
             command_lists.size(),
             reason,
@@ -362,122 +364,9 @@ void RejectRecordingSignalMetadata(
     }
 }
 
-bool CanDrainRecordingSource(
-    const RHIRecordingSource& source
-) noexcept {
-    if (!source.completion ||
-        source.completion.Status() ==
-            ERHIRecordingStatus::Pending) {
-        return false;
-    }
-    if (source.commit &&
-        source.commit.Status() ==
-            ERHIRecordingStatus::Pending) {
-        return false;
-    }
-    // The recording and optional commit gates are the synchronization handoff
-    // for the producer-owned, non-atomic lease counter. Never inspect it while
-    // either gate remains Pending: RenderGraph releases the lease immediately
-    // before signaling its transaction gate.
-    return !source.command_list ||
-           !source.command_list->HasManagedRecordingLease();
-}
-
-bool PrepareNewlyDrainableSources(
-    std::span<RHIRecordingSource>                         sources,
-    std::span<CommandList::RecordingRejectionPreparation> rejection_preparations,
-    std::span<PreparedCommandListRejection>               prepared,
-    std::span<ERecordingRejectionState>                   rejection_states,
-    size_t&                                               drained_source_count,
-    size_t&                                               cleanup_callback_count
-) noexcept {
-    bool prepared_any = false;
-    for (size_t source_index = 0;
-         source_index < sources.size();
-         ++source_index) {
-        if (rejection_states[source_index] != ERecordingRejectionState::ProducerOwned) {
-            continue;
-        }
-        RHIRecordingSource& source = sources[source_index];
-        if (!CanDrainRecordingSource(source)) {
-            continue;
-        }
-
-        rejection_states[source_index] = ERecordingRejectionState::SignalRejectionPending;
-        ++drained_source_count;
-        prepared_any = true;
-        if (!source.command_list) {
-            continue;
-        }
-        prepared[source_index].payload.emplace(
-            source.command_list->PrepareRecordingRejectionDrain(
-                std::move(
-                    rejection_preparations[source_index]
-                )
-            )
-        );
-        cleanup_callback_count +=
-            prepared[source_index].payload->callbacks.size();
-    }
-    return prepared_any;
-}
-
-// Future cancellation is one transaction across the complete recording group.
-// Completion/Query errors are published before any Fence rejection. A later
-// pass notifies only sources whose ownership and signal rejection are complete.
-// Mutable sources publish Error so Wait/Get remain bounded during shutdown,
-// but defer callback notification until their CommandList is safely owned.
-void PublishRecordingErrorsAndNotifyOwnedSources(
-    Array<RHIRecordingSource>&                sources,
-    std::string_view                          reason,
-    std::span<const ERecordingRejectionState> rejection_states,
-    std::span<PreparedCommandListRejection>   prepared
-) noexcept {
-    // Notification follows recorded rejection progress. Never resample producer
-    // gates between signal rejection and callback notification.
-    assert(rejection_states.size() == sources.size());
-
-    const GpuCompletionPublishBatch completion_batch =
-        GpuCompletionBackendAccess::BeginPublishBatch();
-    for (RHIRecordingSource& source : sources) {
-        (void)source.gpu_completion_cancellation.PublishCancellation(reason, completion_batch);
-    }
-    PublishPayloadCompletionErrors({}, prepared, reason, completion_batch);
-
-    const QueryPublishBatch query_batch =
-        QueryBackendAccess::BeginPublishBatch();
-    for (RHIRecordingSource& source : sources) {
-        (void)source.query_cancellation.PublishCancellation(
-            reason, query_batch
-        );
-    }
-    PublishPayloadQueryErrors({}, prepared, reason, query_batch);
-    for (size_t source_index = 0; source_index < sources.size();
-         ++source_index) {
-        if (rejection_states[source_index] != ERecordingRejectionState::ProducerOwned) {
-            sources[source_index].gpu_completion_cancellation.NotifyCancellation(
-                completion_batch
-            );
-            sources[source_index].gpu_completion_cancellation.NotifyPublishedCancellation();
-        }
-    }
-    NotifyPayloadCompletions({}, prepared, completion_batch);
-    for (size_t source_index = 0; source_index < sources.size();
-         ++source_index) {
-        if (rejection_states[source_index] == ERecordingRejectionState::ProducerOwned) {
-            continue;
-        }
-        sources[source_index].query_cancellation.NotifyCancellation(
-            query_batch
-        );
-        sources[source_index].query_cancellation.NotifyPublishedCancellation();
-    }
-    NotifyPayloadQueries({}, prepared, query_batch);
-}
-
 } // namespace
 
-void FinalizeRejectedBackendBatch(RHISubmissionBatch&& batch, std::string_view reason) noexcept {
+void RHIExecutorDetail::FinalizeRejectedBackendBatch(RHISubmissionBatch&& batch, std::string_view reason) noexcept {
     RHIPresentRequest* present =
         batch.present.has_value() ? &*batch.present : nullptr;
     FinalizeRejectedSubmissions(
@@ -485,143 +374,20 @@ void FinalizeRejectedBackendBatch(RHISubmissionBatch&& batch, std::string_view r
     );
 }
 
-void FinalizeCancelledRecordingSources(
-    Array<RHIRecordingSource>&& sources,
-    std::string_view            reason,
-    Array<CommandList::RecordingRejectionPreparation>&
-                                         rejection_preparations,
-    Array<PreparedCommandListRejection>& prepared,
-    Array<ERecordingRejectionState>&     rejection_states
-) noexcept {
-    // A source protected by an incomplete recording gate must remain opaque:
-    // even reading IsEmpty(), let alone draining callbacks, races its producer.
-    // Once both gates are terminal and the managed lease is released, ordinary
-    // callbacks still own CPU/resource cleanup even when shutdown cancels the
-    // FIFO before the source can be materialized. Success-only callbacks must
-    // never run because no GPU submission was published.
-    assert(
-        rejection_preparations.size() == sources.size() &&
-        prepared.size() == sources.size() &&
-        rejection_states.size() == sources.size()
-    );
-    std::fill(
-        rejection_states.begin(),
-        rejection_states.end(),
-        ERecordingRejectionState::ProducerOwned
-    );
-    size_t drained_source_count   = 0;
-    size_t cleanup_callback_count = 0;
-    // Publish host Errors for the complete group before invoking any
-    // Fence::Reject hook. Initially every rejection state is ProducerOwned, so
-    // no callback is released. The fixed-point loop below discovers and detaches
-    // drainable sources, while opaque sources remain callback-deferred.
-    PublishRecordingErrorsAndNotifyOwnedSources(
-        sources, reason, rejection_states, prepared
-    );
-
-    // Detach every newly drainable source before its metadata or
-    // payload Fence rejection. A rejection hook may synchronously complete
-    // another producer/commit gate; the next iteration detaches that newly
-    // owned generation before touching any of its re-entrant observers.
-    while (PrepareNewlyDrainableSources(
-        sources, rejection_preparations, prepared, rejection_states, drained_source_count, cleanup_callback_count
-    )) {
-        for (size_t source_index = 0; source_index < sources.size(); ++source_index) {
-            if (rejection_states[source_index] == ERecordingRejectionState::SignalRejectionPending) {
-                RejectRecordingSignalMetadata(sources[source_index], 0);
-            }
-        }
-        for (size_t source_index = 0;
-             source_index < prepared.size();
-             ++source_index) {
-            if (rejection_states[source_index] != ERecordingRejectionState::SignalRejectionPending) {
-                continue;
-            }
-            if (prepared[source_index].payload) {
-                prepared[source_index].payload->RejectPendingSignals();
-            }
-            rejection_states[source_index] = ERecordingRejectionState::SignalRejectionComplete;
-        }
-    }
-
-    // Sources still absent from the fixed point remain opaque and receive
-    // Error publication without callback release.
-    const size_t opaque_source_count =
-        sources.size() - drained_source_count;
-    PublishRecordingErrorsAndNotifyOwnedSources(
-        sources, reason, rejection_states, prepared
-    );
-    CleanupPreparedRejections(prepared, "[RHIExecutor] cancelled recording");
-
-    try {
-        LOG_WARNING(
-            "[RHIExecutor] rejected {} recording source(s): {}; "
-            "terminal_sources={} opaque_sources={} cleanup_callbacks={}",
-            sources.size(),
-            reason,
-            drained_source_count,
-            opaque_source_count,
-            cleanup_callback_count
-        );
-    } catch (...) {
-    }
-}
-
-void FinalizeFailedRecordingSources(
+void RHISubmissionDetail::FinalizeFailedRecordingSources(
     Array<RHIRecordingSource>&&                        sources,
+    std::span<const RecordingWaiters>                  waiters,
     std::string_view                                   reason,
     Array<CommandList::RecordingRejectionPreparation>& rejection_preparations,
     Array<PreparedCommandListRejection>&               prepared,
-    Array<ERecordingRejectionState>&                   rejection_states,
-    Array<RHISubmissionRequest>                        materialized_submits,
+    Array<CmdSubmit>                        materialized_submits,
     std::span<const size_t>                            metadata_signal_transfer_prefixes
 ) noexcept {
-    // Reject normally follows terminal producer/commit gates and released
-    // managed leases. Failed/partial CommandLists are then immutable and may be
-    // destructively drained for their ordinary cleanup callbacks.
-    // Detach every generation before publishing errors or invoking observers;
-    // rejected payloads retain cleanup ownership and never reach a backend.
-    const bool all_sources_drainable = std::all_of(
-        sources.begin(),
-        sources.end(),
-        [](const RHIRecordingSource& source) {
-            return CanDrainRecordingSource(source);
-        }
-    );
-    if (!all_sources_drainable) {
-        try {
-            LOG_ERROR(
-                "[RHIExecutor] failed recording group resolved before every producer became terminal"
-            );
-        } catch (...) {
-        }
-        // Materialization is entered only after the Executor work queue observes
-        // every prerequisite terminal. Keep this invariant explicit: an
-        // immutable prefix combined with an opaque producer cannot be safely
-        // notified as one transaction.
-        assert(materialized_submits.empty());
-        FinalizeCancelledRecordingSources(
-            std::move(sources),
-            "failed recording group still has a mutable producer",
-            rejection_preparations,
-            prepared,
-            rejection_states
-        );
-        if (!materialized_submits.empty()) {
-            FinalizeRejectedSubmissions(
-                std::move(materialized_submits),
-                "failed recording group still has a mutable producer"
-            );
-        }
-        return;
-    }
-
+    // The graph has joined every producer and released all managed leases.
+    // Detach every generation before publishing errors or invoking observers.
     const size_t source_count = sources.size();
-    assert(
-        rejection_preparations.size() == sources.size() &&
-        prepared.size() == sources.size() &&
-        rejection_states.size() == sources.size()
-    );
+    assert(waiters.size() == source_count);
+    assert(rejection_preparations.size() >= source_count && prepared.size() >= source_count);
     size_t cleanup_callback_count = 0;
     for (size_t source_index = 0; source_index < sources.size();
          ++source_index) {
@@ -645,8 +411,8 @@ void FinalizeFailedRecordingSources(
     // synchronously wait on every sibling without depending on callback order.
     const GpuCompletionPublishBatch completion_batch =
         GpuCompletionBackendAccess::BeginPublishBatch();
-    for (RHIRecordingSource& source : sources) {
-        (void)source.gpu_completion_cancellation.PublishCancellation(
+    for (const auto& waiter : waiters) {
+        (void)waiter.completion.PublishCancellation(
             reason, completion_batch
         );
     }
@@ -654,8 +420,8 @@ void FinalizeFailedRecordingSources(
 
     const QueryPublishBatch query_batch =
         QueryBackendAccess::BeginPublishBatch();
-    for (RHIRecordingSource& source : sources) {
-        (void)source.query_cancellation.PublishCancellation(
+    for (const auto& waiter : waiters) {
+        (void)waiter.query.PublishCancellation(
             reason, query_batch
         );
     }
@@ -674,32 +440,32 @@ void FinalizeFailedRecordingSources(
     }
     RejectPayloadSignals(materialized_submits, prepared);
 
-    for (RHIRecordingSource& source : sources) {
-        source.gpu_completion_cancellation.NotifyCancellation(
+    for (const auto& waiter : waiters) {
+        waiter.completion.NotifyCancellation(
             completion_batch
         );
-        source.gpu_completion_cancellation.NotifyPublishedCancellation();
+        waiter.completion.NotifyPublishedCancellation();
     }
     NotifyPayloadCompletions(materialized_submits, prepared, completion_batch);
-    for (RHIRecordingSource& source : sources) {
-        source.query_cancellation.NotifyCancellation(query_batch);
-        source.query_cancellation.NotifyPublishedCancellation();
+    for (const auto& waiter : waiters) {
+        waiter.query.NotifyCancellation(query_batch);
+        waiter.query.NotifyPublishedCancellation();
     }
     NotifyPayloadQueries(materialized_submits, prepared, query_batch);
 
-    for (RHISubmissionRequest& entry : materialized_submits) {
-        cleanup_callback_count += entry.submit.callbacks.size();
+    for (CmdSubmit& entry : materialized_submits) {
+        cleanup_callback_count += entry.callbacks.size();
         InvokeCallbacksNoThrow(
-            entry.submit.callbacks,
-            "[RHIExecutor] rejected materialized recording"
+            entry.callbacks,
+            "[RHISubmission] rejected materialized recording"
         );
-        entry.submit.callbacks.clear();
-        entry.submit.success_callbacks.clear();
+        entry.callbacks.clear();
+        entry.success_callbacks.clear();
     }
-    CleanupPreparedRejections(prepared, "[RHIExecutor] rejected recording");
+    CleanupPreparedRejections(prepared, "[RHISubmission] rejected recording");
     try {
         LOG_ERROR(
-            "[RHIExecutor] rejected {} completed recording source(s): {}; "
+            "[RHISubmission] rejected {} completed recording source(s): {}; "
             "materialized_submits={} cleanup_callbacks={}",
             source_count,
             reason,
@@ -710,4 +476,4 @@ void FinalizeFailedRecordingSources(
     }
 }
 
-} // namespace Moer::Render::RHIExecutorDetail
+} // namespace Moer::Render

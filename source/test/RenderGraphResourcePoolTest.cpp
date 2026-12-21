@@ -128,7 +128,7 @@ void InvokeCallbacks(Moer::Array<std::function<void()>>& callbacks) {
 }
 
 void CompleteSource(RHIRecordingSource& source) {
-    CmdSubmit submit = source.command_list->Submit();
+    CmdSubmit submit = source.command_list->FinishRecording();
     InvokeCallbacks(submit.callbacks);
     InvokeCallbacks(submit.success_callbacks);
     source.command_list.reset();
@@ -384,7 +384,7 @@ void TestUnusedTransientDoesNotAllocate(TestSuite& suite) {
     graph.SetInitialState(
         imported,
         RenderGraph::BufferBoundary::Undefined,
-        RenderGraph::QueueRole::None,
+        RenderGraph::QueueRole::Ignore,
         RenderGraph::AccessMode::None
     );
     graph.AddRecordPass(
@@ -1314,7 +1314,9 @@ void TestRecordReferenceRetainsCompletionLifetime(TestSuite& suite) {
         "reference-only recorded pass did not transfer ownership to Completion"
     );
     if (executed) {
-        CmdSubmit submit = sources.front().command_list->Submit();
+        CmdSubmit submit = sources.front().command_list->FinishRecording();
+        suite.Check(submit.lifetime && submit.lifetime->resources.size() == 1, test,
+                    "barriers, declared access and opaque references must share one RHI owner");
         InvokeCallbacks(submit.callbacks);
         suite.Check(
             pool.AvailableBufferCount() == 0,
@@ -1388,8 +1390,11 @@ void TestTransientExecutionContractsAndRollback(TestSuite& suite) {
     }
 
     constexpr std::string_view serial_test =
-        "allocation-backed transient rejects a BackendTracked destination";
+        "default destination materializes an allocation-backed transient";
     {
+        FactoryProbe probe{};
+        auto         pool = probe.MakePool();
+        RenderGraphTransientAllocator allocator(pool);
         bool callback_ran = false;
         RenderGraph graph("SerialTransientExecute");
         const auto transient =
@@ -1411,13 +1416,10 @@ void TestTransientExecutionContractsAndRollback(TestSuite& suite) {
         const bool compiled = graph.Compile();
         suite.Check(compiled, serial_test, graph.GetCompileError());
         CommandList merged(EQueueType::Graphics);
-        const bool executed = compiled && graph.RecordAndMergeFrontendCommands(merged, false);
+        const bool executed = compiled && graph.RecordAndMergeFrontendCommands(merged, false, {}, &allocator);
         suite.Check(
-            !executed && !callback_ran &&
-                graph.GetCompileError().find("Compiled destination") !=
-                    std::string::npos,
-            serial_test,
-            "BackendTracked merged recording exposed an allocation-backed transient"
+            executed && callback_ran && pool.BufferCount() == 1 && !graph.GetPhysicalBuffer(transient),
+            serial_test, graph.GetCompileError()
         );
     }
 
@@ -1517,7 +1519,6 @@ void TestMergedTransientLifetime(TestSuite& suite, bool parallel) {
     const bool compiled = graph.Compile();
     suite.Check(compiled, test, graph.GetCompileError());
     CommandList destination(EQueueType::Graphics);
-    destination.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     const bool recorded = compiled && graph.RecordAndMergeFrontendCommands(destination, parallel, {}, &allocator);
     suite.Check(recorded, test, graph.GetCompileError());
     suite.Check(first_identity && first_identity == second_identity, test,
@@ -1528,7 +1529,7 @@ void TestMergedTransientLifetime(TestSuite& suite, bool parallel) {
         pool.AvailableBufferCount() == 0 && pool.AvailableTextureCount() == 0,
         test, "an unsubmitted destination did not retain all transient owners");
     if (!recorded) return;
-    auto submit = destination.Submit();
+    auto submit = destination.FinishRecording();
     InvokeCallbacks(submit.callbacks);
     InvokeCallbacks(submit.success_callbacks);
     suite.Check(pool.AvailableBufferCount() == 0 && pool.AvailableTextureCount() == 0,
@@ -1590,7 +1591,6 @@ void TestMergedTransientRollback(TestSuite& suite, MergedFailure failure) {
     const bool compiled = graph.Compile();
     suite.Check(compiled, test, graph.GetCompileError());
     CommandList destination(EQueueType::Graphics);
-    destination.SetResourceStateOwnership(ERHIResourceStateOwnership::Compiled);
     int preserved = 0;
     destination.AddCallback([&] { ++preserved; });
     if (failure == MergedFailure::Commit) {
@@ -1606,7 +1606,7 @@ void TestMergedTransientRollback(TestSuite& suite, MergedFailure failure) {
     suite.Check(pool.BufferCount() == (failure == MergedFailure::Allocation ? 1u : 2u) &&
         pool.AvailableBufferCount() == pool.BufferCount(), test,
         "failed private streams retained transient owners");
-    auto submit = destination.Submit();
+    auto submit = destination.FinishRecording();
     suite.Check(submit.callbacks.size() == 1, test, "a failed graph appended its callback prefix");
     suite.Check(submit.cmds.size() == (failure == MergedFailure::Commit ? 2u : 0u), test,
         "a failed graph appended its command prefix");

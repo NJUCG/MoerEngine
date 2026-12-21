@@ -132,7 +132,7 @@ void ReverseTerminalOrderBuildsNestedHierarchyAndExclusiveTime() {
     list.PopScopeWithTimeScope();
     list.PopScopeWithTimeScope();
     list.PopScopeWithTimeScope();
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
 
     Expect(
         submit.query_tokens.size() == 3,
@@ -246,7 +246,7 @@ void FramesPopInBeginOrderAndSealIsOneShot() {
         )
     );
     RecordTimedScope(first_list, "FirstFrame");
-    CmdSubmit first_submit = first_list.Submit();
+    CmdSubmit first_submit = first_list.FinishRecording();
 
     CommandList second_list(EQueueType::Graphics);
     second_list.SetGpuScopeRecorder(
@@ -255,7 +255,7 @@ void FramesPopInBeginOrderAndSealIsOneShot() {
         )
     );
     RecordTimedScope(second_list, "SecondFrame");
-    CmdSubmit second_submit = second_list.Submit();
+    CmdSubmit second_submit = second_list.FinishRecording();
 
     Expect(
         stream.SealFrame(first) && stream.SealFrame(second),
@@ -332,21 +332,21 @@ void ManagedQueuesRemainIndependentTimestampDomains() {
         frame.CreateRecorder(graphics_binding, 7)
     );
     RecordTimedScope(graphics, "GraphicsRoot");
-    CmdSubmit graphics_submit = graphics.Submit();
+    CmdSubmit graphics_submit = graphics.FinishRecording();
 
     CommandList compute(EQueueType::Compute);
     compute.SetGpuScopeRecorder(
         frame.CreateRecorder(compute_binding, 7)
     );
     RecordTimedScope(compute, "ComputeRoot");
-    CmdSubmit compute_submit = compute.Submit();
+    CmdSubmit compute_submit = compute.FinishRecording();
 
     CommandList copy(EQueueType::Copy);
     copy.SetGpuScopeRecorder(
         frame.CreateRecorder(copy_binding, 7)
     );
     RecordTimedScope(copy, "CopyRoot");
-    CmdSubmit copy_submit = copy.Submit();
+    CmdSubmit copy_submit = copy.FinishRecording();
 
     Expect(
         stream.SealFrame(frame),
@@ -429,7 +429,7 @@ void ErrorCancelAndRejectAreExactlyOnce() {
             )
         );
         RecordTimedScope(list, "DirectError");
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         QueryToken token = submit.query_tokens.front();
         Expect(stream.SealFrame(frame), "error frame seal failed");
 
@@ -494,7 +494,7 @@ void ErrorCancelAndRejectAreExactlyOnce() {
             !cancellation.Cancel("duplicate cancellation"),
             "query cancellation was not one-shot"
         );
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         QueryToken token = submit.query_tokens.front();
         Expect(stream.SealFrame(frame), "cancelled frame seal failed");
 
@@ -534,7 +534,7 @@ void ErrorCancelAndRejectAreExactlyOnce() {
             )
         );
         RecordTimedScope(list, "Rejected");
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         QueryToken token = submit.query_tokens.front();
         Expect(stream.SealFrame(frame), "rejected frame seal failed");
 
@@ -574,7 +574,7 @@ void MalformedTimestampPayloadAndTopologyFailClosed() {
             )
         );
         RecordTimedScope(list, "MalformedDuration");
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         Expect(stream.SealFrame(frame), "malformed-duration frame seal failed");
 
         TimestampQueryResult malformed = Timestamp(0, 10);
@@ -607,7 +607,7 @@ void MalformedTimestampPayloadAndTopologyFailClosed() {
         list.PushScopeWithTimeScope("Parent");
         RecordTimedScope(list, "OversizedChild");
         list.PopScopeWithTimeScope();
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         Expect(stream.SealFrame(frame), "invalid-topology frame seal failed");
 
         ResolveTimestampAt(submit, 0, Timestamp(0, 10));
@@ -639,7 +639,7 @@ void MalformedTimestampPayloadAndTopologyFailClosed() {
         RecordTimedScope(list, "FirstChild");
         RecordTimedScope(list, "OverlappingChild");
         list.PopScopeWithTimeScope();
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         Expect(stream.SealFrame(frame), "overlap frame seal failed");
 
         ResolveTimestampAt(submit, 0, Timestamp(0, 100));
@@ -669,7 +669,7 @@ void MalformedTimestampPayloadAndTopologyFailClosed() {
         );
         RecordTimedScope(list, "RootA");
         RecordTimedScope(list, "OverlappingRootB");
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         Expect(stream.SealFrame(frame), "root-overlap frame seal failed");
 
         ResolveTimestampAt(submit, 0, Timestamp(0, 100));
@@ -700,7 +700,7 @@ void MalformedTimestampPayloadAndTopologyFailClosed() {
         );
         RecordTimedScope(list, "WrappedRootA");
         RecordTimedScope(list, "WrappedRootB");
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         Expect(stream.SealFrame(frame), "wrapped-root frame seal failed");
 
         ResolveTimestampAt(
@@ -752,7 +752,7 @@ void MalformedTimestampPayloadAndTopologyFailClosed() {
         list.PushScopeWithTimeScope("WrappedParent");
         RecordTimedScope(list, "WrappedChild");
         list.PopScopeWithTimeScope();
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         Expect(stream.SealFrame(frame), "wrapped frame seal failed");
 
         ResolveTimestampAt(
@@ -807,7 +807,7 @@ void ClosedModernStreamNeverFallsBackToLegacyProfiling() {
     );
     RecordTimedScope(list, "AfterClose");
 
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(
         submit.query_tokens.size() == 1,
         "closed modern stream recorded another native query"
@@ -889,7 +889,7 @@ void RecorderBindingIsImmutableUntilGenerationReset() {
         "one CommandList generation changed its stable GPU scope source"
     );
 
-    CmdSubmit first_submit = list.Submit();
+    CmdSubmit first_submit = list.FinishRecording();
     Expect(
         stream.SealFrame(first_frame),
         "immutable-binding first frame seal failed"
@@ -907,7 +907,7 @@ void RecorderBindingIsImmutableUntilGenerationReset() {
         second_frame.CreateRecorder(binding, 0)
     );
     RecordTimedScope(list, "NextGeneration");
-    CmdSubmit second_submit = list.Submit();
+    CmdSubmit second_submit = list.FinishRecording();
     Expect(
         stream.SealFrame(second_frame),
         "immutable-binding next frame seal failed"
@@ -937,7 +937,7 @@ void RecorderBindingIsImmutableUntilGenerationReset() {
             !legacy_first.HasGpuScopeRecorder(),
         "a CommandList generation mixed legacy and modern timed scopes"
     );
-    CmdSubmit legacy_submit = legacy_first.Submit();
+    CmdSubmit legacy_submit = legacy_first.FinishRecording();
     std::size_t legacy_timestamp_markers = 0;
     for (const auto& command : legacy_submit.cmds) {
         if (command->Type() == Command::EType::Scope &&
@@ -1058,7 +1058,7 @@ void SealWaitsForAdmissionsThatAlreadyStarted() {
     std::array<std::optional<CmdSubmit>, producer_count> submits{};
     bool all_queries_recorded = true;
     for (std::size_t index = 0; index < producer_count; ++index) {
-        submits[index].emplace(lists[index]->Submit());
+        submits[index].emplace(lists[index]->FinishRecording());
         if (submits[index]->query_tokens.size() != 1) {
             all_queries_recorded = false;
             continue;
@@ -1245,7 +1245,7 @@ void PerFrameAndGlobalScopeCapacityAreBoundedAndRecover() {
         RecordTimedScope(list, "FrameA");
         RecordTimedScope(list, "FrameB");
         RecordTimedScope(list, "FrameOverflow");
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         Expect(
             submit.query_tokens.size() == 2,
             "per-frame overflow emitted an unbounded query"
@@ -1287,7 +1287,7 @@ void PerFrameAndGlobalScopeCapacityAreBoundedAndRecover() {
             )
         );
         RecordTimedScope(recovered_list, "RecoveredFrameScope");
-        CmdSubmit recovered_submit = recovered_list.Submit();
+        CmdSubmit recovered_submit = recovered_list.FinishRecording();
         Expect(
             recovered_submit.query_tokens.size() == 1,
             "per-frame capacity did not recover in the next frame"
@@ -1319,7 +1319,7 @@ void PerFrameAndGlobalScopeCapacityAreBoundedAndRecover() {
         );
         RecordTimedScope(first_list, "GlobalA");
         RecordTimedScope(first_list, "GlobalB");
-        CmdSubmit first_submit = first_list.Submit();
+        CmdSubmit first_submit = first_list.FinishRecording();
 
         CommandList second_list(EQueueType::Graphics);
         second_list.SetGpuScopeRecorder(
@@ -1344,7 +1344,7 @@ void PerFrameAndGlobalScopeCapacityAreBoundedAndRecover() {
         ReleaseTerminalSubmit(first_submit);
 
         RecordTimedScope(second_list, "GlobalRecovered");
-        CmdSubmit second_submit = second_list.Submit();
+        CmdSubmit second_submit = second_list.FinishRecording();
         Expect(
             second_submit.query_tokens.size() == 1,
             "global scope capacity did not recover after pop"
@@ -1389,7 +1389,7 @@ void CapacityFailureSuppressesTheWholeNestedSubtree() {
     list.PopScopeWithTimeScope();
     list.PopScopeWithTimeScope();
     list.PopScopeWithTimeScope();
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
 
     Expect(
         submit.query_tokens.size() == 1,
@@ -1450,7 +1450,7 @@ void DuplicateNamesAndSourceCapacityRemainUnambiguous() {
     list.SetGpuScopeRecorder(std::move(recorder));
     RecordTimedScope(list, "DuplicateName");
     RecordTimedScope(list, "DuplicateName");
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(
         submit.query_tokens.size() == 2 &&
             submit.query_tokens[0].Name() == "DuplicateName" &&
@@ -1514,7 +1514,7 @@ void CommandListMoveAndReplacementPreserveTerminalOwnership() {
         "CommandList move assignment lost or duplicated its recorder"
     );
     destination.PopScopeWithTimeScope();
-    CmdSubmit incoming_submit = destination.Submit();
+    CmdSubmit incoming_submit = destination.FinishRecording();
 
     Expect(
         stream.SealFrame(replaced_frame) &&
@@ -1554,7 +1554,7 @@ void CommandListMoveAndReplacementPreserveTerminalOwnership() {
     constructed_source.PushScopeWithTimeScope("MoveConstructed");
     CommandList constructed(std::move(constructed_source));
     constructed.PopScopeWithTimeScope();
-    CmdSubmit constructed_submit = constructed.Submit();
+    CmdSubmit constructed_submit = constructed.FinishRecording();
     Expect(
         stream.SealFrame(constructed_frame),
         "move-constructed frame seal failed"
@@ -1582,7 +1582,7 @@ void CmdSubmitMoveAndReplacementAreTerminalAndOneShot() {
         )
     );
     RecordTimedScope(moved_list, "MovedSubmitScope");
-    CmdSubmit source_submit = moved_list.Submit();
+    CmdSubmit source_submit = moved_list.FinishRecording();
     CmdSubmit moved_submit(std::move(source_submit));
     Expect(
         source_submit.query_tokens.empty() &&
@@ -1609,7 +1609,7 @@ void CmdSubmitMoveAndReplacementAreTerminalAndOneShot() {
         )
     );
     RecordTimedScope(replaced_list, "ReplacedSubmitScope");
-    CmdSubmit replaced_submit = replaced_list.Submit();
+    CmdSubmit replaced_submit = replaced_list.FinishRecording();
     QueryToken replaced_token =
         replaced_submit.query_tokens.front();
 
@@ -1621,9 +1621,9 @@ void CmdSubmitMoveAndReplacementAreTerminalAndOneShot() {
         )
     );
     RecordTimedScope(incoming_list, "IncomingSubmitScope");
-    CmdSubmit incoming_submit = incoming_list.Submit();
+    CmdSubmit incoming_submit = incoming_list.FinishRecording();
 
-    CmdSubmit destination = CommandList(EQueueType::Graphics).Submit();
+    CmdSubmit destination = CommandList(EQueueType::Graphics).FinishRecording();
     destination = std::move(replaced_submit);
     destination = std::move(incoming_submit);
     Expect(
@@ -1671,7 +1671,7 @@ void StreamCloseAndDestructionDoNotInvalidateOutstandingCallbacks() {
             )
         );
         RecordTimedScope(list, "CloseLifetime");
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         Expect(stream.SealFrame(frame), "close-lifetime frame seal failed");
 
         stream.Close();
@@ -1705,7 +1705,7 @@ void StreamCloseAndDestructionDoNotInvalidateOutstandingCallbacks() {
             )
         );
         RecordTimedScope(list, "DestroyedStreamLifetime");
-        outliving_submit.emplace(list.Submit());
+        outliving_submit.emplace(list.FinishRecording());
         Expect(
             stream.SealFrame(frame),
             "destroyed-stream lifetime frame seal failed"
@@ -1746,7 +1746,7 @@ void CloseRacesCompletionWithoutResurrectingFrames() {
             )
         );
         RecordTimedScope(list, "CloseRace");
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         QueryToken token = submit.query_tokens.front();
         Expect(stream.SealFrame(frame), "close-race frame seal failed");
 

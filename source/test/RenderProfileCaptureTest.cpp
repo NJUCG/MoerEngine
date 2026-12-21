@@ -552,7 +552,7 @@ void SessionGateStopsAdmissionDrainsAndRestartsNextGeneration() {
         );
         list.PushScopeWithTimeScope("SessionA.AcceptedBeforeStop");
         list.PopScopeWithTimeScope();
-        CmdSubmit submit = list.Submit();
+        CmdSubmit submit = list.FinishRecording();
         Expect(capture.Seal(frame), "stopping session could not seal an admitted frame");
         Expect(
             capture.TryFinishSession() == RenderProfileSessionFinishResult::Pending,
@@ -656,7 +656,7 @@ void AbortedPendingQueryCannotPolluteNextRuntimeGeneration() {
         );
         persistent.PushScopeWithTimeScope("OldGeneration.Pending");
         persistent.PopScopeWithTimeScope();
-        old_submit.emplace(persistent.Submit());
+        old_submit.emplace(persistent.FinishRecording());
         Expect(capture.Seal(frame), "old pending frame seal failed");
         stale_token = capture.BeginFrame();
         Expect(
@@ -704,7 +704,7 @@ void AbortedPendingQueryCannotPolluteNextRuntimeGeneration() {
         );
         persistent.PushScopeWithTimeScope("NewGeneration.Current");
         persistent.PopScopeWithTimeScope();
-        CmdSubmit current_submit = persistent.Submit();
+        CmdSubmit current_submit = persistent.FinishRecording();
         Expect(capture.Seal(frame), "new generation frame seal failed");
         const RenderProfileCaptureStats before_old_completion = capture.GetStats();
         Expect(
@@ -1040,7 +1040,7 @@ void SourceAndScopeDropsCloseWithLoss() {
     );
     dropped_scope.PushScopeWithTimeScope("TooLong");
     dropped_scope.PopScopeWithTimeScope();
-    CmdSubmit submit = dropped_scope.Submit();
+    CmdSubmit submit = dropped_scope.FinishRecording();
     Expect(capture.Seal(frame), "loss-classification frame seal failed");
 
     Expect(
@@ -1087,7 +1087,7 @@ void HappyPathPreservesTopologyAndRawTimestampDomains() {
     graphics.PushScopeWithTimeScope("Child");
     graphics.PopScopeWithTimeScope();
     graphics.PopScopeWithTimeScope();
-    CmdSubmit first_graphics = graphics.Submit();
+    CmdSubmit first_graphics = graphics.FinishRecording();
     Expect(
         !graphics.HasGpuScopeRecorder(),
         "Submit did not consume the first recording generation"
@@ -1104,7 +1104,7 @@ void HappyPathPreservesTopologyAndRawTimestampDomains() {
     );
     graphics.PushScopeWithTimeScope("Tail");
     graphics.PopScopeWithTimeScope();
-    CmdSubmit second_graphics = graphics.Submit();
+    CmdSubmit second_graphics = graphics.FinishRecording();
 
     CommandList compute(EQueueType::Compute);
     Expect(
@@ -1118,7 +1118,7 @@ void HappyPathPreservesTopologyAndRawTimestampDomains() {
     );
     compute.PushScopeWithTimeScope("Compute");
     compute.PopScopeWithTimeScope();
-    CmdSubmit compute_submit = compute.Submit();
+    CmdSubmit compute_submit = compute.FinishRecording();
 
     Expect(capture.Seal(frame), "first GPU frame seal failed");
     Expect(
@@ -1164,7 +1164,7 @@ void HappyPathPreservesTopologyAndRawTimestampDomains() {
     );
     error_list.PushScopeWithTimeScope("ErrorScope");
     error_list.PopScopeWithTimeScope();
-    CmdSubmit error_submit = error_list.Submit();
+    CmdSubmit error_submit = error_list.FinishRecording();
     Expect(capture.Seal(error_frame), "error frame seal failed");
     Expect(
         QueryBackendAccess::ResolveErrorIfPending(
@@ -1338,7 +1338,7 @@ void RaytracingCaptureAggregationWaitsForReverseCompletionAndRecovers() {
     // generation, then rotates for the independent readback and frame tail.
     persistent.PushScopeWithTimeScope("RT.ExportPrefix");
     persistent.PopScopeWithTimeScope();
-    CmdSubmit render_prefix = persistent.Submit();
+    CmdSubmit render_prefix = persistent.FinishRecording();
 
     CommandList readback(EQueueType::Graphics);
     Expect(
@@ -1349,7 +1349,7 @@ void RaytracingCaptureAggregationWaitsForReverseCompletionAndRecovers() {
     );
     readback.PushScopeWithTimeScope("RT.ExportReadback");
     readback.PopScopeWithTimeScope();
-    CmdSubmit export_readback = readback.Submit();
+    CmdSubmit export_readback = readback.FinishRecording();
 
     Expect(
         capture.BindSource(
@@ -1359,7 +1359,7 @@ void RaytracingCaptureAggregationWaitsForReverseCompletionAndRecovers() {
     );
     persistent.PushScopeWithTimeScope("RT.FrameTail");
     persistent.PopScopeWithTimeScope();
-    CmdSubmit frame_tail = persistent.Submit().TickProfiling();
+    CmdSubmit frame_tail = persistent.FinishRecording().TickProfiling();
     Expect(
         frame_tail.ProfilingPhase() ==
                 ERHIProfilingPhase::Complete &&
@@ -1408,7 +1408,7 @@ void RaytracingCaptureAggregationWaitsForReverseCompletionAndRecovers() {
     persistent.PopScopeWithTimeScope();
     persistent.PushScopeWithTimeScope("RT.Invalid.ExportPrefix");
     persistent.PopScopeWithTimeScope();
-    CmdSubmit invalid_render_prefix = persistent.Submit();
+    CmdSubmit invalid_render_prefix = persistent.FinishRecording();
 
     CommandList rejected_readback(EQueueType::Graphics);
     Expect(
@@ -1421,7 +1421,7 @@ void RaytracingCaptureAggregationWaitsForReverseCompletionAndRecovers() {
         "RT.Invalid.ExportReadback"
     );
     rejected_readback.PopScopeWithTimeScope();
-    CmdSubmit invalid_readback = rejected_readback.Submit();
+    CmdSubmit invalid_readback = rejected_readback.FinishRecording();
 
     Expect(
         capture.BindSource(
@@ -1431,7 +1431,7 @@ void RaytracingCaptureAggregationWaitsForReverseCompletionAndRecovers() {
     );
     persistent.PushScopeWithTimeScope("RT.Invalid.FrameTail");
     persistent.PopScopeWithTimeScope();
-    CmdSubmit invalid_tail = persistent.Submit();
+    CmdSubmit invalid_tail = persistent.FinishRecording();
 
     Expect(
         capture.Seal(invalid_frame),
@@ -1475,7 +1475,7 @@ void RaytracingCaptureAggregationWaitsForReverseCompletionAndRecovers() {
     );
     persistent.PushScopeWithTimeScope("RT.Recovered.FrameTail");
     persistent.PopScopeWithTimeScope();
-    CmdSubmit recovered_tail = persistent.Submit();
+    CmdSubmit recovered_tail = persistent.FinishRecording();
     Expect(
         capture.Seal(recovered_frame),
         "recovered raytracing frame seal failed"
@@ -1627,7 +1627,7 @@ void AbortDetachesPendingCompletionWithoutBlocking() {
     );
     list.PushScopeWithTimeScope("PendingAtAbort");
     list.PopScopeWithTimeScope();
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(capture.Seal(frame), "abort frame seal failed");
 
     capture.Abort();
@@ -1667,7 +1667,7 @@ void ShutdownAfterRhiDrainPerformsFinalDrain() {
     );
     list.PushScopeWithTimeScope("FinalDrain.Scope");
     list.PopScopeWithTimeScope();
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(capture.Seal(frame), "final-drain frame seal failed");
     ResolveTimestampAt(submit, 0, Timestamp(20, 30));
 
@@ -1761,7 +1761,7 @@ void QueueFullDropsRecordsWithoutDisablingCapture() {
     );
     list.PushScopeWithTimeScope("QueueFull.Scope");
     list.PopScopeWithTimeScope();
-    CmdSubmit submit = list.Submit();
+    CmdSubmit submit = list.FinishRecording();
     Expect(capture.Seal(frame), "queue-full frame seal failed");
     ResolveTimestampAt(submit, 0, Timestamp(1, 2));
     Expect(capture.DrainReadyFrames() == 1, "queue-full frame did not materialize");

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rhi/ShaderResourceIndex.h"
+#include "rhi/RHIThreadOwnership.h"
 
 #include <map>
 #include <memory>
@@ -114,6 +115,7 @@ public:
     }
 
     uint32 AllocateTexture(const TextureView& view) override {
+        ValidateRHICommandAccess("BindlessArray::AllocateTexture");
         if (!view.texture)
             throw std::invalid_argument("Null bindless texture");
         return Register(cache.Acquire(view, SampledTextureKind(view)), true);
@@ -124,6 +126,7 @@ public:
     }
 
     uint32 AllocateBuffer(BufferView view) override {
+        ValidateRHICommandAccess("BindlessArray::AllocateBuffer");
         return Register(cache.Acquire(view), false);
     }
 
@@ -167,6 +170,7 @@ private:
     }
 
     void Unregister(uint32 slot, bool texture) {
+        ValidateRHICommandAccess("BindlessArray::Unregister");
         std::lock_guard lock(mutex);
         auto            it = entries.find({texture, slot});
         if (it != entries.end() && --it->second.registrations == 0) {

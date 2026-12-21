@@ -14,25 +14,6 @@
 
 namespace Moer::Render {
 
-struct TextureBarrier {
-    uint64        handle;
-    ETextureState state;
-    EPassType     pass_type;
-    bool          publish_external_state{false};
-    uint32        mip_level : 8;
-    uint32        mip_cnt : 8;
-    uint32        array_layer : 8;
-    uint32        array_cnt : 8;
-};
-
-struct BufferBarrier {
-    uint64       handle;
-    EBufferState state;
-    EPassType    pass_type;
-    uint64       offset{};
-    uint64       byte_size{};
-};
-
 struct ExplicitTextureBarrier {
     uint64              handle{};
     BarrierState        src_state{};
@@ -59,10 +40,6 @@ struct ExplicitBufferBarrier {
 struct BarrierCmd : public Command {
 private:
     BarrierCmd() : Command(EType::Barrier) {}
-    Array<TextureBarrier> read_textures;
-    Array<TextureBarrier> write_textures;
-    Array<BufferBarrier>  read_buffers;
-    Array<BufferBarrier>  write_buffers;
     Array<ExplicitTextureBarrier> explicit_textures;
     Array<ExplicitBufferBarrier>  explicit_buffers;
     EQueueType            src_queue{EQueueType::Ignore};
@@ -70,66 +47,6 @@ private:
     bool                  b_queue_transition = false;
 
 public:
-    BarrierCmd& ReadTexture(
-        const TextureView& view,
-        ETextureState      dst_state,
-        EPassType          pass_type,
-        bool               publish_external_state = false
-    ) {
-        read_textures.emplace_back(
-            TextureBarrier{
-                reinterpret_cast<uint64>(view.texture),
-                dst_state,
-                pass_type,
-                publish_external_state,
-                view.mip_level,
-                view.num_mips,
-                view.array_layer,
-                view.num_array
-            }
-        );
-        return *this;
-    }
-    BarrierCmd& WriteTexture(const TextureView& view, ETextureState dst_state, EPassType pass_type) {
-        write_textures.emplace_back(
-            TextureBarrier{
-                reinterpret_cast<uint64>(view.texture),
-                dst_state,
-                pass_type,
-                false,
-                view.mip_level,
-                view.num_mips,
-                view.array_layer,
-                view.num_array
-            }
-        );
-        return *this;
-    }
-    BarrierCmd& ReadBuffer(const BufferView& view, EBufferState dst_state, EPassType pass_type) {
-        read_buffers.emplace_back(
-            BufferBarrier{
-                reinterpret_cast<uint64>(view.GetBuffer()),
-                dst_state,
-                pass_type,
-                view.GetByteOffset(),
-                view.GetByteSize()
-            }
-        );
-        return *this;
-    }
-    BarrierCmd& WriteBuffer(const BufferView& view, EBufferState dst_state, EPassType pass_type) {
-        write_buffers.emplace_back(
-            BufferBarrier{
-                reinterpret_cast<uint64>(view.GetBuffer()),
-                dst_state,
-                pass_type,
-                view.GetByteOffset(),
-                view.GetByteSize()
-            }
-        );
-        return *this;
-    }
-
     BarrierCmd& AddExplicitBarrier(const BarrierCreateInfo& barrier) {
         std::visit(
             [this, &barrier](const auto& resource) {
@@ -177,24 +94,6 @@ public:
     }
 
     BarrierCmd(
-        uint32     _read_tex_cnt,
-        uint32     _write_tex_cnt,
-        uint32     _read_buf_cnt,
-        uint32     _write_buf_cnt,
-        EQueueType _src_queue,
-        EQueueType _dst_queue
-    ) :
-        Command(EType::Barrier),
-        src_queue(_src_queue),
-        dst_queue(_dst_queue),
-        b_queue_transition(_src_queue != _dst_queue) {
-        read_textures.reserve(_read_tex_cnt);
-        write_textures.reserve(_write_tex_cnt);
-        read_buffers.reserve(_read_buf_cnt);
-        write_buffers.reserve(_write_buf_cnt);
-    }
-
-    BarrierCmd(
         uint32     _explicit_barrier_count,
         EQueueType _src_queue,
         EQueueType _dst_queue
@@ -209,18 +108,6 @@ public:
 
     EQueueType GetQueueType() const override {
         return src_queue != EQueueType::Ignore ? src_queue : dst_queue;
-    }
-    const auto& ReadTextures() const {
-        return read_textures;
-    }
-    const auto& WriteTextures() const {
-        return write_textures;
-    }
-    const auto& ReadBuffers() const {
-        return read_buffers;
-    }
-    const auto& WriteBuffers() const {
-        return write_buffers;
     }
     const auto& ExplicitTextures() const {
         return explicit_textures;
@@ -278,8 +165,8 @@ public:
     EQueueType GetQueueType() const override {
         return EQueueType::Ignore;
     }
-    mutable EQueueType src_queue;
-    mutable EQueueType dst_queue;
+    const EQueueType src_queue{EQueueType::Ignore};
+    const EQueueType dst_queue{EQueueType::Ignore};
     const auto&        ImportTextures() const {
         return import_textures;
     }

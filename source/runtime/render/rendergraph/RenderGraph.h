@@ -6,7 +6,7 @@
 #include "rendergraph/RenderGraphCompiledPlan.h"
 #include "rendergraph/RenderGraphResourcePool.h"
 #include "rendergraph/RenderGraphTypes.h"
-#include "rhi/executor/RHIExecutor.h"
+#include "rhi/RHICommandSubmission.h"
 
 #include <functional>
 #include <optional>
@@ -202,16 +202,14 @@ public:
     /**
      * Materializes the compiled queue plan, exact resource ranges and barriers,
      * and allocates transients from the Completion-owned pool. With enabled=false,
-     * only logical/frontend recording is performed;
-     * such BackendTracked command streams cannot be submitted to Vulkan.
+     * only logical/frontend recording is performed for a custom publisher.
+     * Direct submission always requires physical lowering.
      */
     struct ActiveRecordingOptions {
         bool enabled = false;
 
         /** Defaults to the global completion-safe pool/allocator. */
         RenderGraphTransientAllocator* transient_allocator = nullptr;
-        /** Vulkan accepts only the complete Compiled dependency contract. */
-        ERHIResourceStateOwnership state_ownership = ERHIResourceStateOwnership::Compiled;
     };
 
     /**
@@ -234,6 +232,7 @@ public:
     };
 
     // Graph lifetime and default execution options.
+    static QueueTopology DeviceQueueTopology();
     static const ActiveRecordingOptions& DefaultActiveRecordingOptions();
     static const GpuProfilingOptions&    DefaultGpuProfilingOptions();
 
@@ -361,6 +360,32 @@ public:
         );
     }
 
+    // A host launch between two graphics submissions. The callback runs once,
+    // after release submission is accepted. It must wait on release before
+    // accessing the images, enqueue the acquire signal and publish acceptance
+    // before returning. Throw on failure to prevent submission of the suffix.
+    struct ExternalPass {
+        RHIRecordingFencePoint release;
+        RHIRecordingFencePoint acquire;
+        std::function<void()> execute;
+    };
+    PassHandle AddExternalPass(std::string_view name, const SetupCallback& setup, ExternalPass external);
+
+    // The last section stays open for the caller's frame tail and Present.
+    struct RENDER_API GraphicsExecution {
+        bool profile_frame = false;
+        RHIRecordingFencePoint wait;
+        CmdSubmit FinishRecording(CommandList& commands);
+        void SubmitBeforeExternal(CommandList& commands, const ExternalPass& external);
+    };
+    bool ExecuteGraphicsPlan(
+        CommandList& commands,
+        GraphicsExecution& execution,
+        bool parallel_recording_enabled,
+        const GpuProfilingOptions& gpu_profiling = DefaultGpuProfilingOptions(),
+        RenderGraphRecordingProfile* recording_profile = nullptr
+    );
+
     /** The caller explicitly declares CPU recording safety; it is not inferred from GPU access. */
     PassHandle AddRecordPass(
         std::string_view     name,
@@ -413,10 +438,7 @@ public:
      * Records serial regions into shared private CommandLists, partitions
      * parallel regions by recording workload, joins all producers, then appends those frontend
      * streams to one caller-owned Graphics CommandList in compiled order.
-     * The destination's later Submit() is the only native submission boundary.
-     * A Compiled destination consumes the full lowered barrier plan, including
-     * import/export boundaries, and bypasses backend dependency inference.
-     * BackendTracked remains available only for unmigrated callers.
+     * The destination retains the lowered import, pass and export barriers.
      *
      * Compiled recording also materializes transient slots from the existing
      * completion-safe allocator. Their graph bindings are released after recording;
@@ -483,7 +505,7 @@ private:
     struct StateDeclaration {
         ResourceRange range{};
         ResourceState state{};
-        QueueRole     queue           = QueueRole::None;
+        QueueRole     queue           = QueueRole::Ignore;
         AccessMode    boundary_access = AccessMode::None;
 
         friend bool operator==(const StateDeclaration&, const StateDeclaration&) = default;
@@ -514,6 +536,7 @@ private:
         std::vector<ResourceHandle>    references{};
         std::vector<PassHandle>        explicit_dependencies{};
         RecordCallback                 record{};
+        std::shared_ptr<ExternalPass>  external{};
         ExecutionDomain                domain{};
         bool                           side_effect        = false;
         PassRecordPolicy               record_policy      = PassRecordPolicy::Serial;
@@ -532,7 +555,16 @@ private:
 
     struct SetupBatchState;
     struct RecordingTimings;
-    class FrontendRecordMergeExecutor;
+    bool RecordPlan(
+        CommandList* destination,
+        GraphicsExecution* graphics_execution,
+        const RecordingSourceSetupCallback& configure_recording_source,
+        bool parallel_recording_enabled,
+        const FrontendSourcePublisher& publish_frontend_sources,
+        const ActiveRecordingOptions& active_recording,
+        const GpuProfilingOptions& gpu_profiling,
+        RenderGraphRecordingProfile* recording_profile
+    );
 
     // Internal declaration and boundary helpers.
     ResourceHandle ImportInternal(
