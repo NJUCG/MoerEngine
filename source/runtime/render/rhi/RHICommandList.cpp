@@ -173,7 +173,6 @@ CommandList& CommandList::operator=(CommandList&& other) {
     lifetime                    = std::move(other.lifetime);
     commands                    = std::move(other.commands);
     recordings                  = std::move(other.recordings);
-    recorded_prefix             = std::exchange(other.recorded_prefix, 0);
     callbacks                   = std::move(other.callbacks);
     success_callbacks           = std::move(other.success_callbacks);
     gpu_completion_tokens       =
@@ -380,33 +379,12 @@ CmdSubmit CommandList::SealRecording(bool for_merge) {
             scope_stack.pop();
         }
     }
-    // Merges are still allowed to enclose a child in a parent's query or access scope.
-    // Only the final seal can retire portable arguments and command storage.
-    if (!recordings.empty() && recorded_prefix != commands.size() &&
-        !RecordPendingCommands(recordings.front()->Translator(), {})) {
-        recordings.clear();
-        recorded_prefix = 0;
-    }
-    if (!for_merge && !recordings.empty()) {
-        {
+    if (!recordings.empty()) {
+        RecordPendingCommands(recordings.front()->Translator(), {});
+        if (!for_merge) {
             RHIThreadRoleScope translate(ERHIThreadRole::Translate);
-            auto remaining = std::span<const UniquePtr<Command>>(commands);
-            for (auto& recording : recordings) {
-                recording->Seal(remaining.first(recording->command_count), cached_args);
-                remaining = remaining.subspan(recording->command_count);
-            }
-            assert(remaining.empty());
+            for (auto& recording : recordings) recording->Seal();
         }
-        // These commands can own plugin resources or acceleration structure inputs
-        // beyond the call to the native recorder.
-        for (auto& command : commands) {
-            if (command->Type() == Command::EType::Custom || command->Type() == Command::EType::BuildAccel ||
-                command->Type() == Command::EType::BuildTLAS) {
-                KeepAlive(std::shared_ptr<Command>(std::move(command)));
-            }
-        }
-        commands.clear();
-        cached_args.clear();
     }
     CmdSubmit submit(
         std::move(commands),
@@ -454,7 +432,6 @@ CmdSubmit CommandList::SealRecording(bool for_merge) {
     }
     commands.clear();
     recordings.clear();
-    recorded_prefix = 0;
     callbacks.clear();
     success_callbacks.clear();
     gpu_completion_tokens.clear();
@@ -480,19 +457,42 @@ std::shared_ptr<RHITranslationWorker> CommandList::CreateTranslationWorker(EQueu
     return RenderDevice::IsInitialized() ? RenderDevice::Get().GetImpl()->CreateTranslationWorker(queue) : nullptr;
 }
 
-bool CommandList::RecordPendingCommands(
+bool CommandList::CanAppendNativeRanges() const noexcept {
+    if (HasManagedRecordingLease() || HasOpenQueries() || !scope_stack.empty()) return false;
+    size_t depth = 0;
+    for (const auto& command : commands) {
+        if (command->Type() != Command::EType::ResourceAccessScope) continue;
+        if (static_cast<const ResourceAccessScopeCmd&>(*command).begin) ++depth;
+        else if (depth) --depth;
+        else return false;
+    }
+    return depth == 0;
+}
+
+void CommandList::RecordPendingCommands(
     RHITranslationWorker& translator, std::span<RHIPassRecordingSample> samples
 ) {
-    if (recorded_prefix == commands.size()) return true;
-    if (!scope_stack.empty() || HasOpenQueries() || queue_type != translator.queue) return false;
-    const auto remaining = std::span<const UniquePtr<Command>>(commands).subspan(recorded_prefix);
-    RHIThreadRoleScope translate(ERHIThreadRole::Translate);
-    auto native = translator.TryTranslate(remaining, cached_args, samples);
-    if (!native) return false;
-    native->command_count = remaining.size();
-    recordings.emplace_back(std::move(native));
-    recorded_prefix = commands.size();
-    return true;
+    if (commands.empty()) return;
+    if (!scope_stack.empty() || HasOpenQueries() || queue_type != translator.queue) {
+        throw std::logic_error("native range requires closed scopes and a matching queue");
+    }
+    std::unique_ptr<RHIRecordedCommands> recording;
+    {
+        RHIThreadRoleScope translate(ERHIThreadRole::Translate);
+        recording = translator.Translate(commands, cached_args, samples);
+    }
+    if (!recording) throw std::logic_error("translation produced no range");
+    // Native recording consumes the arguments. Only commands that own SDK or
+    // acceleration structure inputs must survive through GPU retirement.
+    for (auto& command : commands) {
+        if (command->Type() == Command::EType::Custom || command->Type() == Command::EType::BuildAccel ||
+            command->Type() == Command::EType::BuildTLAS) {
+            KeepAlive(std::shared_ptr<Command>(std::move(command)));
+        }
+    }
+    commands.clear();
+    cached_args.clear();
+    recordings.emplace_back(std::move(recording));
 }
 
 void CommandList::RecordNativeCommands(RHITranslationWorker* worker, std::span<RHIPassRecordingSample> samples) {
@@ -532,6 +532,10 @@ void CommandList::AppendRecorded(CommandList&& _source) {
         );
     }
 
+    if (!_source.recordings.empty()) {
+        if (!CanAppendNativeRanges()) throw std::logic_error("cannot split an enclosing recording scope");
+        RecordPendingCommands(_source.recordings.front()->Translator(), {});
+    }
     const size_t destination_cache_size = cached_args.size();
     const size_t source_cache_size      = _source.cached_args.size();
     if (destination_cache_size > std::numeric_limits<uint32>::max() ||
@@ -602,14 +606,6 @@ void CommandList::AppendRecorded(CommandList&& _source) {
             destination.reserve(std::max(required, capacity + growth));
         }
     };
-    // A child inside an open parent scope must stay portable until that scope closes.
-    // Complete any preceding standalone prefix before adopting an independent child.
-    if (!source.recordings.empty()) {
-        if (managed_recording_lease_count || !scope_stack.empty() || HasOpenQueries() ||
-            !RecordPendingCommands(source.recordings.front()->Translator(), {})) {
-            source.recordings.clear();
-        }
-    }
     reserve_append(recordings, source.recordings);
     reserve_append(commands, source.cmds);
     reserve_append(callbacks, source.callbacks);
@@ -651,7 +647,6 @@ void CommandList::AppendRecorded(CommandList&& _source) {
         input.clear();
     };
     if (!source.recordings.empty()) {
-        recorded_prefix = commands.size() + source.cmds.size();
         append_moved(recordings, source.recordings);
     }
     append_moved(commands, source.cmds);
@@ -781,7 +776,6 @@ CmdSubmit CommandList::PrepareRecordingRejectionDrain(
     // payload.
     commands.clear();
     recordings.clear();
-    recorded_prefix = 0;
     callbacks.clear();
     success_callbacks.clear();
     gpu_completion_tokens.clear();
@@ -811,7 +805,7 @@ CmdSubmit CommandList::PrepareRecordingRejectionDrain(
 }
 
 bool CommandList::IsEmpty() const {
-    return !lifetime && commands.empty() && callbacks.empty() &&
+    return !lifetime && commands.empty() && recordings.empty() && callbacks.empty() &&
            success_callbacks.empty() && gpu_completion_tokens.empty() &&
            signal_events.empty() && signal_rejection_keepalives.empty() &&
            cached_args.empty() && query_tokens.empty() &&

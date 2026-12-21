@@ -2,6 +2,7 @@
 #include "VulkanDynamicRendering.h"
 #include "profile/ProfileScope.h"
 
+#include <algorithm>
 #include <chrono>
 #include <mutex>
 #include <utility>
@@ -11,10 +12,11 @@ namespace Moer::Render {
 // Validate before native recording or consuming command payloads. Build/update
 // commands retain their backend-private protocols; application dependencies
 // must already be compiled into the submission.
-bool VulkanCommandRecorder::SupportsCompiledCommands(const CmdSubmit& submit, EQueueType queue) {
-    for (const auto& command : submit.cmds) {
-        // Merged lists may have rebased cached argument indices since early recording.
-        if (!command || !command->CachedArgumentReferencesAreValid(submit.cached_args.size())) {
+static bool SupportsCommandRange(
+    std::span<const UniquePtr<Command>> commands, size_t argument_count, EQueueType queue
+) {
+    for (const auto& command : commands) {
+        if (!command || !command->CachedArgumentReferencesAreValid(argument_count)) {
             return false;
         }
         switch (command->Type()) {
@@ -46,8 +48,8 @@ bool VulkanCommandRecorder::SupportsCompiledCommands(const CmdSubmit& submit, EQ
                 if (static_cast<const CustomCmd&>(*command).CustomId() != CustomCmd::CustomCmdId::CUSTOM_DISPATCH) {
                     return false;
                 }
-                const auto& custom = static_cast<const VulkanCustomDispatchCmd&>(*command);
-                if (custom.GetQueueType() != queue || !custom.PreservesCompiledResourceStates()) {
+                const auto* custom = dynamic_cast<const VulkanCustomDispatchCmd*>(command.get());
+                if (!custom || custom->GetQueueType() != queue || !custom->PreservesCompiledResourceStates()) {
                     return false;
                 }
                 break;
@@ -62,6 +64,10 @@ bool VulkanCommandRecorder::SupportsCompiledCommands(const CmdSubmit& submit, EQ
         }
     }
     return true;
+}
+
+bool VulkanCommandRecorder::SupportsCompiledCommands(const CmdSubmit& submit, EQueueType queue) {
+    return SupportsCommandRange(submit.cmds, submit.cached_args.size(), queue);
 }
 
 // Backend-private allocation and explicit barrier preparation. Each staging
@@ -456,10 +462,10 @@ class VulkanTranslationWorker final : public RHITranslationWorker,
 public:
     VulkanTranslationWorker(VulkanDevice& device, EQueueType queue) : RHITranslationWorker(queue), device(device) {}
 
-    std::unique_ptr<RHIRecordedCommands> TryTranslate(
-        std::span<const UniquePtr<Command>> commands,
-        const TCachedArgArray&              arguments,
-        std::span<RHIPassRecordingSample>   samples
+    std::unique_ptr<RHIRecordedCommands> Translate(
+        Array<UniquePtr<Command>>&        commands,
+        TCachedArgArray&                  arguments,
+        std::span<RHIPassRecordingSample> samples
     ) override;
 
     void HandOff(VulkanRecordingBatch& batch) {
@@ -500,13 +506,16 @@ struct VulkanRecordedCommands : RHIRecordedCommands {
     RHITranslationWorker& Translator() const override { return *batch; }
 };
 
-// The command span and its rebased arguments are borrowed only during Seal.
-// An abandoned range or a portable fallback never invokes the SDK here.
-struct VulkanSerialRecording final : VulkanRecordedCommands {
-    VulkanSerialRecording(VulkanDevice& device, VulkanCommandContext& context) :
-        VulkanRecordedCommands(device), pending(&context) {}
+// A delayed range owns just its original commands and argument indices. SDK
+// ranges have a reserved list. Queue-only ranges get their list at submission.
+struct VulkanDelayedRecording final : VulkanRecordedCommands {
+    using VulkanRecordedCommands::VulkanRecordedCommands;
+    Array<UniquePtr<Command>> commands;
+    TCachedArgArray           arguments;
+    VulkanCommandContext*     pending = nullptr;
 
-    void Seal(std::span<const UniquePtr<Command>> commands, const TCachedArgArray& arguments) override {
+    void Seal() override {
+        if (!list) return;
         auto* context = std::exchange(pending, nullptr);
         if (!context) throw std::logic_error("serial recording already consumed");
         if (list->Begin() != VK_SUCCESS) throw std::runtime_error("serial command buffer begin failed");
@@ -519,38 +528,51 @@ struct VulkanSerialRecording final : VulkanRecordedCommands {
         });
     }
 
-    VulkanCommandContext* pending;
 };
 
-std::unique_ptr<RHIRecordedCommands> VulkanTranslationWorker::TryTranslate(
-    std::span<const UniquePtr<Command>> commands,
-    const TCachedArgArray&              arguments,
-    std::span<RHIPassRecordingSample>   samples
+std::unique_ptr<RHIRecordedCommands> VulkanTranslationWorker::Translate(
+    Array<UniquePtr<Command>>&        source,
+    TCachedArgArray&                  arguments,
+    std::span<RHIPassRecordingSample> samples
 ) {
-    if (device.IsFaulted() || commands.empty()) return {};
+    if (device.IsFaulted()) throw std::runtime_error("device fault during range translation");
+    const std::span<const UniquePtr<Command>> commands(source);
     const auto time = SelectRecordingTime(commands, queue);
-    if (time == RecordingTime::Backend) return {};
     MOER_PROFILE_SCOPE("Vulkan.TranslateReadyRange");
     std::unique_ptr<VulkanRecordedCommands> result;
-    if (time == RecordingTime::Seal) {
-        result = std::make_unique<VulkanSerialRecording>(device, Acquire());
-    } else {
+    VulkanDelayedRecording* delayed = nullptr;
+    if (time == RecordingTime::Worker) {
         result = std::make_unique<VulkanRecordedCommands>(device);
+    } else {
+        if (!SupportsCommandRange(commands, arguments.size(), queue)) {
+            throw std::logic_error("unsupported command in recording range");
+        }
+        auto range = std::make_unique<VulkanDelayedRecording>(device);
+        delayed = range.get();
+        result = std::move(range);
     }
+    result->batch = shared_from_this();
     result->resource_program = VulkanResourceStateValidator::Compile(commands, arguments);
+    if (delayed) {
+        delayed->commands.swap(source);
+        delayed->arguments.swap(arguments);
+        if (time == RecordingTime::Backend) return result;
+    }
     const auto queries = ValidateRecordingRequest(device, commands, queue);
-    result->batch            = shared_from_this();
     if (device.GetDescriptorMode() == VulkanDescriptorMode::Heap)
         result->lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
     auto descriptors = PrepareDescriptorRecordingPlan(device, commands, result->lease);
-    if (!descriptors) return {}; // Normal submission preflight handles capacity failure.
+    if (!descriptors) throw std::runtime_error("descriptor range does not fit available storage");
 
     auto& context = Acquire();
     auto& native = context.AcquireCommandList();
     result->list = &native;
     native.Queries().EnsureQueryCapacity(queries.timestamps, queries.occlusions);
     native.SetDescriptorRecordingPlan(std::move(descriptors));
-    if (time == RecordingTime::Seal) return result;
+    if (delayed) {
+        delayed->pending = &context;
+        return result;
+    }
     if (native.Begin() != VK_SUCCESS) throw std::runtime_error("early command buffer begin failed");
     VulkanCommandVisitor visitor(device, context, native, arguments);
     size_t first = 0;
@@ -577,6 +599,7 @@ struct VulkanCommandRecorder::RecordingRange {
     QueryRequirements                                 queries{};
     std::shared_ptr<const VulkanDescriptorRecordingPlan> descriptors;
     VulkanRecordedCommands*                             prepared{nullptr};
+    const TCachedArgArray* arguments{nullptr};
     VulkanCommandContext*                               context{nullptr};
 };
 
@@ -614,7 +637,16 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
                 auto& part = native->resource_program;
                 if (program.empty()) program.swap(part);
                 else program.insert(program.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
-                ranges.push_back({.prepared = native});
+                if (native->list) {
+                    ranges.push_back({.prepared = native});
+                } else {
+                    auto& late = dynamic_cast<VulkanDelayedRecording&>(*native);
+                    ranges.push_back({
+                        .commands = late.commands,
+                        .queries = ValidateRecordingRequest(device, late.commands, queue_type),
+                        .arguments = &late.arguments
+                    });
+                }
             }
             if (submit.EndsProfilingFrame()) ranges.emplace_back();
         }
@@ -759,7 +791,8 @@ double VulkanCommandRecorder::RecordPreparedCommands(
         auto& context = *range.context;
         auto& command_list = *pending.recordings.lists[index];
         VulkanCommandVisitor visitor(
-            device, context, command_list, submit.cached_args, &profiler->storage, submit.EmitsProfilingQueries()
+            device, context, command_list, range.arguments ? *range.arguments : submit.cached_args,
+            &profiler->storage, submit.EmitsProfilingQueries()
         );
         command_list.SetDescriptorRecordingPlan(range.descriptors);
         const VkResult begin_result = command_list.Begin();
@@ -802,7 +835,9 @@ double VulkanCommandRecorder::RecordPreparedCommands(
     }
     for (const auto& lease : pending.descriptor_leases)
         device.GetGlobalDescriptorHeap().FlushDescriptorWrites(lease);
-    const size_t ready = submit.recordings.size();
+    const auto ready = std::count_if(ranges.begin(), ranges.end(), [](const auto& range) {
+        return range.prepared != nullptr;
+    });
     if (ready) {
         static std::once_flag logged;
         std::call_once(logged, [&] {

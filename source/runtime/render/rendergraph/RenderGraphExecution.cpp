@@ -543,6 +543,11 @@ bool RenderGraph::RecordPlan(
     const uint32 worker_count = TaskGraph::IsInitialized() ?
                                     TaskGraph::GetInterface().GetWorkerThreadCount() :
                                     1;
+    // Nested graphs share their enclosing scope. Decide this before dispatch
+    // so no independently recorded child ever has to be replayed.
+    const bool translate_ranges = active_recording.enabled && !publish_frontend_sources &&
+                                  GetCurrentRHIThreadRole() != ERHIThreadRole::RecordWorker &&
+                                  (!destination || destination->CanAppendNativeRanges());
     // Keep CPU dispatch boundaries, but allocate one exclusively owned stream
     // per serial region or weighted parallel range.
     for (const auto& dispatch_group : dispatches) {
@@ -910,10 +915,7 @@ bool RenderGraph::RecordPlan(
         const size_t width = can_dispatch_parallel ? std::min<size_t>(jobs.size(), worker_count) : 1;
         // Merged lists share a single GPU retirement point. Independent submissions
         // need separate workspaces even when the same task records both of them.
-        const bool native = active_recording.enabled && !publish_frontend_sources &&
-                            GetCurrentRHIThreadRole() != ERHIThreadRole::RecordWorker &&
-                            (!destination || !destination->HasManagedRecordingLease());
-        if (native) {
+        if (translate_ranges) {
             const size_t needed = destination ? width : jobs.size();
             if (!destination) translators.clear();
             while (translators.size() < needed) {
@@ -923,7 +925,7 @@ bool RenderGraph::RecordPlan(
             }
         }
         const auto run = [&](size_t i, size_t slot) noexcept {
-            run_job(std::move(jobs[i]), native ? translators[destination ? slot : i].get() : nullptr);
+            run_job(std::move(jobs[i]), translate_ranges ? translators[destination ? slot : i].get() : nullptr);
         };
         if (can_dispatch_parallel) {
             try {

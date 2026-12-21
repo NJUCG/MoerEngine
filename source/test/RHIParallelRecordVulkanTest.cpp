@@ -11713,13 +11713,27 @@ void CheckSerialRecordingAtSeal() {
         command->on_owner = &on_owner;
         list.AddCustomCommand(std::move(command), "SerialAtSeal");
     };
-    for (bool fallback : {false, true}) {
+    struct WorkerProbe final : VulkanCustomDispatchCmd {
+        explicit WorkerProbe(std::atomic<uint32>& count) : count(count) {}
+        bool PreservesCompiledResourceStates() const override { return true; }
+        ERHITranslateExecutionClass TranslationClass() const noexcept override {
+            return ERHITranslateExecutionClass::Parallel;
+        }
+        EQueueType GetQueueType() const override { return EQueueType::Graphics; }
+        std::span<const ResourceUsage> GetResourceUsages() const override { return {}; }
+        void Execute(const VulkanDispatchContext&) const override { ++count; }
+        std::atomic<uint32>& count;
+    };
+    for (bool queue_only : {false, true}) {
+        std::atomic<uint32> workers{0};
+        std::binary_semaphore prefix{0}, suffix{0};
         calls = on_owner = 0;
         RenderGraph graph("SerialRecordingAtSeal");
         auto add_parallel = [&](const char* name) {
             graph.AddRecordPass(name,
                 [](RenderGraph::PassBuilder& pass) { pass.SideEffect(); },
-                [](CommandList& list) {
+                [&](CommandList& list) {
+                    list.AddCustomCommand(MakeUnique<WorkerProbe>(workers), "WorkerOnce");
                     list.PushScopeWithTimeScope("ParallelRange");
                     const auto query = list.BeginTimestampQuery("ParallelRange");
                     list.EndTimestampQuery(query);
@@ -11734,23 +11748,25 @@ void CheckSerialRecordingAtSeal() {
 
         CommandList merged(EQueueType::Graphics);
         RenderGraph::GraphicsExecution execution;
-        if (!graph.Compile() || !graph.ExecuteGraphicsPlan(merged, execution, true) || calls != 0)
-            throw std::runtime_error("serial command executed before the final recording decision");
-        std::binary_semaphore executed{0};
-        if (fallback) merged.AddCustomCommand(MakeUnique<TranslateProbeCommand>(&executed), "BackendOnly");
+        if (queue_only) merged.AddCustomCommand(MakeUnique<TranslateProbeCommand>(&prefix), "QueuePrefix");
+        if (!graph.Compile() || !graph.ExecuteGraphicsPlan(merged, execution, true) ||
+            calls != 0 || workers != 2 || prefix.try_acquire())
+            throw std::runtime_error("worker or serial command executed at the wrong recording stage");
+        if (queue_only) merged.AddCustomCommand(MakeUnique<TranslateProbeCommand>(&suffix), "QueueSuffix");
         auto packet = execution.FinishRecording(merged);
-        if (fallback ? (!packet.recordings.empty() || packet.cmds.empty() || calls != 0) :
-                       (packet.recordings.size() != 3 || !packet.cmds.empty() || calls != 1 || on_owner != 1))
-            throw std::runtime_error("serial command did not follow the final delivery path");
+        const size_t ranges = queue_only ? 5 : 3;
+        if (packet.recordings.size() != ranges || !packet.cmds.empty() || !packet.cached_args.empty() ||
+            calls != 1 || on_owner != 1 || workers != 2 || prefix.try_acquire() || suffix.try_acquire())
+            throw std::runtime_error("queue-only commands displaced previously recorded ranges");
         NativeSubmissionCapture capture;
         ScopedNativeSubmissionObserver observer(capture);
         RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
-        if (calls != 1 || executed.try_acquire() != fallback || capture.Count() != 1 ||
-            capture.Event(0).command_buffer_count != (fallback ? 1 : 3))
+        if (calls != 1 || workers != 2 || prefix.try_acquire() != queue_only || suffix.try_acquire() != queue_only ||
+            capture.Count() != 1 || capture.Event(0).command_buffer_count != ranges)
             throw std::runtime_error("serial command was dropped, replayed or split into multiple submissions");
     }
-    LOG_INFO("[TESTCASE][PASS] name=SerialRecordingAtSeal serial=once ranges=3 fallback=once submits=1");
+    LOG_INFO("[TESTCASE][PASS] name=SerialRecordingAtSeal serial=once ranges=3,5 replay=0 submits=1");
 }
 
 void RunPrivateTranslationContracts() {
@@ -11791,8 +11807,7 @@ void RunPrivateTranslationContracts() {
         else list.AddCustomCommand(MakeUnique<TranslateProbeCommand>(&executed), "Serial");
         list.RecordNativeCommands(CommandList::CreateTranslationWorker().get());
         auto packet = list.FinishRecording();
-        if ((!packet.recordings.empty()) != opted_in || (!packet.cmds.empty()) == opted_in ||
-            executed.try_acquire())
+        if (packet.recordings.size() != 1 || !packet.cmds.empty() || executed.try_acquire())
             throw std::runtime_error("custom translation ignored its opt-in policy");
         RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
         RHIExecutor::Get().Sync(ERHISyncDepth::RHI);

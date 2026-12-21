@@ -47,10 +47,8 @@ struct RHIRecordedCommands {
     virtual ~RHIRecordedCommands() = default;
     virtual RHITranslationWorker& Translator() const = 0;
 
-    // Final sealing runs on the owner after all producers join and the choice
-    // of native versus portable delivery is final. Merges never call this.
-    virtual void Seal(std::span<const UniquePtr<Command>>, const TCachedArgArray&) {}
-    size_t command_count = 0;
+    // Only ranges with serial work need the owner after all producers join.
+    virtual void Seal() {}
 };
 
 // Optional timing boundaries for a single producer. Only the synchronous
@@ -67,10 +65,12 @@ struct RHITranslationWorker {
     explicit RHITranslationWorker(EQueueType queue) : queue(queue) {}
     virtual ~RHITranslationWorker() = default;
     const EQueueType queue;
-    virtual std::unique_ptr<RHIRecordedCommands> TryTranslate(
-        std::span<const UniquePtr<Command>> commands,
-        const TCachedArgArray&              arguments,
-        std::span<RHIPassRecordingSample>   samples
+    // A translated range is final. Backends may take ownership of a delayed
+    // range's command storage. Failure rejects recording, never requests replay.
+    virtual std::unique_ptr<RHIRecordedCommands> Translate(
+        Array<UniquePtr<Command>>& commands,
+        TCachedArgArray&           arguments,
+        std::span<RHIPassRecordingSample> samples
     ) = 0;
 };
 
@@ -81,7 +81,7 @@ struct CmdSubmit {
     std::shared_ptr<const RHICommandLifetime> lifetime;
     Array<UniquePtr<Command>>                 cmds;
     TCachedArgArray                           cached_args;
-    // A sealed submission has either a complete native recording or a portable stream.
+    // Ordered ranges or an unpartitioned direct stream. Never a second copy of both.
     Array<std::unique_ptr<RHIRecordedCommands>> recordings;
 
     // Completion callbacks, GPU completion tokens, and query tokens.
