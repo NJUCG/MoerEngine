@@ -3197,6 +3197,36 @@ bool SyncJoinsItsProducerSnapshotOutsideTheFifo() {
     return okay;
 }
 
+bool WaitingSyncCannotEnterARestartedQueue() {
+    RHIExecutorWorkQueue queue;
+    queue.Start();
+    std::binary_semaphore waiting{0}, resume{0};
+    std::atomic<bool> cancelled{false};
+    auto producer = std::make_shared<RHISubmissionProducer>(
+        [&] {
+            waiting.release();
+            (void)resume.try_acquire_for(5s);
+        },
+        [&] { cancelled = true; }
+    );
+    queue.TrackProducer(producer);
+    ResolutionLog log;
+    std::jthread caller([&] {
+        queue.EnqueueSync([&](ERHIExecutorWorkAction action) { log.Push(1, action); });
+    });
+    bool okay = Expect(waiting.try_acquire_for(2s), "old Sync did not reach the producer");
+    queue.ShutDown();
+    queue.Start();
+    resume.release();
+    caller.join();
+    queue.EnqueueSync([&](ERHIExecutorWorkAction action) { log.Push(2, action); });
+    queue.ShutDown();
+    using Action = ERHIExecutorWorkAction;
+    const std::vector<std::pair<int, Action>> expected{{1, Action::Cancel}, {2, Action::Execute}};
+    okay &= Expect(cancelled && log.Snapshot() == expected, "Sync crossed a queue lifetime");
+    return okay;
+}
+
 bool StoppedQueueCancelsNewWorkAndRestarts() {
     RHIExecutorWorkQueue queue;
     queue.Start();
@@ -3369,6 +3399,7 @@ int main() {
         !ShutdownCancelsOpenGraphAndDrainsPublishedWork() ||
         !ShutdownDefersAllGraphSignalsUntilProducerCleanup() ||
         !SyncJoinsItsProducerSnapshotOutsideTheFifo() ||
+        !WaitingSyncCannotEnterARestartedQueue() ||
         !StoppedQueueCancelsNewWorkAndRestarts() ||
         !ShutdownDrainsAcceptedReadyWork() ||
         !CompletedWorkEmitsCpuProfiles()) {

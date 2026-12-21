@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 #include <vector>
 
@@ -38,14 +39,18 @@ public:
 
     void Start();
 
-    // The worker drains accepted work in order. A stopped queue cancels new
-    // work synchronously on the calling thread.
+    // Wait on the caller before enqueueing Sync. Shutdown cancels outstanding
+    // producers without waiting for their application-owned work to finish.
     void TrackProducer(const std::shared_ptr<const RHISubmissionProducer>& producer);
     void EnqueueSync(RHIExecutorWork&& work);
+
+    // The worker drains accepted work in order. A stopped queue cancels new
+    // work synchronously on the calling thread.
     void Enqueue(RHIExecutorWork&& work);
     void ShutDown();
 
 private:
+    void EnqueueReady(RHIExecutorWork&& work, const std::stop_token& lifetime);
     void Run() noexcept;
     static void InvokeCallbackNoThrow(RHIExecutorWork& work, ERHIExecutorWorkAction action) noexcept;
 

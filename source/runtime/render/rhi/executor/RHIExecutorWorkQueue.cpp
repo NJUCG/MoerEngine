@@ -7,8 +7,8 @@
 
 #include <algorithm>
 #include <cassert>
-#include <stdexcept>
 #include <exception>
+#include <stdexcept>
 #include <utility>
 
 namespace Moer::Render {
@@ -32,29 +32,44 @@ void RHIExecutorWorkQueue::TrackProducer(const std::shared_ptr<const RHISubmissi
     if (!producer || !producer->wait || !producer->cancel)
         throw std::invalid_argument("invalid submission producer");
     std::lock_guard lock(mutex);
-    if (!accepting) throw std::runtime_error("submission queue is stopped");
+    if (!accepting || worker.get_stop_token().stop_requested())
+        throw std::runtime_error("submission queue is stopped");
     std::erase_if(producers, [](const auto& weak) { return weak.expired(); });
     producers.emplace_back(producer);
 }
 
 void RHIExecutorWorkQueue::EnqueueSync(RHIExecutorWork&& work) {
     std::vector<std::shared_ptr<const RHISubmissionProducer>> snapshot;
+    std::stop_token lifetime;
     {
         std::lock_guard lock(mutex);
-        for (const auto& weak : producers) {
-            if (auto producer = weak.lock()) snapshot.emplace_back(std::move(producer));
+        if (accepting) {
+            lifetime = worker.get_stop_token();
+            for (const auto& weak : producers) {
+                if (auto producer = weak.lock()) snapshot.emplace_back(std::move(producer));
+            }
         }
+    }
+    if (!lifetime.stop_possible()) {
+        InvokeCallbackNoThrow(work, ERHIExecutorWorkAction::Cancel);
+        return;
     }
     // Publication itself needs the queue mutex. Do not take a FIFO position
     // until every producer in the snapshot has published or abandoned its work.
     for (const auto& producer : snapshot) producer->wait();
-    Enqueue(std::move(work));
+    EnqueueReady(std::move(work), lifetime);
 }
 
 void RHIExecutorWorkQueue::Enqueue(RHIExecutorWork&& work) {
+    EnqueueReady(std::move(work), {});
+}
+
+void RHIExecutorWorkQueue::EnqueueReady(RHIExecutorWork&& work, const std::stop_token& lifetime) {
     {
         std::lock_guard lock(mutex);
-        if (accepting) {
+        // Sync may have been descheduled across a complete shutdown/restart.
+        // Check the original worker lifetime atomically with FIFO insertion.
+        if (accepting && !lifetime.stop_requested()) {
             pending.emplace_back(std::move(work));
             work_cv.notify_one();
             return;
@@ -69,6 +84,10 @@ void RHIExecutorWorkQueue::ShutDown() {
     decltype(producers) closing;
     {
         std::lock_guard lock(mutex);
+        if (!accepting) return;
+        // Invalidate Sync snapshots now. Run still drains accepted work
+        // until the producers have been cancelled and the FIFO closes.
+        worker.request_stop();
         closing.swap(producers);
     }
     for (const auto& weak : closing) {
