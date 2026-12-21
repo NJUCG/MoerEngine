@@ -11740,7 +11740,7 @@ void CheckRecordingDoesNotBlockPublishedWork() {
 void CheckSerialRecordingAtSeal() {
     struct SerialProbe final : VulkanCustomDispatchCmd {
         bool PreservesCompiledResourceStates() const override { return true; }
-        bool CanRecordAtSeal() const noexcept override { return true; }
+        RecordingMode GetRecordingMode() const noexcept override { return RecordingMode::External; }
         EQueueType GetQueueType() const override { return EQueueType::Graphics; }
         std::span<const ResourceUsage> GetResourceUsages() const override { return {}; }
         void Execute(const VulkanDispatchContext&) const override {
@@ -11763,9 +11763,7 @@ void CheckSerialRecordingAtSeal() {
     struct WorkerProbe final : VulkanCustomDispatchCmd {
         explicit WorkerProbe(std::atomic<uint32>& count) : count(count) {}
         bool PreservesCompiledResourceStates() const override { return true; }
-        ERHITranslateExecutionClass TranslationClass() const noexcept override {
-            return ERHITranslateExecutionClass::Parallel;
-        }
+        RecordingMode GetRecordingMode() const noexcept override { return RecordingMode::Worker; }
         EQueueType GetQueueType() const override { return EQueueType::Graphics; }
         std::span<const ResourceUsage> GetResourceUsages() const override { return {}; }
         void Execute(const VulkanDispatchContext&) const override { ++count; }
@@ -11816,7 +11814,86 @@ void CheckSerialRecordingAtSeal() {
     LOG_INFO("[TESTCASE][PASS] name=SerialRecordingAtSeal serial=once ranges=3,5 replay=0 submits=1");
 }
 
+// The same program runs through the graph-owner seal and direct queue paths.
+// Observe both CPU preparation order and actual GPU execution of the secondary.
+void CheckExternalDispatchPreparation() {
+    auto& device = *static_cast<VulkanDevice*>(RenderDevice::Get().GetImpl());
+    VolkDeviceTable vk{};
+    volkLoadDeviceTable(&vk, device.GetDevice());
+    struct Signal {
+        VolkDeviceTable& vk;
+        VkDevice device;
+        VkEvent event = VK_NULL_HANDLE;
+        ~Signal() {
+            if (event) vk.vkDestroyEvent(device, event, nullptr);
+        }
+    } signal{vk, device.GetDevice()};
+    VkEventCreateInfo info{VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
+    if (vk.vkCreateEvent(signal.device, &info, nullptr, &signal.event) != VK_SUCCESS)
+        throw std::runtime_error("failed to create external dispatch probe event");
+
+    using Mode = VulkanCustomDispatchCmd::RecordingMode;
+    struct Trace {
+        Array<uint32> order;
+        std::array<VkCommandBuffer, 4> buffers{};
+    };
+    struct Probe final : VulkanCustomDispatchCmd {
+        Probe(Trace& trace, uint32 id, Signal& signal) : trace(trace), id(id), signal(signal) {}
+        bool PreservesCompiledResourceStates() const override { return true; }
+        EQueueType GetQueueType() const override { return EQueueType::Graphics; }
+        std::span<const ResourceUsage> GetResourceUsages() const override { return {}; }
+        RecordingMode GetRecordingMode() const noexcept override {
+            return id == 1 || id == 2 ? Mode::External : Mode::Worker;
+        }
+        void Execute(const VulkanDispatchContext& context) const override {
+            const auto role = GetRecordingMode() == Mode::External ?
+                ERHIThreadRole::RecordWorker : ERHIThreadRole::Translate;
+            if (GetCurrentRHIThreadRole() != role) throw std::logic_error("wrong external dispatch phase");
+            if (role == ERHIThreadRole::Translate) {
+                bool rejected = false;
+                try {
+                    CommandList nested(EQueueType::Graphics);
+                } catch (const std::logic_error&) {
+                    rejected = true;
+                }
+                if (!rejected) throw std::logic_error("translation opened a mutable RHI command list");
+            }
+            trace.order.push_back(id);
+            trace.buffers[id] = context.cmd_list;
+            if (id == 2)
+                signal.vk.vkCmdSetEvent(context.cmd_list, signal.event, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        }
+        Trace& trace;
+        uint32 id;
+        Signal& signal;
+    };
+
+    for (bool seal : {true, false}) {
+        Trace trace;
+        CommandList list(EQueueType::Graphics);
+        list.SetTranslateExecutionClass(ERHITranslateExecutionClass::SerialControl);
+        for (uint32 id = 0; id < 4; ++id)
+            list.AddCustomCommand(MakeUnique<Probe>(trace, id, signal), "ExternalDispatchOrder");
+        if (seal) list.RecordNativeCommands(CommandList::CreateTranslationWorker().get());
+        if (!trace.order.empty()) throw std::runtime_error("external state advanced during speculative recording");
+        auto packet = list.FinishRecording();
+        if (trace.order.size() != (seal ? 4u : 0u))
+            throw std::runtime_error("external dispatch missed its preparation boundary");
+        RHIExecutor::Get().Submit(std::move(packet), ERHIExecSubmitFlags::FlushGPU);
+        RHIExecutor::Get().Sync(ERHISyncDepth::RHI);
+        const auto& buffers = trace.buffers;
+        if (trace.order != Array<uint32>{1, 2, 0, 3} || buffers[0] != buffers[3] ||
+            buffers[0] == buffers[1] || buffers[0] == buffers[2] || buffers[1] == buffers[2] ||
+            vk.vkGetEventStatus(signal.device, signal.event) != VK_EVENT_SET)
+            throw std::runtime_error("external preparation or GPU execution order failed");
+        if (vk.vkResetEvent(signal.device, signal.event) != VK_SUCCESS)
+            throw std::runtime_error("failed to reset external dispatch probe event");
+    }
+    LOG_INFO("[TESTCASE][PASS] name=ExternalDispatchPreparation routes=seal,queue gpu_signal=1");
+}
+
 void RunPrivateTranslationContracts() {
+    CheckExternalDispatchPreparation();
     CheckSerialRecordingAtSeal();
     CheckRecordingDoesNotBlockPublishedWork();
     using namespace std::chrono_literals;
@@ -11840,9 +11917,7 @@ void RunPrivateTranslationContracts() {
 
     struct PrivateDispatch final : VulkanCustomDispatchCmd {
         bool PreservesCompiledResourceStates() const override { return true; }
-        ERHITranslateExecutionClass TranslationClass() const noexcept override {
-            return ERHITranslateExecutionClass::Parallel;
-        }
+        RecordingMode GetRecordingMode() const noexcept override { return RecordingMode::Worker; }
         EQueueType GetQueueType() const override { return EQueueType::Graphics; }
         std::span<const ResourceUsage> GetResourceUsages() const override { return {}; }
         void Execute(const VulkanDispatchContext&) const override {}

@@ -214,8 +214,8 @@ public:
     }
 
     /**
-     * Records one immutable custom command. NewFrame, settings, resource
-     * binding and NRD dispatch are delayed until native translation.
+     * Records an immutable request. Ordered preparation advances the SDK and
+     * records its native work before the primary command stream is translated.
      */
     virtual void Denoise(
         CommandList&            cmd_list,
@@ -241,9 +241,8 @@ protected:
             struct NRIInterface : public nri::CoreInterface,
                                   public nri::HelperInterface,
                                   public nri::WrapperVKInterface {};
-            NRIInterface        rhi      = {};
-            nri::Device*        device   = nullptr;
-            nri::CommandBuffer* cmd_list = nullptr;
+            NRIInterface rhi    = {};
+            nri::Device* device = nullptr;
         };
 
         uint16 frame_width         = 0;

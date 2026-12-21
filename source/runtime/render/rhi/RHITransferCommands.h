@@ -71,8 +71,6 @@ public:
             storage
         );
     }
-
-    mutable BufferView staging_buffer;
 };
 
 struct CopyBackBufferCmd : public Command {
@@ -132,8 +130,6 @@ public:
     const ReadbackToken& OwningReadback() const noexcept {
         return owning_readback;
     }
-
-    mutable BufferView staging_buffer;
 };
 
 struct CopyBackTextureCmd : public Command {
@@ -216,8 +212,6 @@ public:
     const ReadbackToken& OwningReadback() const noexcept {
         return owning_readback;
     }
-
-    mutable BufferView staging_buffer;
 };
 
 struct CopyBufferCmd : public Command {
@@ -574,8 +568,6 @@ public:
             storage
         );
     }
-
-    mutable BufferView staging_buffer;
 };
 
 

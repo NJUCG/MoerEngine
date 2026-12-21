@@ -125,8 +125,9 @@ namespace {
 // Both transfers finish by copying their staging bytes on Completion. The
 // owning context retains staging storage until this buffer runs its callbacks.
 template<typename ReadbackCommand>
-void AddReadbackCompletion(VulkanDevice& device, VulkanCommandList& list, const ReadbackCommand& command) {
-    const BufferView staging = command.staging_buffer;
+void AddReadbackCompletion(
+    VulkanDevice& device, VulkanCommandList& list, const ReadbackCommand& command, BufferView staging
+) {
     const uint64 byte_size = command.ByteSize();
     if (command.HasOwningReadback()) {
         const ReadbackToken readback = command.OwningReadback();
@@ -161,11 +162,18 @@ void AddReadbackCompletion(VulkanDevice& device, VulkanCommandList& list, const 
 }
 } // namespace
 
+struct PreparedExternalDispatch {
+    const VulkanCustomDispatchCmd* command;
+    VkCommandBuffer                buffer = VK_NULL_HANDLE;
+};
+
 class VulkanCommandVisitor {
     VulkanDevice*          device;
     VulkanCommandList&     cmd_list;
     VulkanCommandContext&  command_context;
     const TCachedArgArray& cached_args;
+    VulkanBarrierRecorder  barriers;
+    std::span<const PreparedExternalDispatch> external;
     VulkanTimestampProfiler*       profiler                = nullptr;
     bool                   query_profiling_enabled = false;
 
@@ -193,17 +201,27 @@ public:
         VulkanCommandList&     _cmd_list,
         const TCachedArgArray& _cached_args,
         VulkanTimestampProfiler*       _profiler                = nullptr,
-        bool                   _query_profiling_enabled = false
+        bool                   _query_profiling_enabled = false,
+        std::span<const PreparedExternalDispatch> _external = {}
     ) :
         device(&_device),
         cmd_list(_cmd_list),
         command_context(_command_context),
         cached_args(_cached_args),
+        external(_external),
         profiler(_profiler),
         query_profiling_enabled(_query_profiling_enabled) {}
 
-    VulkanCommandList& GetCommandList() { return cmd_list; }
+    void Record(std::span<const UniquePtr<Command>> commands, bool suppress_timestamp_queries = false) {
+        for (const auto& command : commands) {
+            if (suppress_timestamp_queries && command->Type() == Command::EType::Query) {
+                continue;
+            }
+            VisitCmd(command.get());
+        }
+    }
 
+private:
     void VisitCmd(const Command* cmd) {
         cmd_list.BeginDescriptorCommand(cmd);
         switch (cmd->Type()) {
@@ -272,9 +290,17 @@ public:
                 break;
         }
     };
+    // A staging slice belongs to the recording context. Only the completion
+    // callback retains a readback view beyond the copy command.
+    BufferView StageUpload(std::span<const byte> data);
+    void MakeReadbackHostVisible(const BufferView& staging);
+
     void Visit(const UploadBufferCmd& cmd) {
         ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
-        auto              tmp_buffer = cmd.staging_buffer;
+        if (cmd.Data().size_bytes() != cmd.ByteSize()) {
+            throw std::invalid_argument("Buffer upload data size mismatch");
+        }
+        const auto        tmp_buffer = StageUpload(cmd.Data());
         VulkanBuffer*     buffer     = reinterpret_cast<VulkanBuffer*>(cmd.Handle());
         cmd_list.CopyBuffer(
             static_cast<VulkanBuffer*>(tmp_buffer.GetBuffer()),
@@ -287,8 +313,9 @@ public:
 
     void Visit(const UploadTextureCmd& cmd) {
         ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
-        auto              tmp_buffer = cmd.staging_buffer;
-        VulkanTexture*    texture    = reinterpret_cast<VulkanTexture*>(cmd.Handle());
+        auto* texture = reinterpret_cast<VulkanTexture*>(cmd.Handle());
+        ValidateTextureTransferDataSize(*texture, cmd.Size(), cmd.Data().size_bytes());
+        const auto tmp_buffer = StageUpload(cmd.Data());
         cmd_list.CopyBufferToTexture(
             static_cast<VulkanBuffer*>(tmp_buffer.GetBuffer()),
             texture,
@@ -311,7 +338,7 @@ public:
     void Visit(const CopyBackBufferCmd& cmd) {
         ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
         VulkanBuffer*     src_buffer = reinterpret_cast<VulkanBuffer*>(cmd.Handle());
-        auto              tmp_buffer = cmd.staging_buffer;
+        const auto tmp_buffer = command_context.GetTemporaryBufferAllocator().AllocateReadbackBuffer(cmd.ByteSize(), 16);
 
         cmd_list.CopyBuffer(
             src_buffer,
@@ -321,13 +348,15 @@ public:
             tmp_buffer.GetByteOffset()
         );
 
-        AddReadbackCompletion(*device, cmd_list, cmd);
+        MakeReadbackHostVisible(tmp_buffer);
+        AddReadbackCompletion(*device, cmd_list, cmd, tmp_buffer);
     }
 
     void Visit(const CopyBackTextureCmd& cmd) {
         ScopedNativeLabel marker(cmd_list, cmd.name, GpuMarkerPalette::Transfer());
         VulkanTexture*    src_texture = reinterpret_cast<VulkanTexture*>(cmd.Handle());
-        auto              tmp_buffer  = cmd.staging_buffer;
+        ValidateTextureTransferDataSize(*src_texture, cmd.Size(), cmd.ByteSize());
+        const auto tmp_buffer = command_context.GetTemporaryBufferAllocator().AllocateReadbackBuffer(cmd.ByteSize(), 16);
 
         cmd_list.CopyTextureToBuffer(
             src_texture,
@@ -339,7 +368,8 @@ public:
             cmd.ArrayLayer()
         );
 
-        AddReadbackCompletion(*device, cmd_list, cmd);
+        MakeReadbackHostVisible(tmp_buffer);
+        AddReadbackCompletion(*device, cmd_list, cmd, tmp_buffer);
     }
 
     void Visit(const CopyTextureCmd& cmd) {
@@ -421,8 +451,7 @@ public:
         cmd_list.EndLabel();
     }
 
-    // Explicit barriers are emitted by VulkanCommandPreparation before dispatch.
-    void Visit(const BarrierCmd&) {}
+    void Visit(const BarrierCmd& cmd);
 
     void SetRenderArea(const Rect2D& rect) {
         VkViewport viewport{
@@ -966,6 +995,14 @@ public:
     }
 
     void Visit(const VulkanCustomDispatchCmd& cmd) {
+        if (cmd.GetRecordingMode() == VulkanCustomDispatchCmd::RecordingMode::External) {
+            if (external.empty() || external.front().command != &cmd || !external.front().buffer) {
+                throw std::logic_error("Missing prepared Vulkan external dispatch");
+            }
+            vkCmdExecuteCommands(cmd_list.GetHandle(), 1, &external.front().buffer);
+            external = external.subspan(1);
+            return;
+        }
         const VulkanCustomDispatchCmd::VulkanDispatchContext context = {
             device->GetInstance(), device->GetGpu(), device->GetDevice(), cmd_list.GetHandle()
         };

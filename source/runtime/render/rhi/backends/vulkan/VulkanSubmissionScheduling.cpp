@@ -746,7 +746,10 @@ void VulkanSubmissionExecutor::ProcessPresent(
     ResetStreamScope();
     auto&     present        = *batch.present;
     auto&     graphics_queue = static_cast<VulkanCommandQueue&>(RenderDevice::Get().GetCommandQueue(EQueueType::Graphics));
-    CmdSubmit bridge         = CommandList(EQueueType::Graphics).FinishRecording();
+    // Present only needs queue waits and a retirement point. No RHI commands
+    // are produced while the translation owner processes this submission.
+    CmdSubmit bridge({}, {}, {}, {});
+    bridge.queue = EQueueType::Graphics;
     AppendFrontierWaits(bridge, EQueueType::Graphics, gpu_frontier);
     // Aliased logical queues need no GPU semaphore wait, but their independent
     // Completion owners still require a Graphics retirement marker.

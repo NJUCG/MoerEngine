@@ -41,6 +41,7 @@ public:
         return queue_type;
     }
     std::string_view GetQueueName() const;
+    [[nodiscard]] VkCommandBuffer AllocateBuffer(VkCommandBufferLevel level) const;
 
 private:
     VulkanDevice* device;
@@ -64,6 +65,7 @@ public:
     }
 
     VkCommandPool GetPoolHandle() const { return command_pool.GetHandle(); }
+    EQueueType GetQueueType() const { return command_pool.GetQueueType(); }
 
     // These outputs follow command-buffer order, independent of which pool
     // happened to service the recording task.

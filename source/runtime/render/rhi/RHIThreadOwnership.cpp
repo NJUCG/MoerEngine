@@ -40,12 +40,15 @@ bool IsRHIBlockingCallAllowedOnCurrentThread() noexcept {
 }
 
 bool IsRHICommandAccessRestricted() noexcept {
-    return g_rhi_command_access_restriction_depth != 0;
+    return g_rhi_thread_role == ERHIThreadRole::Translate || g_rhi_command_access_restriction_depth != 0;
 }
 
 void ValidateRHICommandAccess(std::string_view operation) {
     if (!IsRHICommandAccessRestricted()) {
         return;
+    }
+    if (g_rhi_thread_role == ERHIThreadRole::Translate) {
+        throw std::logic_error(std::string(operation) + " is forbidden during RHI translation");
     }
     throw std::logic_error(
         std::string(operation) +

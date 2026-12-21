@@ -81,24 +81,22 @@ std::string_view VulkanCommandPool::GetQueueName() const {
     }
 }
 
-VulkanCommandList::VulkanCommandList(VulkanCommandPool& _command_pool) :
-    command_pool(_command_pool),
-    queries(_command_pool.GetDevice(), _command_pool.GetQueueType()) {
-    VulkanDevice&               device              = command_pool.GetDevice();
+VkCommandBuffer VulkanCommandPool::AllocateBuffer(VkCommandBufferLevel level) const {
+    VkCommandBuffer command_buffer = VK_NULL_HANDLE;
     VkCommandBufferAllocateInfo command_buffer_info = {
         .sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
         .pNext              = nullptr,
-        .commandPool        = command_pool.GetHandle(),
-        .level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandPool        = GetHandle(),
+        .level              = level,
         .commandBufferCount = 1
     };
     const VkResult result =
-        vkAllocateCommandBuffers(device.GetDevice(), &command_buffer_info, &command_buffer);
+        vkAllocateCommandBuffers(device->GetDevice(), &command_buffer_info, &command_buffer);
     if (result != VK_SUCCESS) {
-        device.TryLatchFirstFault(
+        device->TryLatchFirstFault(
             VulkanOperationContext{
                 .operation  = EVulkanFaultOperation::CommandBufferAllocate,
-                .queue_type = command_pool.GetQueueType(),
+                .queue_type = GetQueueType(),
             },
             result
         );
@@ -106,6 +104,14 @@ VulkanCommandList::VulkanCommandList(VulkanCommandPool& _command_pool) :
             "Vulkan command-buffer allocation failed: " + std::string(VulkanResultName(result))
         );
     }
+    return command_buffer;
+}
+
+VulkanCommandList::VulkanCommandList(VulkanCommandPool& _command_pool) :
+    command_pool(_command_pool),
+    queries(_command_pool.GetDevice(), _command_pool.GetQueueType()) {
+    VulkanDevice& device = command_pool.GetDevice();
+    command_buffer = command_pool.AllocateBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
     try {
         device.SetResourceName(
             (uint64)command_buffer,

@@ -17,6 +17,7 @@ public:
     VulkanCommandContext& operator=(VulkanCommandContext&&)      = delete;
 
     VulkanCommandList& AcquireCommandList();
+    [[nodiscard]] VkCommandBuffer AcquireSecondaryBuffer();
 
     VulkanTemporaryBufferAllocator& GetTemporaryBufferAllocator() {
         if (!temporary_buffer_allocator) {
@@ -43,6 +44,9 @@ private:
     // Stable addresses in submission order, destroyed before the owning pool.
     Array<UniquePtr<VulkanCommandList>>        command_lists;
     size_t                                    used_lists{0};
+    // The pool owns these buffers and resets them together with their primaries.
+    Array<VkCommandBuffer>                    secondary_buffers;
+    size_t                                    used_secondaries{0};
     VkSemaphore                               image_ready_semaphore{VK_NULL_HANDLE};
     bool                                      image_acquisition_pending{false};
 };

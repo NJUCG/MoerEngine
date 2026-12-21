@@ -29,15 +29,16 @@ public:
     // declarations; it never causes inferred barriers or preferred-state restoration.
     virtual bool PreservesCompiledResourceStates() const { return false; }
 
-    // Parallel also allows recording before submission acceptance. Execute
-    // must only encode private commands and tolerate discard or re-recording.
-    virtual ERHITranslateExecutionClass TranslationClass() const noexcept {
-        return ERHITranslateExecutionClass::SerialControl;
-    }
+    // Inline commands read immutable inputs and only encode into the supplied
+    // buffer. Worker commands may be discarded before a submission exists.
+    // External SDKs advance private state once during ordered preparation and
+    // supply a self-contained secondary command buffer for replay.
+    enum class RecordingMode : uint8 { Queue, Worker, External };
+    virtual RecordingMode GetRecordingMode() const noexcept { return RecordingMode::Queue; }
 
-    // Opt in when Execute must run once in order on the sealing thread.
-    // The owner must serialize access to mutable SDK state across submissions.
-    virtual bool CanRecordAtSeal() const noexcept { return false; }
+    // TODO: If translation must mutate shared CPU resource state, add explicit
+    // producer/consumer dependencies (e.g. UE's RHIThreadFence and LastMutate)
+    // before permitting it. GPU submission order cannot protect CPU readers.
 
     void IterateArgs(const std::function<void(const TArg&, ERHIAccessFlags)>& visit) const final {
         for (const auto& usage : GetResourceUsages()) {

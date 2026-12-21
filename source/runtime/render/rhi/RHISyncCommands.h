@@ -165,8 +165,8 @@ public:
     EQueueType GetQueueType() const override {
         return EQueueType::Ignore;
     }
-    mutable EQueueType src_queue;
-    mutable EQueueType dst_queue;
+    const EQueueType src_queue{EQueueType::Ignore};
+    const EQueueType dst_queue{EQueueType::Ignore};
     const auto&        ImportTextures() const {
         return import_textures;
     }

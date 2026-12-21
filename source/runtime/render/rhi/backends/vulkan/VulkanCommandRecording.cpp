@@ -49,7 +49,9 @@ static bool SupportsCommandRange(
                     return false;
                 }
                 const auto* custom = dynamic_cast<const VulkanCustomDispatchCmd*>(command.get());
-                if (!custom || custom->GetQueueType() != queue || !custom->PreservesCompiledResourceStates()) {
+                if (!custom || custom->GetQueueType() != queue || !custom->PreservesCompiledResourceStates() ||
+                    (queue == EQueueType::Copy &&
+                     custom->GetRecordingMode() == VulkanCustomDispatchCmd::RecordingMode::External)) {
                     return false;
                 }
                 break;
@@ -70,243 +72,163 @@ bool VulkanCommandRecorder::SupportsCompiledCommands(const CmdSubmit& submit, EQ
     return SupportsCommandRange(submit.cmds, submit.cached_args.size(), queue);
 }
 
-// Backend-private allocation and explicit barrier preparation. Each staging
-// slice is exclusively owned until completion; no application state is inferred.
-struct VulkanCommandPreparation {
-    VulkanDevice&                   device;
-    VulkanTemporaryBufferAllocator& temporary_buffer_allocator;
-    EQueueType                      current_queue;
-    VulkanBarrierRecorder           barriers;
+BufferView VulkanCommandVisitor::StageUpload(std::span<const byte> data) {
+    auto staging = command_context.GetTemporaryBufferAllocator().AllocateUploadBuffer(data.size_bytes(), 16);
+    device->CopyData(staging, data.data(), data.size_bytes());
+    barriers.Append(
+        ResourceCast(staging.GetBuffer()),
+        staging.GetByteOffset(),
+        staging.GetByteSize(),
+        EBarrierQueueTransferPhase::None,
+        VK_QUEUE_FAMILY_IGNORED,
+        VK_QUEUE_FAMILY_IGNORED,
+        VK_PIPELINE_STAGE_2_HOST_BIT,
+        VK_ACCESS_2_HOST_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_ACCESS_2_TRANSFER_READ_BIT
+    );
+    barriers.Flush(cmd_list);
+    return staging;
+}
 
-    void UploadDependency(const BufferView& view) {
-        barriers.Append(
-            ResourceCast(view.GetBuffer()),
-            view.GetByteOffset(),
-            view.GetByteSize(),
-            EBarrierQueueTransferPhase::None,
-            VK_QUEUE_FAMILY_IGNORED,
-            VK_QUEUE_FAMILY_IGNORED,
-            VK_PIPELINE_STAGE_2_HOST_BIT,
-            VK_ACCESS_2_HOST_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-            VK_ACCESS_2_TRANSFER_READ_BIT
+void VulkanCommandVisitor::MakeReadbackHostVisible(const BufferView& staging) {
+    barriers.Append(
+        ResourceCast(staging.GetBuffer()),
+        staging.GetByteOffset(),
+        staging.GetByteSize(),
+        EBarrierQueueTransferPhase::None,
+        VK_QUEUE_FAMILY_IGNORED,
+        VK_QUEUE_FAMILY_IGNORED,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_HOST_BIT,
+        VK_ACCESS_2_HOST_READ_BIT
+    );
+    barriers.Flush(cmd_list);
+}
+
+void VulkanCommandVisitor::Visit(const BarrierCmd& cmd) {
+    const auto current_queue = cmd_list.GetQueueType();
+    if (!cmd.HasExplicitBarriers()) {
+        throw std::invalid_argument("Vulkan requires fully specified barriers");
+    }
+
+    if (cmd.GetSrcQueue() != current_queue || cmd.GetDstQueue() != current_queue) {
+        LOG_CRITICAL(
+            "Explicit BarrierCmd queue affinity mismatch: command={} "
+            "current={}",
+            static_cast<uint32>(cmd.GetSrcQueue()),
+            static_cast<uint32>(current_queue)
         );
+        throw std::logic_error("explicit barrier recorded on the wrong queue");
     }
 
-    void Visit(const UploadBufferCmd* cmd) {
-        auto data_span  = cmd->Data();
-        auto tmp_buffer = temporary_buffer_allocator.AllocateUploadBuffer(cmd->ByteSize(), 16);
-        device.CopyData(tmp_buffer, data_span.data(), data_span.size_bytes());
-        cmd->staging_buffer = tmp_buffer;
-
-        UploadDependency(cmd->staging_buffer);
-    }
-
-    void Visit(const UploadTextureCmd* cmd) {
-        const auto data_span  = cmd->Data();
-        auto*      vk_texture = reinterpret_cast<VulkanTexture*>(cmd->Handle());
-        // The staging buffer can be larger than this upload's slice. Validate
-        // the supplied data before allocating or copying into that slice.
-        ValidateTextureTransferDataSize(*vk_texture, cmd->Size(), data_span.size_bytes());
-        auto tmp_buffer = temporary_buffer_allocator.AllocateUploadBuffer(data_span.size_bytes(), 16);
-        device.CopyData(tmp_buffer, data_span.data(), data_span.size_bytes());
-        cmd->staging_buffer = tmp_buffer;
-
-        UploadDependency(cmd->staging_buffer);
-    }
-
-    void Visit(const CopyBackBufferCmd* cmd) {
-        auto tmp_buffer      = temporary_buffer_allocator.AllocateReadbackBuffer(cmd->ByteSize(), 16);
-        cmd->staging_buffer = tmp_buffer;
-    }
-
-    void Visit(const CopyBackTextureCmd* cmd) {
-        auto* vk_texture = reinterpret_cast<VulkanTexture*>(cmd->Handle());
-        ValidateTextureTransferDataSize(*vk_texture, cmd->Size(), cmd->ByteSize());
-        auto tmp_buffer      = temporary_buffer_allocator.AllocateReadbackBuffer(cmd->ByteSize(), 16);
-        cmd->staging_buffer = tmp_buffer;
-    }
-
-    void Visit(const BarrierCmd* cmd) {
-        if (!cmd->HasExplicitBarriers()) {
-            throw std::invalid_argument("Vulkan requires fully specified barriers");
-        }
-
-        if (cmd->GetSrcQueue() != current_queue || cmd->GetDstQueue() != current_queue) {
-            LOG_CRITICAL(
-                "Explicit BarrierCmd queue affinity mismatch: command={} "
-                "current={}",
-                static_cast<uint32>(cmd->GetSrcQueue()),
-                static_cast<uint32>(current_queue)
-            );
-            throw std::logic_error("explicit barrier recorded on the wrong queue");
-        }
-
-        const auto resolve_transfer = [&](const BarrierQueueTransfer& transfer) {
-            std::pair<uint32, uint32> families{
-                VK_QUEUE_FAMILY_IGNORED,
-                VK_QUEUE_FAMILY_IGNORED,
-            };
-            if (transfer.phase == EBarrierQueueTransferPhase::None) {
-                if (transfer.external) {
-                    throw std::invalid_argument("Vulkan external ownership barrier requires a phase");
-                }
-                return families;
-            }
-            if (transfer.phase != EBarrierQueueTransferPhase::Release &&
-                transfer.phase != EBarrierQueueTransferPhase::Acquire) {
-                throw std::invalid_argument("Vulkan ownership barrier carries an unknown phase");
-            }
+    const auto resolve_transfer = [&](const BarrierQueueTransfer& transfer) {
+        std::pair<uint32, uint32> families{
+            VK_QUEUE_FAMILY_IGNORED,
+            VK_QUEUE_FAMILY_IGNORED,
+        };
+        if (transfer.phase == EBarrierQueueTransferPhase::None) {
             if (transfer.external) {
-                const bool release  = transfer.phase == EBarrierQueueTransferPhase::Release;
-                const auto managed  = release ? transfer.src_queue : transfer.dst_queue;
-                const auto external = release ? transfer.dst_queue : transfer.src_queue;
-                if (managed != current_queue || external != EQueueType::Ignore) {
-                    throw std::invalid_argument("Vulkan external ownership barrier endpoint mismatch");
-                }
-                const auto family = device.GetQueueFamilyIndex(managed);
-                if (family == VK_QUEUE_FAMILY_IGNORED) {
-                    throw std::invalid_argument("Vulkan external ownership barrier has no native queue");
-                }
-                return release ? std::pair{family, uint32(VK_QUEUE_FAMILY_EXTERNAL)} :
-                                 std::pair{uint32(VK_QUEUE_FAMILY_EXTERNAL), family};
-            }
-            if ((transfer.src_queue != EQueueType::Graphics && transfer.src_queue != EQueueType::Compute &&
-                 transfer.src_queue != EQueueType::Copy) ||
-                (transfer.dst_queue != EQueueType::Graphics && transfer.dst_queue != EQueueType::Compute &&
-                 transfer.dst_queue != EQueueType::Copy) ||
-                transfer.src_queue == transfer.dst_queue) {
-                throw std::invalid_argument(
-                    "Vulkan ownership barrier requires distinct managed "
-                    "Graphics/Compute/Copy endpoints"
-                );
-            }
-            const EQueueType expected_queue =
-                transfer.phase == EBarrierQueueTransferPhase::Release ? transfer.src_queue : transfer.dst_queue;
-            if (current_queue != expected_queue) {
-                throw std::logic_error("Vulkan ownership barrier recorded on the wrong endpoint");
-            }
-            families.first  = device.GetQueueFamilyIndex(transfer.src_queue);
-            families.second = device.GetQueueFamilyIndex(transfer.dst_queue);
-            if (families.first == VK_QUEUE_FAMILY_IGNORED || families.second == VK_QUEUE_FAMILY_IGNORED ||
-                families.first == families.second) {
-                throw std::invalid_argument("Vulkan ownership barrier requires two distinct queue families");
+                throw std::invalid_argument("Vulkan external ownership barrier requires a phase");
             }
             return families;
-        };
+        }
+        if (transfer.phase != EBarrierQueueTransferPhase::Release &&
+            transfer.phase != EBarrierQueueTransferPhase::Acquire) {
+            throw std::invalid_argument("Vulkan ownership barrier carries an unknown phase");
+        }
+        if (transfer.external) {
+            const bool release  = transfer.phase == EBarrierQueueTransferPhase::Release;
+            const auto managed  = release ? transfer.src_queue : transfer.dst_queue;
+            const auto external = release ? transfer.dst_queue : transfer.src_queue;
+            if (managed != current_queue || external != EQueueType::Ignore) {
+                throw std::invalid_argument("Vulkan external ownership barrier endpoint mismatch");
+            }
+            const auto family = device->GetQueueFamilyIndex(managed);
+            if (family == VK_QUEUE_FAMILY_IGNORED) {
+                throw std::invalid_argument("Vulkan external ownership barrier has no native queue");
+            }
+            return release ? std::pair{family, uint32(VK_QUEUE_FAMILY_EXTERNAL)} :
+                             std::pair{uint32(VK_QUEUE_FAMILY_EXTERNAL), family};
+        }
+        if ((transfer.src_queue != EQueueType::Graphics && transfer.src_queue != EQueueType::Compute &&
+             transfer.src_queue != EQueueType::Copy) ||
+            (transfer.dst_queue != EQueueType::Graphics && transfer.dst_queue != EQueueType::Compute &&
+             transfer.dst_queue != EQueueType::Copy) ||
+            transfer.src_queue == transfer.dst_queue) {
+            throw std::invalid_argument(
+                "Vulkan ownership barrier requires distinct managed "
+                "Graphics/Compute/Copy endpoints"
+            );
+        }
+        const EQueueType expected_queue =
+            transfer.phase == EBarrierQueueTransferPhase::Release ? transfer.src_queue : transfer.dst_queue;
+        if (current_queue != expected_queue) {
+            throw std::logic_error("Vulkan ownership barrier recorded on the wrong endpoint");
+        }
+        families.first  = device->GetQueueFamilyIndex(transfer.src_queue);
+        families.second = device->GetQueueFamilyIndex(transfer.dst_queue);
+        if (families.first == VK_QUEUE_FAMILY_IGNORED || families.second == VK_QUEUE_FAMILY_IGNORED ||
+            families.first == families.second) {
+            throw std::invalid_argument("Vulkan ownership barrier requires two distinct queue families");
+        }
+        return families;
+    };
 
-        for (const ExplicitBufferBarrier& barrier : cmd->ExplicitBuffers()) {
-            if (barrier.publish_external_state && barrier.src_state == barrier.dst_state &&
-                !BarrierStateWrites(barrier.src_state) && barrier.queue_transfer.phase == EBarrierQueueTransferPhase::None) {
-                continue; // Accepted export evidence only; no GPU dependency is needed.
-            }
-            if (barrier.src_state.texture_layout != ETextureLayout::TEXTURE_LAYOUT_UNDEFINED ||
-                barrier.dst_state.texture_layout != ETextureLayout::TEXTURE_LAYOUT_UNDEFINED) {
-                throw std::invalid_argument("explicit buffer barrier cannot carry a texture layout");
-            }
-            const auto [src_family, dst_family] = resolve_transfer(barrier.queue_transfer);
-            barriers.Append(
-                reinterpret_cast<VulkanBuffer*>(barrier.handle),
-                barrier.offset,
-                barrier.byte_size,
-                barrier.queue_transfer.phase,
-                src_family,
-                dst_family,
-                VulkanEnumTranslator::METoVkPipelineStageFlags2(barrier.src_state.stage),
-                VulkanEnumTranslator::METoVkAccessFlags2(barrier.src_state.access),
-                VulkanEnumTranslator::METoVkPipelineStageFlags2(barrier.dst_state.stage),
-                VulkanEnumTranslator::METoVkAccessFlags2(barrier.dst_state.access)
-            );
+    for (const ExplicitBufferBarrier& barrier : cmd.ExplicitBuffers()) {
+        if (barrier.publish_external_state && barrier.src_state == barrier.dst_state &&
+            !BarrierStateWrites(barrier.src_state) && barrier.queue_transfer.phase == EBarrierQueueTransferPhase::None) {
+            continue; // Accepted export evidence only; no GPU dependency is needed.
         }
-        for (const ExplicitTextureBarrier& barrier : cmd->ExplicitTextures()) {
-            if (barrier.publish_external_state && barrier.src_state == barrier.dst_state &&
-                !BarrierStateWrites(barrier.src_state) && barrier.queue_transfer.phase == EBarrierQueueTransferPhase::None) {
-                continue;
-            }
-            const VkImageLayout src_layout = VulkanEnumTranslator::METoVKImageLayout(barrier.src_state.texture_layout);
-            const VkImageLayout dst_layout = VulkanEnumTranslator::METoVKImageLayout(barrier.dst_state.texture_layout);
-            if (src_layout == VK_IMAGE_LAYOUT_MAX_ENUM || dst_layout == VK_IMAGE_LAYOUT_MAX_ENUM) {
-                throw std::invalid_argument("explicit texture barrier carries an unsupported layout");
-            }
-            const auto [src_family, dst_family] = resolve_transfer(barrier.queue_transfer);
-            barriers.Append(
-                reinterpret_cast<VulkanTexture*>(barrier.handle),
-                VulkanEnumTranslator::METoVKImageAspectFlags(barrier.texture_aspects),
-                barrier.mip_level,
-                barrier.mip_count,
-                barrier.array_layer,
-                barrier.array_count,
-                barrier.queue_transfer.phase,
-                src_family,
-                dst_family,
-                VulkanEnumTranslator::METoVkPipelineStageFlags2(barrier.src_state.stage),
-                VulkanEnumTranslator::METoVkAccessFlags2(barrier.src_state.access),
-                src_layout,
-                VulkanEnumTranslator::METoVkPipelineStageFlags2(barrier.dst_state.stage),
-                VulkanEnumTranslator::METoVkAccessFlags2(barrier.dst_state.access),
-                dst_layout
-            );
+        if (barrier.src_state.texture_layout != ETextureLayout::TEXTURE_LAYOUT_UNDEFINED ||
+            barrier.dst_state.texture_layout != ETextureLayout::TEXTURE_LAYOUT_UNDEFINED) {
+            throw std::invalid_argument("explicit buffer barrier cannot carry a texture layout");
         }
+        const auto [src_family, dst_family] = resolve_transfer(barrier.queue_transfer);
+        barriers.Append(
+            reinterpret_cast<VulkanBuffer*>(barrier.handle),
+            barrier.offset,
+            barrier.byte_size,
+            barrier.queue_transfer.phase,
+            src_family,
+            dst_family,
+            VulkanEnumTranslator::METoVkPipelineStageFlags2(barrier.src_state.stage),
+            VulkanEnumTranslator::METoVkAccessFlags2(barrier.src_state.access),
+            VulkanEnumTranslator::METoVkPipelineStageFlags2(barrier.dst_state.stage),
+            VulkanEnumTranslator::METoVkAccessFlags2(barrier.dst_state.access)
+        );
     }
-};
-
-void RecordCompiledCommands(
-    VulkanDevice&         device,
-    VulkanCommandContext& context,
-    std::span<const UniquePtr<Command>> commands,
-    VulkanCommandVisitor& visitor,
-    EQueueType            queue,
-    bool                  suppress_timestamp_queries = false
-) {
-    VulkanCommandPreparation preparation{device, context.GetTemporaryBufferAllocator(), queue};
-    for (const auto& command : commands) {
-        if (suppress_timestamp_queries && command->Type() == Command::EType::Query) {
+    for (const ExplicitTextureBarrier& barrier : cmd.ExplicitTextures()) {
+        if (barrier.publish_external_state && barrier.src_state == barrier.dst_state &&
+            !BarrierStateWrites(barrier.src_state) && barrier.queue_transfer.phase == EBarrierQueueTransferPhase::None) {
             continue;
         }
-        // Only private staging allocations and explicit barriers are prepared.
-        // Shader arguments, attachments and bindless membership are not scanned.
-        switch (command->Type()) {
-            case Command::EType::UploadBuffer:
-                preparation.Visit(static_cast<const UploadBufferCmd*>(command.get()));
-                break;
-            case Command::EType::UploadTexture:
-                preparation.Visit(static_cast<const UploadTextureCmd*>(command.get()));
-                break;
-            case Command::EType::CopyBackBuffer:
-                preparation.Visit(static_cast<const CopyBackBufferCmd*>(command.get()));
-                break;
-            case Command::EType::CopyBackTexture:
-                preparation.Visit(static_cast<const CopyBackTextureCmd*>(command.get()));
-                break;
-            case Command::EType::Barrier:
-                preparation.Visit(static_cast<const BarrierCmd*>(command.get()));
-                break;
-            default:
-                break;
+        const VkImageLayout src_layout = VulkanEnumTranslator::METoVKImageLayout(barrier.src_state.texture_layout);
+        const VkImageLayout dst_layout = VulkanEnumTranslator::METoVKImageLayout(barrier.dst_state.texture_layout);
+        if (src_layout == VK_IMAGE_LAYOUT_MAX_ENUM || dst_layout == VK_IMAGE_LAYOUT_MAX_ENUM) {
+            throw std::invalid_argument("explicit texture barrier carries an unsupported layout");
         }
-        preparation.barriers.Flush(visitor.GetCommandList());
-        visitor.VisitCmd(command.get());
-        const BufferView readback = command->Type() == Command::EType::CopyBackBuffer ?
-                                        static_cast<const CopyBackBufferCmd*>(command.get())->staging_buffer :
-                                    command->Type() == Command::EType::CopyBackTexture ?
-                                        static_cast<const CopyBackTextureCmd*>(command.get())->staging_buffer :
-                                        BufferView{};
-        if (readback.GetBuffer()) {
-            preparation.barriers.Append(
-                ResourceCast(readback.GetBuffer()),
-                readback.GetByteOffset(),
-                readback.GetByteSize(),
-                EBarrierQueueTransferPhase::None,
-                VK_QUEUE_FAMILY_IGNORED,
-                VK_QUEUE_FAMILY_IGNORED,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_HOST_BIT,
-                VK_ACCESS_2_HOST_READ_BIT
-            );
-            preparation.barriers.Flush(visitor.GetCommandList());
-        }
+        const auto [src_family, dst_family] = resolve_transfer(barrier.queue_transfer);
+        barriers.Append(
+            reinterpret_cast<VulkanTexture*>(barrier.handle),
+            VulkanEnumTranslator::METoVKImageAspectFlags(barrier.texture_aspects),
+            barrier.mip_level,
+            barrier.mip_count,
+            barrier.array_layer,
+            barrier.array_count,
+            barrier.queue_transfer.phase,
+            src_family,
+            dst_family,
+            VulkanEnumTranslator::METoVkPipelineStageFlags2(barrier.src_state.stage),
+            VulkanEnumTranslator::METoVkAccessFlags2(barrier.src_state.access),
+            src_layout,
+            VulkanEnumTranslator::METoVkPipelineStageFlags2(barrier.dst_state.stage),
+            VulkanEnumTranslator::METoVkAccessFlags2(barrier.dst_state.access),
+            dst_layout
+        );
     }
+    barriers.Flush(cmd_list);
 }
 
 void VulkanCommandRecorder::RecordCopyCommands(
@@ -318,7 +240,7 @@ void VulkanCommandRecorder::RecordCopyCommands(
     VulkanCommandVisitor  visitor(device, context, native, submit.cached_args);
     VK_CHECK_RESULT(native.Begin());
     native.BeginLabel("Copy", {0.0f, 1.0f, 1.0f, 1.0f});
-    RecordCompiledCommands(device, context, submit.cmds, visitor, EQueueType::Copy, suppress_timestamp_queries);
+    visitor.Record(submit.cmds, suppress_timestamp_queries);
     native.EndLabel();
     VK_CHECK_RESULT(native.End());
 }
@@ -330,21 +252,39 @@ struct VulkanCommandRecordingFailure {
     VkResult         result;
 };
 
-struct QueryRequirements {
-    uint32 timestamps{0};
-    uint32 occlusions{0};
+struct RecordingRequirements {
+    uint32                          timestamps{0};
+    uint32                          occlusions{0};
+    Array<PreparedExternalDispatch> external;
 };
 
-QueryRequirements ValidateRecordingRequest(VulkanDevice& device, std::span<const UniquePtr<Command>> commands, EQueueType queue) {
+RecordingRequirements ValidateRecordingRequest(
+    VulkanDevice& device, std::span<const UniquePtr<Command>> commands, EQueueType queue
+) {
+    RecordingRequirements requirements;
     size_t timestamps = 0;
     size_t occlusions = 0;
+    bool inside_occlusion = false;
     for (const auto& command : commands) {
-        if (!command || command->Type() != Command::EType::Query) {
+        if (!command) throw std::logic_error("Missing command in Vulkan recording range");
+        if (command->Type() == Command::EType::Custom) {
+            const auto& custom = static_cast<const VulkanCustomDispatchCmd&>(*command);
+            if (custom.GetRecordingMode() == VulkanCustomDispatchCmd::RecordingMode::External) {
+                if (inside_occlusion || queue == EQueueType::Copy) {
+                    throw std::logic_error("External dispatch requires graphics or compute outside occlusion queries");
+                }
+                requirements.external.push_back({&custom});
+            }
+        }
+        if (command->Type() != Command::EType::Query) {
             continue;
         }
         const auto& query = static_cast<const QueryCmd&>(*command);
         timestamps += query.IsTimestamp();
-        occlusions += query.IsOcclusion() && query.IsBegin();
+        if (query.IsOcclusion()) {
+            inside_occlusion = query.IsBegin();
+            occlusions += inside_occlusion;
+        }
     }
     if (timestamps != 0 && device.GetTimestampValidBits(queue) == 0) {
         throw VulkanCommandRecordingFailure{
@@ -360,14 +300,41 @@ QueryRequirements ValidateRecordingRequest(VulkanDevice& device, std::span<const
         throw VulkanCommandRecordingFailure{"query capacity exceeds uint32", VK_ERROR_OUT_OF_POOL_MEMORY};
     }
 
-    return {static_cast<uint32>(timestamps), static_cast<uint32>(occlusions)};
+    requirements.timestamps = static_cast<uint32>(timestamps);
+    requirements.occlusions = static_cast<uint32>(occlusions);
+    return requirements;
+}
+
+// Run stateful SDKs once after producers join. Their history is private.
+// GPU order is still determined by the dispatch's position in the primary.
+void PrepareExternalDispatches(
+    VulkanDevice& device, VulkanCommandContext& context, std::span<PreparedExternalDispatch> dispatches
+) {
+    if (dispatches.empty()) return;
+    RHIThreadRoleScope preparation(ERHIThreadRole::RecordWorker);
+    for (auto& dispatch : dispatches) {
+        dispatch.buffer = context.AcquireSecondaryBuffer();
+    }
+    for (const auto& dispatch : dispatches) {
+        VkCommandBufferInheritanceInfo inheritance{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        begin.pInheritanceInfo = &inheritance;
+        if (const auto result = vkBeginCommandBuffer(dispatch.buffer, &begin); result != VK_SUCCESS) {
+            throw VulkanCommandRecordingFailure{"external command buffer begin failed", result};
+        }
+        dispatch.command->Execute({device.GetInstance(), device.GetGpu(), device.GetDevice(), dispatch.buffer});
+        if (const auto result = vkEndCommandBuffer(dispatch.buffer); result != VK_SUCCESS) {
+            throw VulkanCommandRecordingFailure{"external command buffer end failed", result};
+        }
+    }
 }
 
 void PrepareQueryPools(
-    VulkanCommandList&       list,
-    const QueryRequirements& queries,
-    EQueueType               queue,
-    uint64                   timeline
+    VulkanCommandList&           list,
+    const RecordingRequirements& queries,
+    EQueueType                   queue,
+    uint64                       timeline
 ) {
 #if MOER_VULKAN_TEST_SUPPORT
     if (queries.timestamps != 0) {
@@ -408,9 +375,10 @@ RecordingTime SelectRecordingTime(std::span<const UniquePtr<Command>> commands, 
                 const auto* custom = dynamic_cast<const VulkanCustomDispatchCmd*>(cmd.get());
                 if (!custom || custom->GetQueueType() != queue || !custom->PreservesCompiledResourceStates())
                     return RecordingTime::Backend;
-                if (custom->TranslationClass() != ERHITranslateExecutionClass::Parallel) {
-                    if (!custom->CanRecordAtSeal()) return RecordingTime::Backend;
-                    time = RecordingTime::Seal;
+                switch (custom->GetRecordingMode()) {
+                    case VulkanCustomDispatchCmd::RecordingMode::Worker:   break;
+                    case VulkanCustomDispatchCmd::RecordingMode::Queue:    return RecordingTime::Backend;
+                    case VulkanCustomDispatchCmd::RecordingMode::External: time = RecordingTime::Seal; break;
                 }
                 break;
             }
@@ -510,21 +478,23 @@ struct VulkanRecordedCommands : RHIRecordedCommands {
 // ranges have a reserved list. Queue-only ranges get their list at submission.
 struct VulkanDelayedRecording final : VulkanRecordedCommands {
     using VulkanRecordedCommands::VulkanRecordedCommands;
-    Array<UniquePtr<Command>> commands;
-    TCachedArgArray           arguments;
-    VulkanCommandContext*     pending = nullptr;
+    Array<UniquePtr<Command>>      commands;
+    TCachedArgArray                arguments;
+    VulkanCommandContext*          pending = nullptr;
+    Array<PreparedExternalDispatch> external;
 
     void Seal() override {
         if (!list) return;
         auto* context = std::exchange(pending, nullptr);
         if (!context) throw std::logic_error("serial recording already consumed");
+        PrepareExternalDispatches(device, *context, external);
         if (list->Begin() != VK_SUCCESS) throw std::runtime_error("serial command buffer begin failed");
-        VulkanCommandVisitor visitor(device, *context, *list, arguments);
-        RecordCompiledCommands(device, *context, commands, visitor, batch->queue);
+        VulkanCommandVisitor visitor(device, *context, *list, arguments, nullptr, false, external);
+        visitor.Record(commands);
         if (list->End() != VK_SUCCESS) throw std::runtime_error("serial command buffer end failed");
         static std::once_flag logged;
         std::call_once(logged, [] {
-            LOG_INFO("[Vulkan][RecordingRanges] recorded serial commands at final seal");
+            LOG_INFO("[Vulkan][RecordingRanges] prepared external commands at final seal");
         });
     }
 
@@ -558,7 +528,7 @@ std::unique_ptr<RHIRecordedCommands> VulkanTranslationWorker::Translate(
         delayed->arguments.swap(arguments);
         if (time == RecordingTime::Backend) return result;
     }
-    const auto queries = ValidateRecordingRequest(device, commands, queue);
+    auto requirements = ValidateRecordingRequest(device, commands, queue);
     if (device.GetDescriptorMode() == VulkanDescriptorMode::Heap)
         result->lease = device.GetGlobalDescriptorHeap().CreateDescriptorBufferLease();
     auto descriptors = PrepareDescriptorRecordingPlan(device, commands, result->lease);
@@ -567,10 +537,11 @@ std::unique_ptr<RHIRecordedCommands> VulkanTranslationWorker::Translate(
     auto& context = Acquire();
     auto& native = context.AcquireCommandList();
     result->list = &native;
-    native.Queries().EnsureQueryCapacity(queries.timestamps, queries.occlusions);
+    native.Queries().EnsureQueryCapacity(requirements.timestamps, requirements.occlusions);
     native.SetDescriptorRecordingPlan(std::move(descriptors));
     if (delayed) {
         delayed->pending = &context;
+        delayed->external = std::move(requirements.external);
         return result;
     }
     if (native.Begin() != VK_SUCCESS) throw std::runtime_error("early command buffer begin failed");
@@ -580,23 +551,21 @@ std::unique_ptr<RHIRecordedCommands> VulkanTranslationWorker::Translate(
         if (sample.command_end < first || sample.command_end > commands.size())
             throw std::logic_error("invalid per-pass recording interval");
         const auto start = std::chrono::steady_clock::now();
-        RecordCompiledCommands(
-            device, context, commands.subspan(first, sample.command_end - first), visitor, queue
-        );
+        visitor.Record(commands.subspan(first, sample.command_end - first));
         sample.translation_us = std::chrono::duration<double, std::micro>(
             std::chrono::steady_clock::now() - start
         ).count();
         first = sample.command_end;
     }
     if (first < commands.size())
-        RecordCompiledCommands(device, context, commands.subspan(first), visitor, queue);
+        visitor.Record(commands.subspan(first));
     if (native.End() != VK_SUCCESS) throw std::runtime_error("early command buffer end failed");
     return result;
 }
 
 struct VulkanCommandRecorder::RecordingRange {
     std::span<const UniquePtr<Command>>                commands;
-    QueryRequirements                                 queries{};
+    RecordingRequirements                              requirements{};
     std::shared_ptr<const VulkanDescriptorRecordingPlan> descriptors;
     VulkanRecordedCommands*                             prepared{nullptr};
     const TCachedArgArray* arguments{nullptr};
@@ -643,7 +612,7 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
                     auto& late = dynamic_cast<VulkanDelayedRecording&>(*native);
                     ranges.push_back({
                         .commands = late.commands,
-                        .queries = ValidateRecordingRequest(device, late.commands, queue_type),
+                        .requirements = ValidateRecordingRequest(device, late.commands, queue_type),
                         .arguments = &late.arguments
                     });
                 }
@@ -722,13 +691,18 @@ void VulkanCommandRecorder::RecordCommands(VulkanPendingSubmission& pending) {
     }
 
     const auto fail_recording = [&](std::string_view reason, VkResult result) {
-        // Native recording can have CPU-side effects. Do not replay this request.
+        // An external SDK may already have advanced its history. Never replay.
         device.TryLatchFirstFault(pending.context, result, false, false, true);
         RejectRecording(pending, {EVulkanOperationStatus::Rejected, result}, reason);
         pending.deferred_releases = TakeDeferredReleases();
     };
     double elapsed_ms = 0.0;
     try {
+        for (auto& range : ranges) {
+            if (!range.prepared) {
+                PrepareExternalDispatches(device, *range.context, range.requirements.external);
+            }
+        }
         elapsed_ms = RecordPreparedCommands(pending, ranges);
     } catch (const VulkanCommandRecordingFailure& failure) {
         fail_recording(failure.reason, failure.result);
@@ -774,7 +748,7 @@ void VulkanCommandRecorder::PrepareRecordingBatch(
         if (batch.contexts.empty()) batch.contexts.emplace_back(AcquireContext());
         range.context = batch.contexts.front().get();
         auto& list = batch.Append(*range.context);
-        PrepareQueryPools(list, range.queries, queue_type, pending.timeline);
+        PrepareQueryPools(list, range.requirements, queue_type, pending.timeline);
     }
 }
 
@@ -792,7 +766,7 @@ double VulkanCommandRecorder::RecordPreparedCommands(
         auto& command_list = *pending.recordings.lists[index];
         VulkanCommandVisitor visitor(
             device, context, command_list, range.arguments ? *range.arguments : submit.cached_args,
-            &profiler->storage, submit.EmitsProfilingQueries()
+            &profiler->storage, submit.EmitsProfilingQueries(), range.requirements.external
         );
         command_list.SetDescriptorRecordingPlan(range.descriptors);
         const VkResult begin_result = command_list.Begin();
@@ -823,7 +797,7 @@ double VulkanCommandRecorder::RecordPreparedCommands(
         const float4           queue_label_color =
             !submit.debug_label.empty() ? submit.debug_label_color : float4{1.0f, 0.0f, 0.0f, 1.0f};
         command_list.BeginLabel(queue_label, queue_label_color);
-        RecordCompiledCommands(device, context, range.commands, visitor, queue_type);
+        visitor.Record(range.commands);
         if (index + 1 == ranges.size() && submit.EndsProfilingFrame()) {
             profiler->storage.EndProfilerSession(command_list, "Graphics Exec");
         }
