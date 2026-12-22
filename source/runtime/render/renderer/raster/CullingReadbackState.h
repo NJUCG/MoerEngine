@@ -44,7 +44,7 @@ private:
 
 // The success callback is retained by an accepted submission until GPU
 // retirement. Keeping the destination state in the same lease makes the raw
-// CopyBackBufferCmd pointer safe even if the CullingPass is destroyed first.
+// CopyBackBufferCmd pointer safe even if the pass is destroyed first.
 // Destruction without successful retirement converts Pending to Error.
 class LegacyCounterReadbackCompletion final {
 public:
@@ -104,5 +104,46 @@ QueueLegacyCounterReadback(
     }
     return state;
 }
+
+// One geometry readback pass writes this ticket. The next frame polls it
+// after recording has joined. A graph dropped before recording leaves it empty.
+class CullingCounterReadback {
+public:
+    void Record(CommandList& commands, BufferView counters) {
+        if (counters.GetBuffer()->SupportsOwningReadback()) {
+            future = commands.Readback(counters, "RasterGpuCullingCounters");
+        } else {
+            legacy = QueueLegacyCounterReadback(commands, counters, "RasterGpuCullingCountersLegacy");
+        }
+    }
+
+    // A failed or unrecorded request releases the slot without replacing the last sample.
+    [[nodiscard]] bool TryConsume(GpuCullingCounterData& latest) const {
+        if (future.Valid()) {
+            const auto result = future.TryGet();
+            if (!result) {
+                return false;
+            }
+            if (result->status == ReadbackStatus::Ready) {
+                if (const auto value = result->ReadValue<GpuCullingCounterData>()) {
+                    latest = *value;
+                }
+            }
+        } else if (legacy) {
+            const auto status = legacy->GetStatus();
+            if (status == LegacyCounterReadbackStatus::Pending) {
+                return false;
+            }
+            if (status == LegacyCounterReadbackStatus::Ready) {
+                latest = legacy->counters;
+            }
+        }
+        return true;
+    }
+
+private:
+    ReadbackFuture                              future{};
+    std::shared_ptr<LegacyCounterReadbackState> legacy{};
+};
 
 } // namespace Moer::Render::Raster::Detail

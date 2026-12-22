@@ -1303,8 +1303,7 @@ RasterFrameFeedback RasterRenderer::RenderFrame(RasterFramePacket frame_packet) 
                                 debug,
                                 raster_context.textures.tonemapping_output.tex
                             );
-                        },
-                        RenderGraph::PassRecordPolicy::ParallelAllowed
+                        }
                     );
                 }
                 if (frame_packet.gaussian_export_request) {

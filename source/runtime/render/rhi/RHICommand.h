@@ -702,6 +702,11 @@ public:
         std::string_view name = Command::typenames[(uint32)Command::EType::CopyBackTexture]
     );
 
+    // Capture deferred registrations in declaration order. The returned callback
+    // transfers the captured command to one list without touching the live table.
+    [[nodiscard]] static RENDER_API std::function<void(CommandList&)>
+    PrepareBindlessUpdate(const BindlessArrayRef& array);
+
     RENDER_API void UpdateBindlessArray(BindlessArrayRef array);
 
     RENDER_API void ClearResource(BufferView buffer, uint32 value);

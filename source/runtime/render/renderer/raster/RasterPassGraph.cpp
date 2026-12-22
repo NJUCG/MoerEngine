@@ -72,10 +72,7 @@ ShadowDepthPass::GraphPassHandle ShadowDepthPass::AddToGraph(
             [=](RenderGraph::PassBuilder& builder) {
                 builder.Write(table).SideEffect();
             },
-            [parameters](CommandList& commands) {
-                commands.UpdateBindlessArray(parameters->bindless);
-            },
-            RenderGraph::PassRecordPolicy::Serial
+            CommandList::PrepareBindlessUpdate(parameters->bindless)
         );
     }
     std::vector<RenderGraph::PassHandle> draws;
@@ -102,8 +99,7 @@ ShadowDepthPass::GraphPassHandle ShadowDepthPass::AddToGraph(
                             std::span<const byte>(reinterpret_cast<const byte*>(&data), sizeof(data)),
                             parameters->point_shadow_view_matrices->GetView()
                         );
-                    },
-                    RenderGraph::PassRecordPolicy::ParallelAllowed
+                    }
                 );
             }
             const auto depth = ImportRasterTexture(graph, batch.pass_name, batch.depth_view.GetTexture());
@@ -140,8 +136,7 @@ ShadowDepthPass::GraphPassHandle ShadowDepthPass::AddToGraph(
                     } else {
                         RecordShadowDraw(commands, *parameters, draw);
                     }
-                },
-                RenderGraph::PassRecordPolicy::ParallelAllowed
+                }
             ));
         }
     }
@@ -162,10 +157,31 @@ ShadowDepthPass::GraphPassHandle ShadowDepthPass::AddToGraph(
                 builder.DependsOn(publication);
             }
         },
-        [](CommandList&) {},
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        [](CommandList&) {}
     );
     return {.pass = ready, .parameters = std::move(parameters)};
+}
+
+void GeometryPass::AddCounterReadback(RenderGraph& graph, BufferView counters, CullingStats& out_stats) {
+    const bool available = !pending_readback || pending_readback->TryConsume(last_counters);
+    out_stats = ToStatistics(last_counters);
+    if (!available) {
+        return;
+    }
+
+    pending_readback = std::make_shared<Detail::CullingCounterReadback>();
+    const auto source = ImportRasterBuffer(graph, "Geometry", counters.GetBuffer());
+    graph.AddRecordPass(
+        "Geometry.Readback",
+        [source](RenderGraph::PassBuilder& builder) {
+            builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Transfer)
+                .Read(source, RenderGraph::BufferAccessType::TransferSource)
+                .SideEffect();
+        },
+        [request = pending_readback, counters](CommandList& commands) {
+            request->Record(commands, counters);
+        }
+    );
 }
 
 RenderGraph::PassHandle GeometryPass::AddToGraph(
@@ -177,8 +193,9 @@ RenderGraph::PassHandle GeometryPass::AddToGraph(
     CullingStats& out_stats
 ) {
     MOER_PROFILE_SCOPE("Raster.AddToGraph.GeometryPass");
-    auto parameters = std::make_shared<const RecordParameters>(Prepare(context, raster_config, camera, out_stats));
+    auto parameters = std::make_shared<const RecordParameters>(Prepare(context, raster_config, camera));
     culling_pass.AddToGraph(graph, "Geometry", parameters->culling, resources.hiz_previous);
+    AddCounterReadback(graph, parameters->culling.counters, out_stats);
     const RasterSceneGraphReads scene_reads(graph, context.GetGpuSceneRes());
     const auto indices = ImportRasterBuffer(graph, "Scene.indices", parameters->index_buffer.GetBuffer());
     const auto visible =
@@ -205,8 +222,7 @@ RenderGraph::PassHandle GeometryPass::AddToGraph(
         },
         [this, parameters](CommandList& commands) {
             RecordDraw(commands, *parameters);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -241,8 +257,7 @@ void TessellatedSurfacePass::AddToGraph(
         },
         [this, prepared](CommandList& commands) {
             RecordUpload(commands, prepared.Get());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     graph.AddRecordPass(
         "TessellatedSurface",
@@ -258,8 +273,7 @@ void TessellatedSurfacePass::AddToGraph(
             RecordWithPassMarker(cmd_list, "TessellatedSurface", [&] {
                 RecordDraw(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -290,8 +304,7 @@ void HiZBuildPass::AddToGraph(
             },
             [this, prepared, mip](CommandList& cmd_list) {
                 RecordMip(cmd_list, prepared.Get(), mip);
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     }
 }
@@ -333,8 +346,7 @@ void DirectionalShadowMaskPass::AddToGraph(
             RecordWithPassMarker(cmd_list, "DirectionalShadowMask", [&] {
                 Record(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -403,8 +415,7 @@ void LightingPass::AddToGraph(
             RecordWithPassMarker(cmd_list, "Lighting", [&] {
                 Record(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -443,8 +454,7 @@ void SkyboxPass::AddToGraph(
             RecordWithPassMarker(cmd_list, "Skybox", [&] {
                 Record(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -477,8 +487,7 @@ void AoPass::AddToGraph(
         },
         [this, prepared](CommandList& commands) {
             RecordUpload(commands, prepared.Get());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     const bool ray_query = ui_config.ao_mode == EAoMode::RTAO || ui_config.ao_mode == EAoMode::RTAO_AO_ONLY;
     const bool ssdo = ui_config.ao_mode == EAoMode::SSDO || ui_config.ao_mode == EAoMode::SSDO_AO_ONLY;
@@ -521,8 +530,7 @@ void AoPass::AddToGraph(
             RecordWithPassMarker(cmd_list, "AmbientOcclusion", [&] {
                 RecordEvaluate(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -563,8 +571,7 @@ void AoPass::AddCompositeToGraph(
             RecordWithPassMarker(cmd_list, "AoComposite", [&] {
                 RecordComposite(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -604,8 +611,7 @@ void RtaoDenoiserPass::AddToGraph(
             RecordWithPassMarker(cmd_list, "RtaoDenoise", [&] {
                 RecordDenoise(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -637,8 +643,7 @@ void BilateralFilterDenoiserPass::AddToGraph(
             RecordWithPassMarker(cmd_list, "BilateralDenoise", [&] {
                 Record(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -684,8 +689,7 @@ void SsrPass::AddToGraph(
             RecordWithPassMarker(cmd_list, "ScreenSpaceReflection", [&] {
                 Record(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -726,8 +730,7 @@ void AaPass::AddToGraph(
         },
         [this, prepared](CommandList& commands) {
             RecordEdgesOrLuma(commands, prepared.Get());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     RenderGraph::TextureHandle texture_2{};
     if (smaa) {
@@ -745,8 +748,7 @@ void AaPass::AddToGraph(
             },
             [this, prepared](CommandList& commands) {
                 RecordWeights(commands, prepared.Get());
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     }
     const auto blend_output = temporal ? import("AA.current", *aa_texture_34[smaa_phase]) : resources.aa_output;
@@ -763,8 +765,7 @@ void AaPass::AddToGraph(
         },
         [this, prepared](CommandList& commands) {
             RecordBlend(commands, prepared.Get());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     if (temporal) {
         // An invalid history samples the current output, matching Prepare's previous_color.
@@ -779,8 +780,7 @@ void AaPass::AddToGraph(
             },
             [this, prepared](CommandList& commands) {
                 RecordResolve(commands, prepared.Get());
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     }
 }
@@ -831,8 +831,7 @@ RenderGraph::PassHandle BloomPass::AddRecordPasses(
         },
         [this, prepared](CommandList& commands) {
             RecordPrefilter(commands, prepared.Get());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     for (uint32 mip = 1; mip < mip_count; ++mip) {
         graph.AddRecordPass(
@@ -844,8 +843,7 @@ RenderGraph::PassHandle BloomPass::AddRecordPasses(
             },
             [this, prepared, mip](CommandList& commands) {
                 RecordDownsample(commands, prepared.Get(), mip);
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     }
     for (uint32 source_mip = mip_count - 1; source_mip > 0; --source_mip) {
@@ -861,8 +859,7 @@ RenderGraph::PassHandle BloomPass::AddRecordPasses(
             },
             [this, prepared, mip](CommandList& commands) {
                 RecordUpsample(commands, prepared.Get(), mip);
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     }
     return graph.AddRecordPass(
@@ -875,8 +872,7 @@ RenderGraph::PassHandle BloomPass::AddRecordPasses(
         },
         [this, prepared](CommandList& commands) {
             RecordApply(commands, prepared.Get());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -909,8 +905,7 @@ void CameraGizmoPass::AddToGraph(
             RecordWithPassMarker(cmd_list, "CameraGizmo", [&] {
                 Record(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -946,8 +941,7 @@ void CsmGizmoPass::AddToGraph(
         },
         [this, prepared](CommandList& commands) {
             RecordUpload(commands, prepared.Get());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     graph.AddRecordPass(
         "CsmGizmo",
@@ -961,8 +955,7 @@ void CsmGizmoPass::AddToGraph(
             RecordWithPassMarker(cmd_list, "CsmGizmo", [&] {
                 RecordDraw(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 
@@ -1045,8 +1038,7 @@ void UiCombinePass::AddToGraph(
             Raster::RecordWithPassMarker(cmd_list, "UiCombine", [&] {
                 Record(cmd_list, prepared.Get());
             });
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 

@@ -193,8 +193,7 @@ bool NrdDenoisePass::AddPasses(
                 EGpuMarkerMode::Timestamp
             );
             Process(cmd_list, command);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     if (!pass.IsValid()) {
         return false;

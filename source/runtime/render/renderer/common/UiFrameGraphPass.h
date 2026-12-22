@@ -15,8 +15,8 @@ class UiFrameGraphPassTestAccess;
 /**
  * Owns the copied editor draw packet across RenderGraph recording and the
  * Executor-owned Present epilogue. The packet becomes immutable after RT
- * presentation finalization and Prepare; the one-shot state protects the
- * mutable ImGui GPU upload-ring backend.
+ * presentation finalization and Prepare. Only the draw claims the prepared
+ * slot. Native acceptance commits it after all recording work has joined.
  */
 class RENDER_API UiFrameGraphPass {
 public:
@@ -60,15 +60,13 @@ public:
         void RejectSource() const noexcept;
 
         /**
-         * Makes any graph recording failure terminal for this packet. A graph
-         * may have entered Clear/Compose before another source fails, so the
-         * renderer must never replay the packet on a linear CommandList.
+         * Recording may fail before or after the draw claims its slot. In
+         * either case the renderer must reject the packet without replay.
          */
         void Abandon() const noexcept;
 
     private:
         [[nodiscard]] bool BeginRecording() const noexcept;
-        [[nodiscard]] bool IsRecording() const noexcept;
         void FinishRecording() const noexcept;
 
         UiCompositionFrameData composition{};
@@ -157,12 +155,6 @@ private:
         const TextureRef&       scene_color,
         const TextureRef&       main_output
     );
-    static void RecordDraw(
-        CommandList&         cmd_list,
-        const PreparedFrame& frame,
-        const TextureRef&    main_output
-    );
-
     friend class UiFrameGraphPassTestAccess;
 };
 

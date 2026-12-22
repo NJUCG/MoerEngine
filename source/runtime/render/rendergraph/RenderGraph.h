@@ -22,14 +22,14 @@ namespace Moer::Render {
 class RenderGraphRecordingProfile;
 
 /**
- * Typed RDG frontend with an opt-in command-recording schedule.
+ * Typed RDG frontend with parallel command recording enabled by default.
  *
  * The compiler owns typed resource declarations, subresource-aware hazards,
  * logical resource versions, stable dependency analysis and lifetimes. Its
  * default execution remains backend-tracked for compatibility; the active
  * path lowers a complete supported state plan into authoritative RHI barriers.
- * Record callbacks declared ParallelAllowed may be assigned independent
- * CommandLists while preserving stable source order.
+ * Record callbacks may use independent CommandLists by default. Submission
+ * preserves the compiled order even when workers finish out of order.
  */
 class RENDER_API RenderGraph {
 public:
@@ -173,7 +173,7 @@ public:
         std::string_view            name{};
         ExecutionDomain             domain{};
         bool                        side_effect{false};
-        PassRecordPolicy            record_policy = PassRecordPolicy::Serial;
+        PassRecordPolicy            record_policy = PassRecordPolicy::ParallelAllowed;
         ERHITranslateExecutionClass translate_execution_class{ERHITranslateExecutionClass::Parallel};
     };
 
@@ -381,17 +381,18 @@ public:
     bool ExecuteGraphicsPlan(
         CommandList& commands,
         GraphicsExecution& execution,
-        bool parallel_recording_enabled,
+        bool parallel_recording_enabled = true,
         const GpuProfilingOptions& gpu_profiling = DefaultGpuProfilingOptions(),
         RenderGraphRecordingProfile* recording_profile = nullptr
     );
 
-    /** The caller explicitly declares CPU recording safety; it is not inferred from GPU access. */
+    /** Callbacks record from prepared inputs by default. Use Serial only for
+     * caller-thread work or CPU state that cannot be isolated before dispatch. */
     PassHandle AddRecordPass(
         std::string_view     name,
         const SetupCallback& setup,
         RecordCallback       record,
-        PassRecordPolicy     policy
+        PassRecordPolicy     policy = PassRecordPolicy::ParallelAllowed
     );
 
     /**
@@ -407,7 +408,7 @@ public:
         Parameters&&     parameters,
         SetupCallback    policy_setup,
         Record&&         record,
-        PassRecordPolicy policy
+        PassRecordPolicy policy = PassRecordPolicy::ParallelAllowed
     );
 
     // Compilation, frontend recording execution, and diagnostics.
@@ -539,7 +540,7 @@ private:
         std::shared_ptr<ExternalPass>  external{};
         ExecutionDomain                domain{};
         bool                           side_effect        = false;
-        PassRecordPolicy               record_policy      = PassRecordPolicy::Serial;
+        PassRecordPolicy               record_policy      = PassRecordPolicy::ParallelAllowed;
         uint32                         recording_workload = 1;
         ERHITranslateExecutionClass    translate_execution_class{ERHITranslateExecutionClass::Parallel};
     };

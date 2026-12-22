@@ -127,7 +127,7 @@ private:
     SceneRenderExtentTracker scene_render_extent_tracker;
 
     bool                            render_graph_debug_dump = false;
-    bool                            parallel_recording_enabled = false;
+    bool                            parallel_recording_enabled = true;
     RenderGraphRecordingProfile      recording_profile;
     std::unordered_set<std::string> logged_render_graph_dumps;
 };

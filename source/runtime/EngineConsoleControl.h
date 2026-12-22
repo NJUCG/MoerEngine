@@ -21,9 +21,9 @@ struct EngineConsoleStartupConfig {
     uint32        max_frames_in_flight                   = 0;
 
     bool raster_rdg_debug_dump             = false;
-    bool raster_rdg_parallel_recording     = false;
+    bool raster_rdg_parallel_recording     = true;
     bool raytracing_rdg_debug_dump         = false;
-    bool raytracing_rdg_parallel_recording = false;
+    bool raytracing_rdg_parallel_recording = true;
 };
 
 // Stable producer/reader endpoint shared by Engine and Editor. Closing

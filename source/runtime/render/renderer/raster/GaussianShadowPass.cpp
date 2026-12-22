@@ -214,7 +214,6 @@ void GaussianShadowPass::RecordUpload(CommandList& commands, const RecordParamet
         parameters.data_buffer->GetView(),
         "Gaussian shadow views"
     );
-    commands.UpdateBindlessArray(parameters.bindless);
     commands.AddCallback([parameters]() {});
 }
 
@@ -263,10 +262,10 @@ RenderGraph::PassHandle GaussianShadowPass::AddToGraph(
                 .Write(data, RenderGraph::BufferAccessType::TransferDestination)
                 .Write(table);
         },
-        [this, parameters](CommandList& commands) {
+        [this, parameters, publish = CommandList::PrepareBindlessUpdate(parameters->bindless)](CommandList& commands) {
             RecordUpload(commands, *parameters);
-        },
-        RenderGraph::PassRecordPolicy::Serial
+            publish(commands);
+        }
     );
     if (!parameters->data.config.w) {
         return upload;
@@ -308,8 +307,7 @@ RenderGraph::PassHandle GaussianShadowPass::AddToGraph(
                     if (collect_timing) {
                         m_timings[query_index] = std::move(timing);
                     }
-                },
-                RenderGraph::PassRecordPolicy::ParallelAllowed
+                }
             ));
         }
     }
@@ -321,8 +319,7 @@ RenderGraph::PassHandle GaussianShadowPass::AddToGraph(
                 builder.DependsOn(draw);
             }
         },
-        [](CommandList&) {},
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        [](CommandList&) {}
     );
 }
 
@@ -363,15 +360,14 @@ TextureRef GaussianShadowPass::AddDepthDebugToGraph(
                 .Write(data, RenderGraph::BufferAccessType::TransferDestination)
                 .Write(table);
         },
-        [parameters, uniform](CommandList& commands) {
+        [parameters, uniform, publish = CommandList::PrepareBindlessUpdate(parameters.bindless)](CommandList& commands) {
             const auto gpu_data = PrepareGpuShadowData(parameters.data);
             commands.CopyFrom(
                 std::span<const byte>(reinterpret_cast<const byte*>(&gpu_data), sizeof(gpu_data)),
                 uniform->GetView()
             );
-            commands.UpdateBindlessArray(parameters.bindless);
-        },
-        RenderGraph::PassRecordPolicy::Serial
+            publish(commands);
+        }
     );
     graph.AddRecordPass(
         "GaussianShadow.DebugInspect",
@@ -388,8 +384,7 @@ TextureRef GaussianShadowPass::AddDepthDebugToGraph(
             commands.Compute(m_inspect, uniform->GetView(), output->GetView(), parameters.bindless)
                 .Dispatch(uint3((width + 7) / 8, (height + 7) / 8, 1), "Gaussian shadow depth atlas");
             commands.AddCallback([parameters, uniform, output]() {});
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     return output;
 }

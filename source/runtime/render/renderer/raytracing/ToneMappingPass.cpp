@@ -360,8 +360,7 @@ bool ToneMappingPass::AddPasses(
                 GpuMarkerPalette::Transfer()
             );
             RecordConstantsUpload(cmd_list, *owner, command);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     if (command.reset_exposure) {
@@ -385,8 +384,7 @@ bool ToneMappingPass::AddPasses(
                     GpuMarkerPalette::Transfer()
                 );
                 RecordResetExposure(cmd_list, *owner);
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     }
 
@@ -410,8 +408,7 @@ bool ToneMappingPass::AddPasses(
                 GpuMarkerPalette::Transfer()
             );
             RecordResetHistogram(cmd_list, *owner);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.AddRecordPass(
@@ -442,8 +439,7 @@ bool ToneMappingPass::AddPasses(
                 GpuMarkerPalette::Pass()
             );
             RecordHistogram(cmd_list, *owner, command, resources);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.AddRecordPass(
@@ -474,8 +470,7 @@ bool ToneMappingPass::AddPasses(
                 GpuMarkerPalette::Pass()
             );
             RecordExposure(cmd_list, *owner);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.AddRecordPass(
@@ -517,8 +512,7 @@ bool ToneMappingPass::AddPasses(
                 EGpuMarkerMode::Timestamp
             );
             RecordRender(cmd_list, *owner, resources);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.Export(

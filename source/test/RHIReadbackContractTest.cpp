@@ -701,6 +701,50 @@ BufferView LegacyCounterBufferView(ReadbackTestBuffer& _buffer) {
     );
 }
 
+void GeometryCountersKeepLastSampleUntilReady() {
+    using Moer::Render::Raster::Detail::CullingCounterReadback;
+
+    const auto previous = TestLegacyCounters(10);
+    const auto expected = TestLegacyCounters(20);
+    for (const bool owning : {false, true}) {
+        CountableRef<ReadbackTestBuffer> buffer(MoerNew(ReadbackTestBuffer)(owning));
+        const auto counters = LegacyCounterBufferView(*buffer);
+        auto latest = previous;
+        CullingCounterReadback request;
+        Expect(request.TryConsume(latest) && LegacyCountersEqual(latest, previous),
+               "an unrecorded graph must leave the geometry readback slot available");
+        CommandList list(EQueueType::Graphics);
+        request.Record(list, counters);
+        CmdSubmit submit = list.FinishRecording();
+        Expect(!request.TryConsume(latest) && LegacyCountersEqual(latest, previous),
+               "pending geometry readback lost the previous sample or allowed a second request");
+        Expect(submit.cmds.size() == 1 && submit.cmds.front()->Type() == Command::EType::CopyBackBuffer,
+               "geometry counters require exactly one buffer readback");
+        const auto& copy = *static_cast<const CopyBackBufferCmd*>(submit.cmds.front().get());
+        if (owning) {
+            ByteWriterContext writer{std::as_bytes(std::span(&expected, 1))};
+            Expect(ReadbackBackendAccess::MaterializePayload(copy.OwningReadback(), &writer, WriteBytes),
+                   "could not materialize geometry counters");
+            PublishCompletion(submit, true);
+        } else {
+            std::memcpy(copy.Data(), &expected, sizeof(expected));
+            for (auto& callback : submit.success_callbacks) {
+                callback();
+            }
+        }
+        Expect(request.TryConsume(latest) && LegacyCountersEqual(latest, expected),
+               "completed geometry counters were not published");
+
+        CullingCounterReadback rejected;
+        {
+            CommandList abandoned(EQueueType::Graphics);
+            rejected.Record(abandoned, counters);
+        }
+        Expect(rejected.TryConsume(latest) && LegacyCountersEqual(latest, expected),
+               "rejected geometry readback must release its slot and preserve the last sample");
+    }
+}
+
 void LegacyFallbackPublishesReadyAfterPayload() {
     using namespace Moer::Render::Raster::Detail;
 
@@ -898,6 +942,7 @@ int main() {
         OwnerThreadsCannotBlockOnPendingReadback();
         CommandOwnershipAndDestructionAreTerminal();
         UnsupportedBackendFailsBeforeRecording();
+        GeometryCountersKeepLastSampleUntilReady();
         LegacyFallbackPublishesReadyAfterPayload();
         LegacyFallbackRejectionAndAbandonAreTerminal();
         LegacyFallbackLeaseOutlivesConsumer();

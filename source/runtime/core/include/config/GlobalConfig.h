@@ -58,12 +58,12 @@ struct CORE_API GlobalConfig {
                 bool enable_shadow;
                 bool low_quality_mode;
                 bool render_graph_debug_dump;
-                bool render_graph_parallel_recording;
+                bool render_graph_parallel_recording = true;
             } raster;
 
             struct Raytracing {
                 bool render_graph_debug_dump;
-                bool render_graph_parallel_recording;
+                bool render_graph_parallel_recording = true;
             } raytracing;
 
         } render;

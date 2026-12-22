@@ -541,6 +541,26 @@ void CommandList::SetMultiRenderCmds(
 
 UniquePtr<Command> BindlessArray::CreateUpdateCommand() { return {}; }
 
+std::function<void(CommandList&)> CommandList::PrepareBindlessUpdate(const BindlessArrayRef& array) {
+    ValidateRHICommandAccess("CommandList::PrepareBindlessUpdate");
+    assert(array && "Bindless array is null");
+    auto update = array->CreateUpdateCommand();
+    if (!update) {
+        // Direct registration backends only need the graph's publication edge.
+        return [](CommandList&) {};
+    }
+
+    // Graph callbacks are copyable. All copies refer to the same one-shot command,
+    // whose destructor also rolls back an abandoned deferred registration.
+    return [pending = std::make_shared<UniquePtr<Command>>(std::move(update))](CommandList& list) {
+        ValidateRHICommandAccess("CommandList::UpdateBindlessArray");
+        if (!*pending) {
+            throw std::logic_error("Prepared bindless update was already recorded");
+        }
+        list.commands.push_back(std::move(*pending));
+    };
+}
+
 void CommandList::UpdateBindlessArray(BindlessArrayRef array) {
     ValidateRHICommandAccess("CommandList::UpdateBindlessArray");
     assert(array && "Bindless array is null");

@@ -443,16 +443,19 @@ CUDA/TensorRT 通过 `AddExternalPass` 声明共享图像和外部执行回调�
 调用方通过 `GraphicsExecution::FinishRecording` 封闭最后一段，附上待消费的返回信号和帧计时阶段。
 纯录制接口会在录制前拒绝含外部工作的图。
 
-普通 GPU pass 通过 `AddRecordPass` 接收 RDG 独占分配的 CommandList；回调不负责封装或提交它。
-`PassRecordPolicy` 只描述 CPU 录制约束，并由调用方在该接口中显式声明一次：
-`ParallelAllowed` 允许同组回调并发录制；`Serial` 等待前组结束，在调用线程执行，再开始后组。
-GPU 资源依赖、Token 与 `DependsOn` 仍约束命令执行顺序，不隐含 CPU 回调的先后关系。
-串行录制不等待 GPU 完成，也不提供跨图或后端线程互斥。
+普通 GPU Pass 通过 `AddRecordPass` 接收 RDG 分配的 CommandList。默认允许前端并行录制和后端并行翻译。
+Raster 与 Raytracing 各有一个 `render_graph_parallel_recording` 配置项，默认开启。关闭后由调用线程按图顺序录制。
 
-UI frame packet 状态推进和 Culling 共享读回槽仍保留串行约束。D3D12 和 Vulkan 的 bindless 注册可直接取得描述符索引，命令保留录制时的注册快照。
-不可变上传、已准备的 AS 命令及仅声明 GPU 边界的 pass 可以并行录制。CPU 准备使用 Setup pass，
-接受/完成后的状态更新继续归提交回调所有；原来的 MainThread、CpuPrepare、ExternalControl
-执行模型及 caller-owned CommandList 衔接已经移除。
+GPU 资源读写、Token 和 `DependsOn` 约束 GPU 执行顺序。即使两个 Pass 之间有屏障，后一个 CPU 回调也可能先运行。
+因此建图时要准备好只读输入。多个回调产生结果时，在分派前确定每个结果的唯一写入者，汇合后再读取。
+
+- Geometry 在建图时消费上一次已完成的剔除统计。没有待完成请求时才安排新读回，阴影剔除不请求统计。
+- Gaussian 在建图时预留各阶段的时间戳结果位置，Worker 只写自己的位置。PNG 导出的两个读回结果由同一 Pass 填写，所属线程轮询后更新请求状态。
+- ImGui 在所属线程核对上传槽、按需扩容并选择管线。清屏和合成只依赖图中的资源。绘制独占一次录制权，包含 UI 命令的原生提交被接受后才推进上传槽。
+- `PrepareBindlessUpdate` 在声明 Pass 时按顺序取出延迟注册的更新。Vulkan 和 D3D12 直接注册描述符，保留图中的资源依赖即可。
+
+只有必须在调用线程执行的回调才需要显式 `PassRecordPolicy::Serial`。它等待前一组 CPU 任务汇合，执行后才允许下一组开始。
+它不等待 GPU 完成，也不提供跨图互斥。`TranslateSerialControl` 单独约束原生命令的翻译。
 NRD 的前端录制可以并行，操作 NRI 可变缓存的原生命令保持 `SerialControl`。
 在区间翻译路径中，Vulkan 为 NRD 预留命令缓冲，所有录制任务汇合后由封闭线程执行一次 SDK 调用。
 在封闭前放弃该区间时，预留的命令缓冲随录制资源回收，SDK 调用不会发生。

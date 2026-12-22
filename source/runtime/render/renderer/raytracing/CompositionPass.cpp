@@ -190,8 +190,7 @@ bool CompositionPass::AddPasses(
                 GpuMarkerPalette::Transfer()
             );
             RecordConstantsUpload(cmd_list, *owner, command);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.AddRecordPass(
@@ -267,8 +266,7 @@ bool CompositionPass::AddPasses(
                 EGpuMarkerMode::Timestamp
             );
             RecordComposition(cmd_list, *owner, command, resources);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.Export(

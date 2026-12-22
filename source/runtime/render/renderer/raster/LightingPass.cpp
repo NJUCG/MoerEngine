@@ -55,8 +55,7 @@ void FilterEnvironment(RasterContext& context) {
                         .Draw("Filter environment", RasterTexture{target}.GetRect2D(mip),
                               RasterTool::GetFullScreenDrawDatas(),
                               ColorAttachment{target, AC_CLEAR_STORE, float4(0.f), mip});
-                },
-                RenderGraph::PassRecordPolicy::ParallelAllowed
+                }
             );
         }
         return target;
@@ -174,8 +173,7 @@ void LightingPass::AddUploadToGraph(
         [prepared](CommandList& cmd_list) {
             ScopedGpuMarker marker(cmd_list, "Pass: UploadLightingData", GpuMarkerPalette::Pass());
             RecordGlobalLightingData(cmd_list, prepared.Get());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 }
 

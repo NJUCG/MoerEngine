@@ -89,20 +89,17 @@ void RecordSceneBlasBuild(CommandList& commands, Array<AccelerationStructureBuil
     graph.AddRecordPass(
         "Build",
         [=](RenderGraph::PassBuilder& builder) {
-            builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Compute)
-                .TranslateSerialControl();
+            builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Compute);
             for (auto input : inputs) {
                 builder.Read(input, RenderGraph::BufferAccessType::AccelerationStructureBuildInput);
             }
             for (auto output : outputs) {
-                builder.Write(output, RenderGraph::BufferAccessType::AccelerationStructureWrite)
-                    .TranslateSerialControl();
+                builder.Write(output, RenderGraph::BufferAccessType::AccelerationStructureWrite);
             }
         },
         [params = std::move(params)](CommandList& list) mutable {
             list.BuildAccelerationStructures(std::move(params));
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     RecordGraphicsUploadGraph(graph, commands);
 }
@@ -131,15 +128,13 @@ void RecordSceneTlasBuild(CommandList& commands, const RaytracingSceneRef& scene
         "Build",
         [=](RenderGraph::PassBuilder& builder) {
             builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Compute)
-                .Write(output, RenderGraph::BufferAccessType::AccelerationStructureWrite)
-                .TranslateSerialControl();
+                .Write(output, RenderGraph::BufferAccessType::AccelerationStructureWrite);
             for (auto input : inputs) {
                 builder.Read(input, RenderGraph::BufferAccessType::AccelerationStructureBuildInput);
             }
         },
         // Recording finishes inside RecordGraphicsUploadGraph. The list retains the scene and its buffers.
-        [&command](CommandList& list) { list.UpdateRaytracingScene(std::move(command)); },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        [&command](CommandList& list) { list.UpdateRaytracingScene(std::move(command)); }
     );
     RecordGraphicsUploadGraph(graph, commands);
 }
