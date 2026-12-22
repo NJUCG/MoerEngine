@@ -116,13 +116,11 @@ bool RaytracingRenderer::DumpTextureToFile(
             [=](RenderGraph::PassBuilder& builder) {
                 builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Transfer)
                     .Read(image, RenderGraph::TextureAccessType::TransferSource)
-                    .SideEffect()
-                    .TranslateSerialControl();
+                    .SideEffect();
             },
             [texture, &readback](CommandList& list) {
                 readback = list.Readback(texture->GetView(), "RaytracingExportReadback");
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
         RecordGraphicsUploadGraph(graph, command_list);
     }

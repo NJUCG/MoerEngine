@@ -846,7 +846,6 @@ void ShadowDepthPass::PrepareCSM(
             context.lighting_data.world2shadow_clip[cascade_index],
             context.GetGpuSceneRes(),
             context.gpu_culling_buffers.shadow,
-            nullptr,
             RasterTool::GetCsmShadowCullingProfileScopeName(cascade_index)
         );
         parameters.draws.push_back(DrawBatch{
@@ -1054,7 +1053,6 @@ void ShadowDepthPass::PreparePointShadows(
             cube_res.light_pos + point_shadow_extent,
             context.GetGpuSceneRes(),
             context.gpu_culling_buffers.shadow,
-            nullptr,
             "PointShadow Multiview Culling",
             CullingPass::CullingOptions{true, false, 1.0f, -1}
         );
@@ -1085,7 +1083,6 @@ void ShadowDepthPass::PreparePointShadows(
             view_proj,
             context.GetGpuSceneRes(),
             context.gpu_culling_buffers.shadow,
-            nullptr,
             RasterTool::GetPointShadowCullingProfileScopeName(face)
         );
         parameters.draws.push_back(DrawBatch{

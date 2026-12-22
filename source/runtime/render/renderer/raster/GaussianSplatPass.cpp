@@ -212,7 +212,6 @@ public:
 namespace {
 struct GaussianFrameTimings {
     std::array<Array<QueryFuture>, 4> stages;
-    bool recorded = false;
 };
 
 // Each dispatch is a graph node. The access masks above describe the Gaussian
@@ -256,8 +255,8 @@ public:
     void UpdateBindlessArray(BindlessArrayRef table) {
         const auto publication = graph.ImportToken("Raster.bindless", table.Get());
         Add("Gaussian publish bindless", RenderGraph::GpuWorkType::None,
-            [=](RenderGraph::PassBuilder& builder) { builder.Write(publication).TranslateSerialControl(); },
-            [=](CommandList& commands) { commands.UpdateBindlessArray(table); }, false);
+            [=](RenderGraph::PassBuilder& builder) { builder.Write(publication); },
+            CommandList::PrepareBindlessUpdate(table), false);
     }
     void ReadbackInto(BufferView view, ReadbackFuture& future, std::string_view name) {
         const auto handle = Buffer(view.GetBuffer());
@@ -266,14 +265,13 @@ public:
             [view, &future, name = std::string(name)](CommandList& commands) { future = commands.Readback(view, name); });
     }
     void Finish() {
-        // Only the CPU telemetry sink needs all callbacks recorded. GPU ordering
-        // comes from the actual buffer/texture accesses declared by each stage.
+        // Keep every stage live. The owner reads query slots only after the graph joins.
         Add("Gaussian finish recording", RenderGraph::GpuWorkType::None,
             [dependencies = passes](RenderGraph::PassBuilder& builder) {
                 builder.SideEffect();
                 for (auto dependency : dependencies) builder.DependsOn(dependency);
             },
-            [timings = timings](CommandList&) { if (timings) timings->recorded = true; }, false);
+            [](CommandList&) {}, false);
     }
 
     template<class Pipeline, class... Args>
@@ -348,28 +346,28 @@ private:
     void Add(std::string_view name, RenderGraph::GpuWorkType work,
              RenderGraph::SetupCallback setup, RenderGraph::RecordCallback record,
              bool measure = true, uint32 category = 0) {
+        // Only setup changes array sizes. Each worker writes one distinct element.
+        auto samples = measure ? timings : nullptr;
+        const size_t slot = samples ? samples->stages[category].size() : 0;
+        if (samples) {
+            samples->stages[category].emplace_back();
+        }
         last = graph.AddRecordPass(std::format("{}.{}[{}]", label, name, passes.size()),
             [setup = std::move(setup), work](RenderGraph::PassBuilder& builder) {
-                if (work == RenderGraph::GpuWorkType::None) {
-                    builder.TranslateSerialControl();
-                } else {
+                if (work != RenderGraph::GpuWorkType::None) {
                     builder.ExecuteOn(RenderGraph::QueueRole::Graphics, work);
                 }
                 if (setup) setup(builder);
             },
-            [record = std::move(record), timings = timings, work, measure, category, name = std::string(name)](CommandList& commands) {
-                if (work == RenderGraph::GpuWorkType::None) {
-                    record(commands);
-                    return;
-                }
+            [record = std::move(record), samples, slot, category, name = std::string(name)](CommandList& commands) {
                 QueryToken query;
-                if (measure && timings) {
+                if (samples) {
                     query = commands.BeginTimestampQuery(name);
-                    if (query.Valid()) timings->stages[category].push_back(query.GetFuture());
+                    samples->stages[category][slot] = query.GetFuture();
                 }
                 record(commands);
                 if (query.Valid()) commands.EndTimestampQuery(query);
-            }, RenderGraph::PassRecordPolicy::Serial);
+            });
         passes.push_back(last);
     }
     RenderGraph& graph;
@@ -417,24 +415,30 @@ struct GaussianSplatPass::Impl {
     uint2                  m_readback_resolution{};
     std::shared_ptr<GaussianFrameTimings> m_timings;
     void Poll() {
-        if (m_timings && m_timings->recorded) {
+        if (m_timings) {
             bool ready = true;
+            bool measured = false;
             double values[4]{};
             for (uint32 stage = 0; stage < 4; ++stage) {
                 for (const auto& future : m_timings->stages[stage]) {
+                    if (!future.Valid()) continue;
                     if (future.Status() == QueryStatus::Pending) { ready = false; break; }
                     const auto result = future.Get();
-                    if (const auto* timing = std::get_if<TimestampQueryResult>(&result.payload))
+                    if (const auto* timing = std::get_if<TimestampQueryResult>(&result.payload)) {
                         values[stage] += timing->duration_ns / 1000000.;
+                        measured = true;
+                    }
                 }
             }
-            if (ready) {
+            if (ready && measured) {
                 m_telemetry.projection_gpu_ms = values[0];
                 m_telemetry.sorting_gpu_ms = values[1];
                 m_telemetry.accumulation_gpu_ms = values[2];
                 m_telemetry.shadow_receive_gpu_ms = values[3];
                 m_telemetry.gpu_ms = values[0] + values[1] + values[2] + values[3];
                 m_telemetry.has_gpu_time = true;
+            }
+            if (ready) {
                 m_timings.reset();
             }
         }
@@ -778,12 +782,14 @@ RenderGraph::PassHandle GaussianSplatPass::AddAccumulationToGraph(
             continue;
         param.job = uint4(instance.range.x, instance_id, work_offset, instance.range.y);
         if (shadow_data && shadow_bindless && (instance.range.w & 8u) && is_engine_view) {
-            received = true;
+            if (!received) {
+                commands.UpdateBindlessArray(shadow_bindless);
+                received = true;
+            }
             if (!state.m_receive_shadow.handle.IsValid())
                 state.m_receive_shadow = ShaderManager::Get().Compute<GaussianReceiveShadowPipeline>(
                     "features/gaussian/ReceiveShadow.comp.hlsl"
                 );
-            commands.UpdateBindlessArray(shadow_bindless);
             commands
                 .Compute(
                     state.m_receive_shadow,

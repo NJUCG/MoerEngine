@@ -20,14 +20,11 @@
 #include "shaderheaders/shared/raster/culling/ShaderParameters.h"
 #include "shaderheaders/shared/scene/SharedSceneStruct.h"
 
-#include "CullingReadbackState.h"
-#include "RasterFrameStatus.h"
 #include "RasterGraphResourceAccess.h"
 #include "RasterResource.h"
 
 #include <algorithm>
 #include <cstring>
-#include <memory>
 
 namespace Moer::Render::Raster {
 
@@ -107,8 +104,6 @@ public:
         int   force_lod_level;     // -1 = auto, 0 = leaf, 1+ = 简化层级
     };
 
-    using CullStatistics = CullingStats;
-
     struct RecordParameters {
         BufferView       source_draw_commands{};
         BufferView       primitives{};
@@ -157,7 +152,6 @@ public:
         const Camera&                     camera,
         const GpuScene::Res&              gpu_scene_res,
         GpuCullingBuffers::VisibilitySet& visibility_set,
-        CullStatistics*                   out_stats          = nullptr,
         std::string_view                  profile_scope_name = {},
         CullingOptions                    options            = {true, false, 1.0f, -1}
     ) {
@@ -178,7 +172,7 @@ public:
         FillClusterLodParams(camera, gpu_scene_res, options, viewport_height, params, data);
 
         return Prepare(
-            context, gpu_scene_res, params, data, visibility_set, out_stats, profile_scope_name
+            context, gpu_scene_res, params, data, visibility_set, profile_scope_name
         );
     }
 
@@ -189,7 +183,6 @@ public:
         const float4x4&                   view_proj,
         const GpuScene::Res&              gpu_scene_res,
         GpuCullingBuffers::VisibilitySet& visibility_set,
-        CullStatistics*                   out_stats          = nullptr,
         std::string_view                  profile_scope_name = {},
         CullingOptions                    options            = {true, false, 1.0f, -1}
     ) {
@@ -207,7 +200,7 @@ public:
         FillHiZOcclusionParams(context, options, params, data);
 
         return Prepare(
-            context, gpu_scene_res, params, data, visibility_set, out_stats, profile_scope_name
+            context, gpu_scene_res, params, data, visibility_set, profile_scope_name
         );
     }
 
@@ -219,7 +212,6 @@ public:
         const float3&                     bounds_max,
         const GpuScene::Res&              gpu_scene_res,
         GpuCullingBuffers::VisibilitySet& visibility_set,
-        CullStatistics*                   out_stats          = nullptr,
         std::string_view                  profile_scope_name = {},
         CullingOptions                    options            = {true, false, 1.0f, -1}
     ) {
@@ -242,12 +234,12 @@ public:
         FillHiZOcclusionParams(context, options, params, data);
 
         return Prepare(
-            context, gpu_scene_res, params, data, visibility_set, out_stats, profile_scope_name
+            context, gpu_scene_res, params, data, visibility_set, profile_scope_name
         );
     }
 
     // Records only commands from the immutable packet produced by Prepare.
-    void RecordInitialize(CommandList& cmd_list, const RecordParameters& parameters) {
+    static void RecordInitialize(CommandList& cmd_list, const RecordParameters& parameters) {
         cmd_list.ClearResource(parameters.counters, 0u);
         if (parameters.dispatch_count != 0) {
             cmd_list.CopyFrom(
@@ -326,10 +318,9 @@ public:
                 }
                 builder.SideEffect();
             },
-            [this, parameters](CommandList& commands) {
+            [parameters](CommandList& commands) {
                 RecordInitialize(commands, parameters);
-            },
-            RenderGraph::PassRecordPolicy::Serial
+            }
         );
         RenderGraph::PassHandle cull{};
         if (parameters.dispatch_count) {
@@ -358,41 +349,13 @@ public:
                 },
                 [this, parameters](CommandList& commands) {
                     RecordCull(commands, parameters);
-                },
-                RenderGraph::PassRecordPolicy::ParallelAllowed
+                }
             );
         }
-        // This callback updates one pass-owned readback slot; keep CPU recording
-        // serial even when independent GPU recording jobs run concurrently.
-        graph.AddRecordPass(
-            std::string(name) + ".Readback",
-            [=](RenderGraph::PassBuilder& builder) {
-                builder.ExecuteOn(RenderGraph::QueueRole::Graphics, RenderGraph::GpuWorkType::Transfer)
-                    .Read(counters, BS::TransferSource)
-                    .SideEffect();
-            },
-            [this, parameters](CommandList& commands) {
-                QueueCounterReadback(commands, parameters.counters);
-            },
-            RenderGraph::PassRecordPolicy::Serial
-        );
         return cull;
     }
 
 private:
-    // Converts the raw GPU counters into UI-facing culling statistics.
-    static CullStatistics ToStatistics(const GpuCullingCounterData& counters) {
-        CullStatistics stats{};
-        stats.total_instances_before     = counters.total_instances_before;
-        stats.total_instances_after      = counters.total_instances_after;
-        stats.visible_draws              = counters.visible_draws;
-        stats.total_draws                = counters.total_draws;
-        stats.frustum_culled_instances   = counters.frustum_culled_instances;
-        stats.occlusion_culled_instances = counters.occlusion_culled_instances;
-        stats.lod_culled_instances       = counters.lod_culled_instances;
-        return stats;
-    }
-
     static bool CanUseHiZOcclusion(const RasterContext& context, const CullingOptions& options) {
         return options.enable_hiz_occlusion && context.hiz_data.previous_valid &&
                context.textures.hiz_previous.tex != nullptr && context.hiz_data.mip_count > 0;
@@ -462,75 +425,12 @@ private:
         }
     }
 
-    void ConsumeCounterReadback() {
-        if (m_counter_readback.Valid()) {
-            const std::optional<ReadbackResult> result =
-                m_counter_readback.TryGet();
-            if (!result.has_value()) {
-                return;
-            }
-            if (result->status == ReadbackStatus::Ready) {
-                const std::optional<GpuCullingCounterData> counters =
-                    result->ReadValue<GpuCullingCounterData>();
-                if (counters.has_value()) {
-                    m_readback_counters = *counters;
-                }
-            }
-            m_counter_readback = {};
-        }
-
-        if (!m_legacy_counter_readback) {
-            return;
-        }
-        const Detail::LegacyCounterReadbackStatus legacy_status =
-            m_legacy_counter_readback->GetStatus();
-        if (legacy_status ==
-            Detail::LegacyCounterReadbackStatus::Pending) {
-            return;
-        }
-        if (legacy_status ==
-            Detail::LegacyCounterReadbackStatus::Ready) {
-            m_readback_counters =
-                m_legacy_counter_readback->counters;
-        }
-        m_legacy_counter_readback.reset();
-    }
-
-    void QueueCounterReadback(
-        CommandList& _command_list,
-        BufferView   _counter_buffer
-    ) {
-        if (m_counter_readback.Valid() ||
-            m_legacy_counter_readback) {
-            return;
-        }
-
-        Buffer* source = _counter_buffer.GetBuffer();
-        if (source == nullptr) {
-            return;
-        }
-        if (source->SupportsOwningReadback()) {
-            m_counter_readback = _command_list.Readback(
-                _counter_buffer, "RasterGpuCullingCounters"
-            );
-            return;
-        }
-
-        m_legacy_counter_readback =
-            Detail::QueueLegacyCounterReadback(
-                _command_list,
-                _counter_buffer,
-                "RasterGpuCullingCountersLegacy"
-            );
-    }
-
     [[nodiscard]] RecordParameters Prepare(
         RasterContext&                    context,
         const GpuScene::Res&              gpu_scene_res,
         const CullParams&                 params,
         const CullData&                   data,
         GpuCullingBuffers::VisibilitySet& visibility_set,
-        CullStatistics*                   out_stats,
         std::string_view                  profile_scope_name
     ) {
         MOER_PROFILE_SCOPE("Raster.Prepare.Culling");
@@ -541,11 +441,6 @@ private:
         visibility_set.EnsureCapacity(
             context.device, "Raster::GpuCulling", draw_count, instance_count
         );
-
-        ConsumeCounterReadback();
-        if (out_stats) {
-            *out_stats = ToStatistics(m_readback_counters);
-        }
 
         const auto cluster_group_view =
             gpu_scene_res.cluster_group_buf.buf != nullptr
@@ -577,10 +472,6 @@ private:
     HiZOcclusionCullPipeline m_hiz_occlusion_pso;
     BufferRef                m_cull_data_buffer;
     BufferRef                m_cluster_group_dummy_buf;
-    GpuCullingCounterData    m_readback_counters{};
-    ReadbackFuture           m_counter_readback{};
-    std::shared_ptr<Detail::LegacyCounterReadbackState>
-        m_legacy_counter_readback{};
 };
 
 } // namespace Moer::Render::Raster

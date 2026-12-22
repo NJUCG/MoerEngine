@@ -129,7 +129,7 @@ public:
             );
             cmd_list
                 .Gfx(
-                    sample_texture_pipelines[parameters.target.format],
+                    sample_texture_pipelines.at(parameters.target.format),
                     parameters.input_color,
                     parameters.linear_sampler
                 )
@@ -150,7 +150,7 @@ public:
         );
         cmd_list
             .Gfx(
-                combine_ui_pipelines[parameters.target.format],
+                combine_ui_pipelines.at(parameters.target.format),
                 parameters.input_color,
                 parameters.linear_sampler,
                 parameters.scene_rect

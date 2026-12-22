@@ -782,7 +782,12 @@ void RunHybrid(
         );
         if (!graph.Compile())
             throw std::runtime_error("Hybrid graph: " + graph.GetCompileError());
-        Require(graph.RecordAndMergeFrontendCommands(commands, true), "Hybrid graph recording failed");
+        for (const auto& unit : graph.GetCompiledPlan().frontend_record_units) {
+            Require(unit.record_policy == RenderGraph::PassRecordPolicy::ParallelAllowed &&
+                        unit.native_translate_class == ERHITranslateExecutionClass::Parallel,
+                    "Gaussian stages must not introduce a CPU recording or translation barrier");
+        }
+        Require(graph.RecordAndMergeFrontendCommands(commands), "Hybrid graph recording failed");
     } else {
         splats.Record(commands, parameters);
         composite.Record(commands, merge);

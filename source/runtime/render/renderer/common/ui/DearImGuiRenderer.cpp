@@ -40,6 +40,7 @@
 #include <vector>
 
 #include <backends/imgui_impl_glfw.h>
+#include <optional>
 
 using namespace Moer::Render;
 using namespace Moer;
@@ -56,14 +57,6 @@ bool RefreshGuiViewportPresentation(
     Moer::Render::RenderDevice&    device,
     uint32                         frames_in_flight
 );
-void RenderGuiDrawPacket(
-    const UiViewportDrawPacket& _draw_packet,
-    const TextureView&    _framebuffer,
-    CommandList&          _cmd_list,
-    ImGuiData&            _backend_data,
-    ImGuiRenderBackend&   _render_backend
-);
-
 namespace Moer::Render {
 
 struct ImGuiDrawArgument {
@@ -673,48 +666,6 @@ Array<TextureRef> ImGuiRenderBackend::CollectSampledTextures(const UiDrawFramePa
     return textures;
 }
 
-void ImGuiRenderBackend::RenderGUI(
-    CommandList&           _cmd_list,
-    const TextureView&     _main_framebuffer,
-    const UiDrawFramePacket& _frame,
-    EUiDrawExecutionThread _execution_thread
-) {
-    assert(
-        (_execution_thread == EUiDrawExecutionThread::Game && IsCurrentlyGameThread()) ||
-        (_execution_thread == EUiDrawExecutionThread::Render && IsCurrentlyRenderThread())
-    );
-    auto& render_data = *static_cast<ImGuiData*>(backend_data);
-
-    _cmd_list.UpdateBindlessArray(bindless_array);
-    if (!_frame.main_viewport.commands.empty()) {
-        ScopedGpuMarker viewport_marker(
-            _cmd_list, "Main Viewport", GpuMarkerPalette::Ui()
-        );
-        RenderGuiDrawPacket(_frame.main_viewport, _main_framebuffer, _cmd_list, render_data, *this);
-    }
-    for (size_t viewport_index = 0; viewport_index < _frame.platform_viewports.size(); ++viewport_index) {
-        const auto& viewport = _frame.platform_viewports[viewport_index];
-        if (IsUiViewportPresentationCurrent(viewport) && !viewport.commands.empty()) {
-            ScopedGpuMarker viewport_marker(
-                _cmd_list,
-                std::format("Platform Viewport {}", viewport_index),
-                GpuMarkerPalette::Ui()
-            );
-            RenderGuiDrawPacket(viewport, viewport.framebuffer->GetView(), _cmd_list, render_data, *this);
-        }
-    }
-
-    if (!_frame.main_viewport.commands.empty()) {
-        static std::atomic_bool logged_draw_packet_render = false;
-        if (!logged_draw_packet_render.exchange(true)) {
-            LOG_INFO(
-                "[Threading] Copied ImGui frame includes {} platform viewport(s).",
-                _frame.platform_viewports.size()
-            );
-        }
-    }
-}
-
 void ImGuiRenderBackend::PresentWindows(
     const UiDrawFramePacket& _frame,
     EUiDrawExecutionThread   _execution_thread
@@ -788,7 +739,7 @@ static void EnsureGuiRenderBufferCapacity(
 
 static void BuildGuiDrawBatch(
     const UiViewportDrawPacket& _draw_packet,
-    GuiFrameRenderBuffers&      _render_buffers,
+    const GuiFrameRenderBuffers& _render_buffers,
     Array<ImGuiDrawArgument>&   _arguments,
     Array<MeshDrawData>&        _draw_meshes
 ) {
@@ -871,16 +822,24 @@ static void UploadGuiDrawData(
     );
 }
 
-void RenderGuiDrawPacket(
+struct PreparedGuiViewport {
+    GuiFrameRenderBuffers buffers;
+    GuiPipeline*          pipeline;
+    TextureRef            target;
+    Rect2D                area;
+    std::optional<size_t> platform_index;
+};
+
+static std::optional<PreparedGuiViewport> PrepareGuiViewport(
     const UiViewportDrawPacket& _draw_packet,
-    const TextureView&    _framebuffer,
-    CommandList&          _cmd_list,
-    ImGuiData&            _backend_data,
-    ImGuiRenderBackend&   _render_backend
+    const TextureView&          _framebuffer,
+    ImGuiData&                  _backend_data,
+    RenderDevice&               device,
+    std::optional<size_t>       platform_index
 ) {
     if (_draw_packet.display_size.x <= 0.f || _draw_packet.display_size.y <= 0.f ||
         _framebuffer.extent.x <= 0 || _framebuffer.extent.y <= 0 || _draw_packet.commands.empty()) {
-        return;
+        return std::nullopt;
     }
 
     const uint32 draw_width =
@@ -895,13 +854,13 @@ void RenderGuiDrawPacket(
             _framebuffer.extent.x,
             _framebuffer.extent.y
         );
-        return;
+        return std::nullopt;
     }
 
     auto render_resources =
         std::static_pointer_cast<GuiViewportRenderResources>(_draw_packet.render_resources);
     if (!render_resources || render_resources->render_buffers.empty()) {
-        return;
+        return std::nullopt;
     }
 
     if (_draw_packet.recording_slot == UiViewportDrawPacket::InvalidRecordingSlot ||
@@ -915,31 +874,45 @@ void RenderGuiDrawPacket(
             _draw_packet.recording_slot % render_resources->render_buffers.size()
         ];
 
-    auto&        device        = _render_backend.device;
     const uint32 vertex_count  = static_cast<uint32>(_draw_packet.vertices.size());
     const uint32 index_count   = static_cast<uint32>(_draw_packet.indices.size());
     const uint32 command_count = static_cast<uint32>(_draw_packet.commands.size());
 
     EnsureGuiRenderBufferCapacity(render_buffers, device, vertex_count, index_count, command_count);
 
+    return PreparedGuiViewport{
+        .buffers = render_buffers,
+        .pipeline = &_backend_data.pipelines_by_format.at(_framebuffer.format),
+        .target = _framebuffer.GetTexture(),
+        .area = Rect2D(0, 0, draw_width, draw_height),
+        .platform_index = platform_index,
+    };
+}
+
+static void RecordGuiViewport(
+    CommandList&                _cmd_list,
+    const UiViewportDrawPacket& _draw_packet,
+    const PreparedGuiViewport&  viewport,
+    const BindlessArrayRef&     bindless
+) {
+    const auto& render_buffers = viewport.buffers;
     Array<ImGuiDrawArgument> arguments;
     Array<MeshDrawData> draw_meshes;
     BuildGuiDrawBatch(_draw_packet, render_buffers, arguments, draw_meshes);
     auto constant = CreateGuiProjection(_draw_packet);
     auto record_draw = [&](CommandList& commands) {
-        assert(_backend_data.pipelines_by_format.contains(_framebuffer.format) && "Unsupported GUI format");
         commands
             .Gfx(
-                _backend_data.pipelines_by_format[_framebuffer.format],
+                *viewport.pipeline,
                 render_buffers.argument_buffer,
-                _render_backend.bindless_array,
+                bindless,
                 constant
             )
             .Draw(
                 "ImGui Draws",
-                {0, 0, draw_width, draw_height},
+                viewport.area,
                 std::move(draw_meshes),
-                ColorAttachment(_framebuffer.GetTexture(), EAttachmentAction::AC_LOAD_STORE)
+                ColorAttachment(viewport.target, EAttachmentAction::AC_LOAD_STORE)
             );
     };
     // The parent pass owns image access. This small graph owns only the UI's
@@ -966,8 +939,7 @@ void RenderGuiDrawPacket(
         },
         [&](CommandList& commands) {
             UploadGuiDrawData(commands, _draw_packet, arguments, render_buffers);
-        },
-        RenderGraph::PassRecordPolicy::Serial
+        }
     );
     graph.AddRecordPass(
         "UI.Draw",
@@ -977,12 +949,65 @@ void RenderGuiDrawPacket(
                 .Read(args, RenderGraph::BufferAccessType::ShaderRead)
                 .SideEffect();
         },
-        record_draw,
-        RenderGraph::PassRecordPolicy::Serial
+        record_draw
     );
     if (!graph.Compile() || !graph.RecordAndMergeFrontendCommands(_cmd_list, false)) {
         throw std::runtime_error("UI private graph failed: " + graph.GetCompileError());
     }
+}
+
+UiDrawRecorder Moer::Render::ImGuiRenderBackend::PrepareGUI(
+    const TextureView&       main_framebuffer,
+    const UiDrawFramePacket& frame,
+    EUiDrawExecutionThread   execution_thread
+) {
+    assert(
+        (execution_thread == EUiDrawExecutionThread::Game && IsCurrentlyGameThread()) ||
+        (execution_thread == EUiDrawExecutionThread::Render && IsCurrentlyRenderThread())
+    );
+    auto& data = *static_cast<ImGuiData*>(backend_data);
+    Array<PreparedGuiViewport> viewports;
+    viewports.reserve(frame.platform_viewports.size() + 1);
+    if (auto main = PrepareGuiViewport(frame.main_viewport, main_framebuffer, data, device, std::nullopt)) {
+        viewports.emplace_back(std::move(*main));
+    }
+    for (size_t index = 0; index < frame.platform_viewports.size(); ++index) {
+        const auto& packet = frame.platform_viewports[index];
+        if (!IsUiViewportPresentationCurrent(packet) || packet.commands.empty()) {
+            continue;
+        }
+        if (auto view = PrepareGuiViewport(packet, packet.framebuffer->GetView(), data, device, index)) {
+            viewports.emplace_back(std::move(*view));
+        }
+    }
+
+    // The packet owns the backend and keeps its format pipelines alive. Do not
+    // touch ImGui, the upload ring, or the pipeline map on a recording worker.
+    return [views = std::move(viewports), bindless = bindless_array,
+            publish = CommandList::PrepareBindlessUpdate(bindless_array)](
+               CommandList& commands, const UiDrawFramePacket& packet
+           ) {
+        publish(commands);
+        for (const auto& view : views) {
+            if (view.platform_index) {
+                const auto index = *view.platform_index;
+                // The selected target is retained by the prepared view. PresentWindows
+                // rechecks the live swapchain generation on the owner thread.
+                const auto& platform = packet.platform_viewports[index];
+                ScopedGpuMarker marker(commands, std::format("Platform Viewport {}", index), GpuMarkerPalette::Ui());
+                RecordGuiViewport(commands, platform, view, bindless);
+            } else {
+                ScopedGpuMarker marker(commands, "Main Viewport", GpuMarkerPalette::Ui());
+                RecordGuiViewport(commands, packet.main_viewport, view, bindless);
+            }
+        }
+        if (!packet.main_viewport.commands.empty()) {
+            static std::atomic_bool logged_draw_packet_render = false;
+            if (!logged_draw_packet_render.exchange(true)) {
+                LOG_INFO("[Threading] Copied ImGui frame includes {} platform viewport(s).", packet.platform_viewports.size());
+            }
+        }
+    };
 }
 
 void GuiCreateWindow(ImGuiViewport* _viewport);

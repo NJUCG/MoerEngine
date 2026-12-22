@@ -105,8 +105,7 @@ void ShaderUtils::GenerateLowDiscrepancySequence(
         },
         [data = std::move(data), _output](CommandList& commands) {
             commands.CopyFrom(std::span<const byte>(reinterpret_cast<const byte*>(data.data()), data.size()), _output);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     RecordUtilityGraph(graph, _cmd_list);
 }
@@ -139,8 +138,7 @@ void ShaderUtils::GenerateMipPdf(
             [=, this](CommandList& commands) {
                 commands.Compute(generate_mip_pdf_pipeline, _env_map, _integrated_mips, param)
                     .Dispatch(uint3(DivCeil(width, 32), DivCeil(height, 32), 1), "GenerateMipPdf");
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
         width = std::max(1u, width >> 5);
         height = std::max(1u, height >> 5);
@@ -180,8 +178,7 @@ void ShaderUtils::GenerateMips(CommandList& commands, std::span<TextureView> mip
             },
             [=, this](CommandList& list) {
                 GenerateMipsChunk(list, chunk);
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     }
     RecordUtilityGraph(graph, commands);
@@ -206,8 +203,7 @@ void ShaderUtils::SampleTextureCS(
             Sampler linear_clamp_sampler{SF_LINEAR, SAM_CLAMP_TO_EDGE};
             commands.Compute(copy_texture_pipeline, input_texture, linear_clamp_sampler, output_texture)
                 .Dispatch(uint3(DivCeil(output_texture.extent.x, 16), DivCeil(output_texture.extent.y, 16), 1), "SampleTextureCS");
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     RecordUtilityGraph(graph, cmd_list);
 }

@@ -91,7 +91,7 @@ struct CompiledFrontendRecordUnit {
     uint32                      source_index = 0;
     QueueBinding                target_queue{};
     PassHandle                  pass{};
-    PassRecordPolicy            record_policy      = PassRecordPolicy::Serial;
+    PassRecordPolicy            record_policy      = PassRecordPolicy::ParallelAllowed;
     uint32                      recording_workload = 1;
     ERHITranslateExecutionClass native_translate_class{ERHITranslateExecutionClass::Parallel};
     bool external = false;
@@ -107,7 +107,7 @@ struct CompiledFrontendRecordUnit {
 struct CompiledFrontendDispatchGroup {
     uint32           first_unit    = 0;
     uint32           unit_count    = 0;
-    PassRecordPolicy record_policy = PassRecordPolicy::Serial;
+    PassRecordPolicy record_policy = PassRecordPolicy::ParallelAllowed;
 };
 
 /**

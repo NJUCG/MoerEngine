@@ -29,7 +29,7 @@ class RenderProfileCapture;
 
 struct RenderGraphExecutionConfig {
     bool debug_dump         = false;
-    bool parallel_recording = false;
+    bool parallel_recording = true;
 };
 
 struct EngineHooks {

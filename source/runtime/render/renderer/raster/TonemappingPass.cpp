@@ -130,8 +130,7 @@ TonemappingPass::GraphResult TonemappingPass::AddRecordPasses(
         [&graph, histogram](CommandList& commands) {
             ScopedGpuMarker marker(commands, "Pass: Tonemapping.ClearHistogram", GpuMarkerPalette::Pass());
             RecordClear(commands, graph.GetPhysicalBuffer(histogram)->GetView());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     graph.AddRecordPass(
         "Tonemapping.BuildHistogram",
@@ -143,8 +142,7 @@ TonemappingPass::GraphResult TonemappingPass::AddRecordPasses(
         [this, &graph, histogram, prepared](CommandList& commands) {
             ScopedGpuMarker marker(commands, "Pass: Tonemapping.BuildHistogram", GpuMarkerPalette::Pass());
             RecordHistogram(commands, prepared.Get(), graph.GetPhysicalBuffer(histogram)->GetView());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     graph.AddRecordPass(
         "Tonemapping.CalculateExposure",
@@ -156,8 +154,7 @@ TonemappingPass::GraphResult TonemappingPass::AddRecordPasses(
         [this, &graph, histogram, prepared](CommandList& commands) {
             ScopedGpuMarker marker(commands, "Pass: Tonemapping.CalculateExposure", GpuMarkerPalette::Pass());
             RecordExposure(commands, prepared.Get(), graph.GetPhysicalBuffer(histogram)->GetView());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     const auto apply = graph.AddRecordPass(
         "Tonemapping.Apply",
@@ -171,8 +168,7 @@ TonemappingPass::GraphResult TonemappingPass::AddRecordPasses(
         [this, &graph, histogram, prepared](CommandList& commands) {
             ScopedGpuMarker marker(commands, "Pass: Tonemapping.Apply", GpuMarkerPalette::Pass());
             RecordTonemapping(commands, prepared.Get(), graph.GetPhysicalBuffer(histogram)->GetView());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     return {.apply = apply, .histogram = histogram};
 }

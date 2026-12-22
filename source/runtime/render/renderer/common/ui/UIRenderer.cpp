@@ -358,18 +358,19 @@ TextureRef UIRenderer::GetWindowFrameBuffer(void* _window) {
     return impl->backend->GetWindowFrameBuffer(_window);
 }
 
-void RenderUiDrawFrame(
-    CommandList&           _cmd_list,
+UiDrawRecorder PrepareUiDrawFrame(
     const TextureView&     _main_framebuffer,
     const UiDrawFramePacket& _frame,
     EUiDrawExecutionThread _execution_thread
 ) {
-    if (_frame.backend) {
-        ScopedGpuMarker ui_marker(
-            _cmd_list, "Editor UI", GpuMarkerPalette::Ui()
-        );
-        _frame.backend->RenderGUI(_cmd_list, _main_framebuffer, _frame, _execution_thread);
+    if (!_frame.backend) {
+        return [](CommandList&, const UiDrawFramePacket&) {};
     }
+    auto record = _frame.backend->PrepareGUI(_main_framebuffer, _frame, _execution_thread);
+    return [record = std::move(record)](CommandList& list, const UiDrawFramePacket& frame) {
+        ScopedGpuMarker ui_marker(list, "Editor UI", GpuMarkerPalette::Ui());
+        record(list, frame);
+    };
 }
 
 void PresentUiDrawFrame(const UiDrawFramePacket& _frame, EUiDrawExecutionThread _execution_thread) {

@@ -47,7 +47,7 @@ default_render_method = "Raster"
 # RDG compilation is mandatory; parallel recording only changes CPU scheduling.
 enable_shadow = true
 render_graph_debug_dump = false
-render_graph_parallel_recording = false
+render_graph_parallel_recording = true
 
 # 推荐AMD GPU或低配显卡启用本设置
 # 该选项会启用光栅化低质量模式：
@@ -59,7 +59,7 @@ low_quality_mode = false
 
 [engine.render.raytracing]
 render_graph_debug_dump = false
-render_graph_parallel_recording = false
+render_graph_parallel_recording = true
 
 [engine.scene]
 # 注：Toml中使用单引号包裹路径，可以避免反斜杠被识别为转义符

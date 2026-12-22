@@ -145,8 +145,7 @@ bool ShowTexturePass::AddPass(
                 EGpuMarkerMode::Timestamp
             );
             Record(cmd_list, *owner, command, resources);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.Export(

@@ -16,9 +16,13 @@
 #include "shaderheaders/shared/raster/geometry_pass/ShaderParameters.h"
 
 #include "CullingPass.h"
+#include "CullingReadbackState.h"
+#include "RasterFrameStatus.h"
 #include "RasterConfig.h"
 #include "RasterResource.h"
 #include "RasterTool.h"
+
+#include <memory>
 
 namespace Moer::Render::Raster {
 
@@ -111,8 +115,7 @@ public:
     [[nodiscard]] RecordParameters Prepare(
         RasterContext&      context,
         const RasterConfig& raster_config,
-        const Camera&       camera,
-        CullingStats&       out_stats
+        const Camera&       camera
     ) {
         MOER_PROFILE_SCOPE("Raster.Prepare.Geometry");
         const auto& gpu_scene_res = context.GetGpuSceneRes();
@@ -135,7 +138,6 @@ public:
             camera,
             gpu_scene_res,
             context.gpu_culling_buffers.geometry,
-            &out_stats,
             RasterTool::GetGeometryCullingProfileScopeName(),
             culling_options
         );
@@ -220,6 +222,23 @@ public:
     );
 
 private:
+    // Converts the raw GPU counters into UI-facing culling statistics.
+    static CullingStats ToStatistics(const GpuCullingCounterData& counters) {
+        CullingStats stats{};
+        stats.total_instances_before     = counters.total_instances_before;
+        stats.total_instances_after      = counters.total_instances_after;
+        stats.visible_draws              = counters.visible_draws;
+        stats.total_draws                = counters.total_draws;
+        stats.frustum_culled_instances   = counters.frustum_culled_instances;
+        stats.occlusion_culled_instances = counters.occlusion_culled_instances;
+        stats.lod_culled_instances       = counters.lod_culled_instances;
+        return stats;
+    }
+
+    void AddCounterReadback(RenderGraph& graph, BufferView counters, CullingStats& out_stats);
+
+    GpuCullingCounterData                           last_counters{};
+    std::shared_ptr<Detail::CullingCounterReadback> pending_readback{};
     GeometryPassPipeline pipeline;
     CullingPass          culling_pass;
 };

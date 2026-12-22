@@ -218,8 +218,7 @@ bool GBufferPass::AddPasses(
                 GpuMarkerPalette::Transfer()
             );
             RecordConstantsUpload(cmd_list, command);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.AddRecordPass(
@@ -269,8 +268,7 @@ bool GBufferPass::AddPasses(
                 EGpuMarkerMode::Timestamp
             );
             RecordTraceGBuffer(cmd_list, command, resources);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.AddRecordPass(
@@ -305,8 +303,7 @@ bool GBufferPass::AddPasses(
                 GpuMarkerPalette::Pass()
             );
             RecordPostProcessGBuffer(cmd_list, command, resources);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     const auto export_texture =

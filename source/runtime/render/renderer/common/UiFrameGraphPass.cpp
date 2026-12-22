@@ -186,10 +186,6 @@ bool UiFrameGraphPass::PreparedFrame::BeginRecording() const noexcept {
     );
 }
 
-bool UiFrameGraphPass::PreparedFrame::IsRecording() const noexcept {
-    return GetRecordingState() == ERecordingState::Recording;
-}
-
 void UiFrameGraphPass::PreparedFrame::FinishRecording() const noexcept {
     ERecordingState expected = ERecordingState::Recording;
     if (!recording_state.compare_exchange_strong(
@@ -386,8 +382,6 @@ bool UiFrameGraphPass::AddPassesWithComposeRecorder(
         return false;
     }
 
-    // These callbacks advance one frame packet from BeginRecording to
-    // FinishRecording. GPU dependencies alone do not order those CPU mutations.
     passes.clear = graph.AddRecordPass(
         "UI.ClearTargets",
         [presentation_ready, target_handles](RenderGraph::PassBuilder& builder) {
@@ -405,20 +399,14 @@ bool UiFrameGraphPass::AddPassesWithComposeRecorder(
                 );
             }
         },
-        [frame, targets](CommandList& cmd_list) {
-            if (!frame->BeginRecording()) {
-                throw std::logic_error(
-                    "copied UI frame packet recording was already claimed"
-                );
-            }
+        [targets](CommandList& cmd_list) {
             ScopedGpuMarker marker(
                 cmd_list,
                 "UI Clear Targets",
                 GpuMarkerPalette::Ui()
             );
             RecordClear(cmd_list, targets);
-        },
-        RenderGraph::PassRecordPolicy::Serial
+        }
     );
 
     passes.compose = graph.AddRecordPass(
@@ -442,17 +430,7 @@ bool UiFrameGraphPass::AddPassesWithComposeRecorder(
                 )
                 .SideEffect();
         },
-        [frame, compose_recorder = std::move(compose_recorder)](
-            CommandList& cmd_list
-        ) {
-            if (!frame->IsRecording()) {
-                throw std::logic_error(
-                    "copied UI frame packet compose executed outside its recording claim"
-                );
-            }
-            compose_recorder(cmd_list);
-        },
-        RenderGraph::PassRecordPolicy::Serial
+        std::move(compose_recorder)
     );
 
     Array<RenderGraph::TextureHandle> sampled_handles;
@@ -471,6 +449,9 @@ bool UiFrameGraphPass::AddPassesWithComposeRecorder(
         }
     }
 
+    // Only the draw consumes the copied ImGui packet and its frame slot.
+    // Clearing and compositing have GPU dependencies but no CPU claim to advance.
+    auto record_draw = PrepareUiDrawFrame(main_output->GetView(), draw_packet, frame->GetExecutionThread());
     passes.draw = graph.AddRecordPass(
         "UI.DrawCopiedFrame",
         [target_handles, sampled_handles, compose = passes.compose](
@@ -482,9 +463,7 @@ bool UiFrameGraphPass::AddPassesWithComposeRecorder(
                     RenderGraph::GpuWorkType::Graphics
                 )
                 .DependsOn(compose)
-                .SideEffect()
-
-                .TranslateSerialControl();
+                .SideEffect();
             for (auto sample : sampled_handles) {
                 builder.Read(sample, RenderGraph::TextureAccessType::Sampled);
             }
@@ -495,21 +474,20 @@ bool UiFrameGraphPass::AddPassesWithComposeRecorder(
                 );
             }
         },
-        [frame, main_output](CommandList& cmd_list) {
-            if (!frame->IsRecording()) {
+        [frame, record_draw = std::move(record_draw)](CommandList& cmd_list) {
+            if (!frame->BeginRecording()) {
                 throw std::logic_error(
-                    "copied UI frame packet draw executed outside its recording claim"
+                    "copied UI frame packet recording was already claimed"
                 );
             }
-            RecordDraw(cmd_list, *frame, main_output);
+            record_draw(cmd_list, frame->GetDrawFrame());
             frame->FinishRecording();
             if (frame->GetRecordingState() != ERecordingState::Recorded) {
                 throw std::logic_error(
                     "copied UI frame packet failed to finalize recording"
                 );
             }
-        },
-        RenderGraph::PassRecordPolicy::Serial
+        }
     );
 
     for (const auto target : target_handles) {
@@ -576,10 +554,11 @@ void UiFrameGraphPass::RecordCompiledDraw(
             samples.push_back(import(texture, "Sample", output ? RenderGraph::TextureAccessType::TransferSource : RenderGraph::TextureAccessType::Sampled));
         }
     }
+    auto record_draw = PrepareUiDrawFrame(main_output->GetView(), draw_frame, execution_thread);
     graph.AddRecordPass(
         "UI.DrawCopiedFrame",
         [=](RenderGraph::PassBuilder& builder) {
-            builder.SideEffect().TranslateSerialControl();
+            builder.SideEffect();
             for (auto target : outputs) {
                 builder.ReadWrite(target, RenderGraph::TextureAccessType::ColorAttachment);
             }
@@ -588,9 +567,8 @@ void UiFrameGraphPass::RecordCompiledDraw(
             }
         },
         [&](CommandList& list) {
-            RenderUiDrawFrame(list, main_output->GetView(), draw_frame, execution_thread);
-        },
-        RenderGraph::PassRecordPolicy::Serial
+            record_draw(list, draw_frame);
+        }
     );
     if (!graph.Compile() || !graph.RecordAndMergeFrontendCommands(commands, false)) {
         throw std::runtime_error("UI frame graph failed: " + graph.GetCompileError());
@@ -647,19 +625,6 @@ void UiFrameGraphPass::RecordCompose(
         main_output->GetView(),
         scene_color->GetView(),
         main_output->GetView()
-    );
-}
-
-void UiFrameGraphPass::RecordDraw(
-    CommandList&         cmd_list,
-    const PreparedFrame& frame,
-    const TextureRef&    main_output
-) {
-    RenderUiDrawFrame(
-        cmd_list,
-        main_output->GetView(),
-        frame.GetDrawFrame(),
-        frame.GetExecutionThread()
     );
 }
 

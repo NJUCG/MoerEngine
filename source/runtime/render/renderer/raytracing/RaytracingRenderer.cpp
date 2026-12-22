@@ -224,7 +224,7 @@ struct RaytracingRenderer::RuntimeState {
     bool b_feedback_valid = false;
 
     bool                         render_graph_debug_dump                = false;
-    bool                         render_graph_parallel_recording        = false;
+    bool                         render_graph_parallel_recording        = true;
     RenderGraphRecordingProfile  recording_profile;
     GpuScopeStream               pass_timings;
     Array<ProfileResultEntry>    last_pass_times;
@@ -1151,8 +1151,7 @@ RaytracingFrameFeedback RaytracingRenderer::RenderFrame(RaytracingFramePacket fr
                     [](CommandList&) {
                         throw std::runtime_error("MOER_RT_RDG_RECORDING_FAIL requested a synthetic "
                                                  "managed-record failure");
-                    },
-                    RenderGraph::PassRecordPolicy::ParallelAllowed
+                    }
                 );
                 LOG_WARNING("[RenderGraph][Injection] Raytracing managed-record failure "
                             "armed by MOER_RT_RDG_RECORDING_FAIL.");

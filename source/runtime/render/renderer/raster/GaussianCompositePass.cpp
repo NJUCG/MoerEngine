@@ -36,7 +36,7 @@ struct GaussianCompositePass::Impl {
     GaussianCompositePipeline pipeline;
     GaussianDebugPipeline     debug_pipeline;
     RasterTexture             output{};
-    QueryFuture               timing{};
+    std::shared_ptr<QueryFuture> timing{};
     double                    gpu_ms = 0;
     explicit Impl(ShaderManager& manager) {
         pipeline = manager.Compute<GaussianCompositePipeline>("features/gaussian/Composite.comp.hlsl");
@@ -54,8 +54,8 @@ GaussianCompositePass::GaussianCompositePass(ShaderManager& manager) :
 GaussianCompositePass::~GaussianCompositePass() = default;
 double GaussianCompositePass::GetGpuTime() {
     auto& state = *m_impl;
-    if (state.timing.Valid() && state.timing.Status() != QueryStatus::Pending) {
-        const auto result = state.timing.Get();
+    if (state.timing && state.timing->Valid() && state.timing->Status() != QueryStatus::Pending) {
+        const auto result = state.timing->Get();
         if (const auto* value = std::get_if<TimestampQueryResult>(&result.payload))
             state.gpu_ms = value->duration_ns / 1000000.0;
         state.timing = {};
@@ -110,11 +110,6 @@ void GaussianCompositePass::Record(CommandList& commands, const RecordParameters
 }
 
 void GaussianCompositePass::RecordCompositeCommands(CommandList& commands, const RecordParameters& parameters) {
-    QueryToken token;
-    if (!m_impl->timing.Valid()) {
-        token          = commands.BeginTimestampQuery("Gaussian composite");
-        m_impl->timing = token.GetFuture();
-    }
     commands.PushScopeWithTimeScope("Gaussian composite");
     GaussianCompositeParams param{};
     const auto              size = parameters.output.GetSize();
@@ -135,8 +130,6 @@ void GaussianCompositePass::RecordCompositeCommands(CommandList& commands, const
         .Dispatch(uint3((size.x + 15) / 16, (size.y + 15) / 16, 1), "Gaussian composite");
     commands.AddCallback([parameters]() {});
     commands.PopScopeWithTimeScope();
-    if (token.Valid())
-        commands.EndTimestampQuery(token);
 }
 RenderGraph::PassHandle GaussianCompositePass::AddToGraph(
     RenderGraph&               graph,
@@ -148,6 +141,11 @@ RenderGraph::PassHandle GaussianCompositePass::AddToGraph(
     RenderGraph::BufferHandle  ranges,
     RenderGraph::TextureHandle output
 ) {
+    std::shared_ptr<QueryFuture> timing;
+    if (!m_impl->timing || !m_impl->timing->Valid()) {
+        timing = std::make_shared<QueryFuture>();
+        m_impl->timing = timing;
+    }
     return graph.AddRecordPass(
         "GaussianComposite",
         [=](RenderGraph::PassBuilder& builder) {
@@ -159,10 +157,15 @@ RenderGraph::PassHandle GaussianCompositePass::AddToGraph(
                 .Read(ranges, RenderGraph::BufferAccessType::ShaderRead)
                 .Write(output, RenderGraph::TextureAccessType::Storage);
         },
-        [this, parameters](CommandList& commands) {
+        [this, parameters, timing](CommandList& commands) {
+            QueryToken query;
+            if (timing) {
+                query = commands.BeginTimestampQuery("Gaussian composite");
+                *timing = query.GetFuture();
+            }
             RecordCompositeCommands(commands, parameters);
-        },
-        RenderGraph::PassRecordPolicy::Serial
+            if (query.Valid()) commands.EndTimestampQuery(query);
+        }
     );
 }
 void GaussianCompositePass::RecordDebug(

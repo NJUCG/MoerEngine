@@ -32,8 +32,7 @@ public:
     UiDrawFramePacket CaptureDrawFrame();
     Array<TextureRef> CollectSampledTextures(const UiDrawFramePacket& frame) const override;
 
-    void RenderGUI(
-        CommandList&           _cmd_list,
+    [[nodiscard]] UiDrawRecorder PrepareGUI(
         const TextureView&     _main_framebuffer,
         const UiDrawFramePacket& _frame,
         EUiDrawExecutionThread _execution_thread

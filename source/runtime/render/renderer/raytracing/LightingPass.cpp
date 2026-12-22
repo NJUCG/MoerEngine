@@ -351,8 +351,7 @@ bool LightingPass::AddPasses(
                 cmd_list, "Pass: RT Lighting Constants Upload", GpuMarkerPalette::Transfer()
             );
             RecordConstantsUpload(cmd_list, command, resources);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     const auto add_dispatch = [&](std::string_view name, ELightingDispatch dispatch) {
@@ -394,8 +393,7 @@ bool LightingPass::AddPasses(
             },
             [this, command, resources, dispatch](CommandList& cmd_list) {
                 RecordDispatch(cmd_list, command, resources, dispatch);
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     };
 

@@ -12,6 +12,7 @@
 #include "window/WindowFrameSnapshot.h"
 #include "window/WindowInput.h"
 #include <atomic>
+#include <functional>
 #include <type_traits>
 
 namespace Moer::Render {
@@ -213,6 +214,10 @@ private:
     mutable std::atomic<EState> state{EState::Pending};
 };
 
+// The owner prepares slot resources. The graph keeps the same copied packet
+// alive until the worker has finished recording its immutable draw data.
+using UiDrawRecorder = std::function<void(CommandList&, const UiDrawFramePacket&)>;
+
 class RENDER_API UiDrawFrameBackend {
 public:
     virtual ~UiDrawFrameBackend() = default;
@@ -220,8 +225,7 @@ public:
         return {};
     }
 
-    virtual void RenderGUI(
-        CommandList&           _cmd_list,
+    [[nodiscard]] virtual UiDrawRecorder PrepareGUI(
         const TextureView&     _main_framebuffer,
         const UiDrawFramePacket& _frame,
         EUiDrawExecutionThread _execution_thread
@@ -230,8 +234,7 @@ public:
     PresentWindows(const UiDrawFramePacket& _frame, EUiDrawExecutionThread _execution_thread) = 0;
 };
 
-RENDER_API void RenderUiDrawFrame(
-    CommandList&           _cmd_list,
+[[nodiscard]] RENDER_API UiDrawRecorder PrepareUiDrawFrame(
     const TextureView&     _main_framebuffer,
     const UiDrawFramePacket& _frame,
     EUiDrawExecutionThread _execution_thread

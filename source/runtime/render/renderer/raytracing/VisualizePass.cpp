@@ -193,8 +193,7 @@ bool VisualizePass::AddPasses(
                 GpuMarkerPalette::Transfer()
             );
             RecordConstantsUpload(cmd_list, *owner, command);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.AddRecordPass(
@@ -263,8 +262,7 @@ bool VisualizePass::AddPasses(
                 EGpuMarkerMode::Timestamp
             );
             RecordVisualize(cmd_list, *owner, command, resources);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.Export(

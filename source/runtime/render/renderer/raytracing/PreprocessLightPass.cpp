@@ -553,8 +553,7 @@ bool PrepareLightPass::AddPasses(
         [this, payload](CommandList& cmd_list) {
             ScopedGpuMarker marker(cmd_list, "Pass: RT Prepare Lights Upload", GpuMarkerPalette::Transfer());
             RecordUploads(cmd_list, payload);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.AddRecordPass(
@@ -571,8 +570,7 @@ bool PrepareLightPass::AddPasses(
         [this, payload](CommandList& cmd_list) {
             ScopedGpuMarker marker(cmd_list, "Pass: RT Prepare Lights Clear", GpuMarkerPalette::Transfer());
             RecordClears(cmd_list, payload);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     if (payload->dispatch_light_count != 0) {
@@ -611,8 +609,7 @@ bool PrepareLightPass::AddPasses(
                     cmd_list, "Pass: RT Prepare Lights Dispatch", GpuMarkerPalette::Subpass()
                 );
                 RecordDispatch(cmd_list, payload);
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     }
 
@@ -638,8 +635,7 @@ bool PrepareLightPass::AddPasses(
                     cmd_list, "Pass: RT Prepare Lights Generate Mips", GpuMarkerPalette::Subpass()
                 );
                 RecordGenerateMips(cmd_list, payload, dispatch);
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     }
 

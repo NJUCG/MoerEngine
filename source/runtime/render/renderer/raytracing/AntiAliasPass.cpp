@@ -201,8 +201,7 @@ bool AntialiasPass::AddPasses(
                 *parameters.owner,
                 parameters.command.Get()
             );
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     DispatchGraphParameters dispatch_parameters{};
@@ -237,8 +236,7 @@ bool AntialiasPass::AddPasses(
                 parameters.command.Get(),
                 parameters.resources
             );
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.Export(

@@ -34,10 +34,11 @@ double SnapshotFloat(std::string_view name) {
 } // namespace
 
 int main() {
+    constexpr EngineConsoleStartupConfig defaults{};
+    static_assert(defaults.raster_rdg_parallel_recording && defaults.raytracing_rdg_parallel_recording);
     EngineConsoleStartupConfig startup_config{
         .render_thread                          = true,
         .configured_submission_batch_window     = 5,
-        .raster_rdg_parallel_recording          = true,
         .raytracing_rdg_debug_dump              = true,
     };
 

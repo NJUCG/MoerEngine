@@ -154,8 +154,7 @@ RenderGraph::PassHandle GaussianImageExport::AddToGraph(
         },
         [&graph, display, image](CommandList& commands) {
             commands.CopyFrom(display, graph.GetPhysicalTexture(image)->GetView());
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     return graph.AddRecordPass(
         "GaussianExport.Readback",
@@ -165,16 +164,12 @@ RenderGraph::PassHandle GaussianImageExport::AddToGraph(
                 .Read(status, RenderGraph::BufferAccessType::TransferSource)
                 .SideEffect();
         },
-        [this, &graph, image, frame_status, request_id](CommandList& commands) {
-            m_image_readback  = commands.Readback(graph.GetPhysicalTexture(image)->GetView(), "Gaussian PNG display");
-            m_status_readback = commands.Readback(frame_status, "Gaussian PNG validity");
-            if (!m_image_readback.Valid() || !m_status_readback.Valid()) {
-                m_image_readback  = {};
-                m_status_readback = {};
-                Reject(request_id, "GPU readback was rejected");
-            }
-        },
-        RenderGraph::PassRecordPolicy::Serial
+        // Admission above reserves both futures for this single pass. Only Poll
+        // publishes request status after recording has joined.
+        [&graph, image, frame_status, &pixels = m_image_readback, &validity = m_status_readback](CommandList& commands) {
+            pixels = commands.Readback(graph.GetPhysicalTexture(image)->GetView(), "Gaussian PNG display");
+            validity = commands.Readback(frame_status, "Gaussian PNG validity");
+        }
     );
 }
 void GaussianImageExport::Poll() {
@@ -186,8 +181,18 @@ void GaussianImageExport::Poll() {
             m_status.message       = result.message;
         }
     }
-    if (!m_image_readback.Valid() || !m_status_readback.Valid() ||
-        m_image_readback.Status() == ReadbackStatus::Pending ||
+    if (m_write.valid() || (!m_status.is_busy && !m_image_readback.Valid() && !m_status_readback.Valid())) {
+        return;
+    }
+    if (!m_image_readback.Valid() || !m_status_readback.Valid()) {
+        m_image_readback = {};
+        m_status_readback = {};
+        if (m_status.is_busy) {
+            Reject(m_active_request_id, "GPU readback was rejected");
+        }
+        return;
+    }
+    if (m_image_readback.Status() == ReadbackStatus::Pending ||
         m_status_readback.Status() == ReadbackStatus::Pending)
         return;
     const auto image    = m_image_readback.Get();

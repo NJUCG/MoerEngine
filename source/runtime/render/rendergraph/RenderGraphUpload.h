@@ -47,8 +47,7 @@ inline void RecordGraphicsBufferUpload(
         },
         [=](CommandList& list) {
             list.CopyFrom(data, destination, name);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     RecordGraphicsUploadGraph(graph, commands);
 }
@@ -95,8 +94,7 @@ inline void RecordNewGraphicsTextureUpload(
         },
         [=](CommandList& list) {
             list.CopyFrom(data, destination, name);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     RecordGraphicsUploadGraph(graph, commands);
 }

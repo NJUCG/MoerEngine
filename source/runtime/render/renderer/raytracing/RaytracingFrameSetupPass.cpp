@@ -312,7 +312,6 @@ bool RaytracingFrameSetupPass::AddPasses(
         }
     }
 
-    // Capturing pending bindless updates consumes shared CPU state in order.
     graph_resources.update_bindless = graph.AddRecordPass(
         "RT.FrameSetup.UpdateBindless",
         [=](RenderGraph::PassBuilder& builder) {
@@ -320,15 +319,14 @@ bool RaytracingFrameSetupPass::AddPasses(
                 .Write(graph_resources.bindless)
                 .SideEffect();
         },
-        [payload](CommandList& cmd_list) {
+        [publish = CommandList::PrepareBindlessUpdate(payload->bindless_array)](CommandList& cmd_list) {
             ScopedGpuMarker marker(
                 cmd_list,
                 "Pass: RT Update Bindless",
                 GpuMarkerPalette::Pass()
             );
-            cmd_list.UpdateBindlessArray(payload->bindless_array);
-        },
-        RenderGraph::PassRecordPolicy::Serial
+            publish(cmd_list);
+        }
     );
 
     graph_resources.normalize_scene = graph.AddRecordPass(
@@ -350,8 +348,7 @@ bool RaytracingFrameSetupPass::AddPasses(
                 );
             }
         },
-        [](CommandList&) {},
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        [](CommandList&) {}
     );
 
     graph.Export(graph_resources.bindless);
@@ -433,8 +430,7 @@ bool RaytracingFrameSetupPass::AddPasses(
                     std::move(payload->build_tlas_command)
                 );
                 cmd_list.PopScopeWithTimeScope();
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
     }
 
@@ -469,8 +465,7 @@ bool RaytracingFrameSetupPass::AddPasses(
             // Retain the immutable setup packet through the unified graph's
             // transaction gate, including no-build frames.
             (void)payload;
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
 
     graph.Export(

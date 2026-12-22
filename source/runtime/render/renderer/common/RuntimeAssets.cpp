@@ -70,8 +70,7 @@ void RuntimeAssets::LoadTextures() {
             },
             [texture, data = Array<byte>(bytes.begin(), bytes.end())](CommandList& commands) {
                 commands.CopyFrom(std::span<const byte>(data.data(), data.size()), texture);
-            },
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            }
         );
         resources.push_back(handle);
     };
@@ -117,8 +116,7 @@ void RuntimeAssets::LoadTextures() {
         },
         [accepted](CommandList& commands) {
             commands.Signal(accepted, 1);
-        },
-        RenderGraph::PassRecordPolicy::ParallelAllowed
+        }
     );
     if (!graph.Compile() || !graph.ExecuteFrontendRecordingPlan(
             {},

@@ -4266,6 +4266,50 @@ void TestMergedAccessStateDeterminesPlanCompleteness(TestSuite& suite) {
     );
 }
 
+void TestBindlessPublicationCapturedBeforeRecording(TestSuite& suite) {
+    using namespace Moer::Render;
+    constexpr std::string_view test_name = "bindless updates follow declaration order";
+    struct Update final : Command {
+        explicit Update(Moer::uint32 value) : Command(EType::UpdateBindlessArray), revision(value) {}
+        EQueueType GetQueueType() const override { return EQueueType::Graphics; }
+        Moer::uint32 revision;
+    };
+    struct DeferredArray final : BindlessArray {
+        Moer::uint32 AllocateTexture(const TextureView&) override { return 0; }
+        Moer::uint32 AllocateSampledTexture(const TextureView&, Sampler) override { return 0; }
+        Moer::uint32 AllocateBuffer(BufferView) override { return 0; }
+        void UnbindTexture(Moer::uint32) override {}
+        void UnbindBuffer(Moer::uint32) override {}
+        Moer::UniquePtr<Command> CreateUpdateCommand() override {
+            return Moer::MakeUnique<Update>(++revision);
+        }
+        Moer::uint32 revision = 0;
+    };
+
+    BindlessArrayRef table(MoerNew(DeferredArray)());
+    auto first = CommandList::PrepareBindlessUpdate(table);
+    auto second = CommandList::PrepareBindlessUpdate(table);
+    auto copy = first;
+    CommandList a, b;
+    second(b);
+    first(a);
+    bool rejected_duplicate = false;
+    try {
+        copy(a);
+    } catch (const std::logic_error&) {
+        rejected_duplicate = true;
+    }
+    const auto revision = [](const CmdSubmit& submit) {
+        if (submit.cmds.size() != 1 || submit.cmds[0]->Type() != Command::EType::UpdateBindlessArray) {
+            return 0u;
+        }
+        return static_cast<const Update&>(*submit.cmds[0]).revision;
+    };
+    suite.Check(revision(a.FinishRecording()) == 1 && revision(b.FinishRecording()) == 2 &&
+                    rejected_duplicate, test_name,
+                "reversed recording or copying a callback reassigned a deferred update");
+}
+
 void TestInvalidRecordingPolicyFails(TestSuite& suite) {
     RenderGraph graph("InvalidRecordingPolicy");
     graph.AddRecordPass(
@@ -4415,30 +4459,32 @@ private:
 
 class FakeUiDrawBackend final : public Moer::Render::UiDrawFrameBackend {
 public:
-    void RenderGUI(
-        Moer::Render::CommandList&,
+    Moer::Render::UiDrawRecorder PrepareGUI(
         const Moer::Render::TextureView&,
-        const Moer::Render::UiDrawFramePacket& frame,
+        const Moer::Render::UiDrawFramePacket&,
         Moer::Render::EUiDrawExecutionThread execution_thread
     ) override {
-        ++render_count;
+        ++prepare_count;
         last_execution_thread = execution_thread;
-        const auto validate = [](const Moer::Render::UiViewportDrawPacket& viewport) {
-            return viewport.commands.empty() ||
-                   (viewport.recording_slot !=
-                        Moer::Render::UiViewportDrawPacket::
-                            InvalidRecordingSlot &&
-                    viewport.render_resources &&
-                    viewport.render_resources->IsPendingRecordingSlot(
-                        viewport.recording_slot
-                    ));
-        };
-        saw_valid_recording_slots =
-            saw_valid_recording_slots && validate(frame.main_viewport);
-        for (const auto& viewport : frame.platform_viewports) {
+        return [this](Moer::Render::CommandList&, const Moer::Render::UiDrawFramePacket& frame) {
+            ++render_count;
+            const auto validate = [](const Moer::Render::UiViewportDrawPacket& viewport) {
+                return viewport.commands.empty() ||
+                       (viewport.recording_slot !=
+                            Moer::Render::UiViewportDrawPacket::
+                                InvalidRecordingSlot &&
+                        viewport.render_resources &&
+                        viewport.render_resources->IsPendingRecordingSlot(
+                            viewport.recording_slot
+                        ));
+            };
             saw_valid_recording_slots =
-                saw_valid_recording_slots && validate(viewport);
-        }
+                saw_valid_recording_slots && validate(frame.main_viewport);
+            for (const auto& viewport : frame.platform_viewports) {
+                saw_valid_recording_slots =
+                    saw_valid_recording_slots && validate(viewport);
+            }
+        };
     }
 
     void PresentWindows(
@@ -4448,6 +4494,7 @@ public:
         ++present_count;
     }
 
+    Moer::uint32                         prepare_count             = 0;
     Moer::uint32                         render_count              = 0;
     Moer::uint32                         present_count             = 0;
     bool saw_valid_recording_slots = true;
@@ -4859,12 +4906,8 @@ void TestRasterStyleUiSlotClaimTracksNativeAcceptance(TestSuite& suite) {
         test_name,
         "Raster-style copied frame did not freeze a shared pending slot"
     );
-    RenderUiDrawFrame(
-        rejected_commands,
-        {},
-        rejected_frame,
-        EUiDrawExecutionThread::Game
-    );
+    auto rejected_draw = PrepareUiDrawFrame({}, rejected_frame, EUiDrawExecutionThread::Game);
+    rejected_draw(rejected_commands, rejected_frame);
     suite.Check(
         rejected_backend->render_count == 1 &&
             rejected_backend->saw_valid_recording_slots,
@@ -4898,9 +4941,10 @@ void TestRasterStyleUiSlotClaimTracksNativeAcceptance(TestSuite& suite) {
         accepted_platform_output;
     UiDrawFrameSlotClaim accepted_claim(accepted_frame);
     CommandList         accepted_commands;
-    RenderUiDrawFrame(
-        accepted_commands, accepted_main_output->GetView(), accepted_frame, EUiDrawExecutionThread::Game
+    auto accepted_draw = PrepareUiDrawFrame(
+        accepted_main_output->GetView(), accepted_frame, EUiDrawExecutionThread::Game
     );
+    accepted_draw(accepted_commands, accepted_frame);
     suite.Check(
         accepted_backend->render_count == 1 &&
             accepted_backend->saw_valid_recording_slots &&
@@ -5177,6 +5221,13 @@ void TestUiFrameGraphTailContract(TestSuite& suite) {
     );
     suite.Check(added && ui_passes.IsValid(), test_name, "UI tail was not declared");
     suite.Check(
+        backend->prepare_count == 1 && backend->render_count == 0 &&
+            prepared->GetRecordingState() == UiFrameGraphPass::ERecordingState::Prepared &&
+            shared_slots->CommitCount() == 0 && platform_slots->CommitCount() == 0,
+        test_name,
+        "UI setup must freeze draw resources without recording or committing any upload slot"
+    );
+    suite.Check(
         ui_passes.presentation_targets.size() == 3 &&
             ui_passes.main_output == ui_passes.presentation_targets.front(),
         test_name,
@@ -5225,17 +5276,17 @@ void TestUiFrameGraphTailContract(TestSuite& suite) {
         plan.frontend_record_units[ui_passes.draw.pass_id];
     suite.Check(
         clear_unit.record_policy ==
-                RenderGraph::PassRecordPolicy::Serial &&
+                RenderGraph::PassRecordPolicy::ParallelAllowed &&
             compose_unit.record_policy ==
-                RenderGraph::PassRecordPolicy::Serial &&
+                RenderGraph::PassRecordPolicy::ParallelAllowed &&
             draw_unit.record_policy ==
-                RenderGraph::PassRecordPolicy::Serial &&
+                RenderGraph::PassRecordPolicy::ParallelAllowed &&
             clear_unit.native_translate_class ==
                 ERHITranslateExecutionClass::Parallel &&
             compose_unit.native_translate_class ==
                 ERHITranslateExecutionClass::Parallel &&
             draw_unit.native_translate_class ==
-                ERHITranslateExecutionClass::SerialControl,
+                ERHITranslateExecutionClass::Parallel,
         test_name,
         "UI recording/translation ownership classes changed"
     );
@@ -5297,7 +5348,7 @@ void TestUiFrameGraphTailContract(TestSuite& suite) {
         Contains(dump, "UI.ClearTargets") &&
             Contains(dump, "UI.Compose") &&
             Contains(dump, "UI.DrawCopiedFrame") &&
-            Contains(dump, "translate=serial-control") &&
+            !Contains(dump, "translate=serial-control") &&
             !Contains(dump, "texture:present") &&
             !Contains(dump, "ui_framebuffer") &&
             !Contains(dump, "gui_color"),
@@ -5328,23 +5379,22 @@ void TestUiFrameGraphTailContract(TestSuite& suite) {
         );
     }
 
-    bool draw_source_kept_serial_control = false;
+    bool draw_source_parallel = false;
     const bool executed = graph.ExecuteFrontendRecordingPlan(
         [&](std::span<const RenderGraph::ExecutedPassInfo> passes,
             RHIRecordingSource& source) {
             if (std::ranges::any_of(passes, [&](const auto& pass) { return pass.handle == ui_passes.draw; })) {
-                draw_source_kept_serial_control =
+                draw_source_parallel =
                     source.command_list->GetTranslateExecutionClass() ==
-                        ERHITranslateExecutionClass::SerialControl &&
-                    source.submit_metadata.translate_execution_class ==
-                        ERHITranslateExecutionClass::SerialControl;
+                        ERHITranslateExecutionClass::Parallel &&
+                    !source.submit_metadata.translate_execution_class.has_value();
             }
         },
-        false,
+        true,
         [](Moer::Array<RHIRecordingSource>&&) {}
     );
     suite.Check(
-        executed && draw_source_kept_serial_control &&
+        executed && draw_source_parallel && backend->prepare_count == 1 &&
             backend->render_count == 1 &&
             backend->last_execution_thread ==
                 EUiDrawExecutionThread::Render &&
@@ -7213,6 +7263,7 @@ int main() {
     TestUndefinedImportMustBeInitializedBeforeRead(suite);
     TestUnknownExportMakesStatePlanIncomplete(suite);
     TestMergedAccessStateDeterminesPlanCompleteness(suite);
+    TestBindlessPublicationCapturedBeforeRecording(suite);
     TestInvalidRecordingPolicyFails(suite);
     TestZeroRecordingWorkloadFails(suite);
     TestRecordingBatchPlanAndClassification(suite);

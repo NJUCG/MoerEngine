@@ -209,8 +209,7 @@ PlanResult BuildPlan(
                        )
                     .SideEffect();
             },
-            [](CommandList&, const ProducerParameters&) {},
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            [](CommandList&, const ProducerParameters&) {}
         );
     } else {
         graph.AddRecordPass(
@@ -268,8 +267,7 @@ PlanResult BuildPlan(
                     .SideEffect()
                     .TranslateSerialControl();
             },
-            [](CommandList&, const ConsumerParameters&) {},
-            RenderGraph::PassRecordPolicy::ParallelAllowed
+            [](CommandList&, const ConsumerParameters&) {}
         );
     } else {
         graph.AddRecordPass(
@@ -374,7 +372,7 @@ void TestParameterizedAccessMatchesManualPlan(TestSuite& suite) {
                 Moer::Render::ERHITranslateExecutionClass::SerialControl &&
             dsl.consumer_queue == RenderGraph::QueueRole::Compute,
         test_name,
-        "parameter expansion must preserve explicit recording and queue policy"
+        "default parallel recording must preserve explicit translation and queue policy"
     );
 }
 
